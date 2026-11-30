@@ -100,6 +100,7 @@ _USER_DATA_ENTRIES = (
     "bin",
     "browser_profile",
     "portable_data",
+    "webview-data",
 )
 
 

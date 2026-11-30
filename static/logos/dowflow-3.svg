@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="DowFlow">
+  <defs>
+    <linearGradient id="df3-mark" x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a06bff"/>
+      <stop offset="0.55" stop-color="#7b5bf5"/>
+      <stop offset="1" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+  <path d="M17 19h30L32 41 17 19Z" fill="url(#df3-mark)"/>
+  <path d="M19 48h26" fill="none" stroke="url(#df3-mark)" stroke-linecap="round" stroke-width="4"/>
+</svg>

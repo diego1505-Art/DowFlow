@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DowFlow - Movies / Series</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body { height: 100%; overflow: hidden; background: #0a0a0a; }
+        body { font-family: "Segoe UI", "Helvetica Neue", sans-serif; }
+
+        iframe {
+            position: fixed; inset: 0; width: 100%; height: 100%;
+            border: 0; background: #0a0a0a;
+        }
+
+        /* Download feedback, drawn above the Stremio frame. */
+        #dowflowNotice {
+            position: fixed; left: 50%; bottom: 32px; transform: translate(-50%, 12px);
+            max-width: min(560px, calc(100% - 48px)); padding: 12px 18px;
+            border-radius: 10px; background: #1d1f27; color: #f2f3f7;
+            border: 1px solid #2f3340; box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+            font-size: 14px; line-height: 1.4; z-index: 10;
+            opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease;
+        }
+        #dowflowNotice.visible { opacity: 1; transform: translate(-50%, 0); }
+        #dowflowNotice[data-error="1"] { border-color: #7d2a2a; background: #2a1a1c; }
+
+        /* The local player can fail to start (missing folder, broken checkout,
+           a port taken by another program): say so instead of staying black. */
+        #dowflowBoot {
+            position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+            background: #0a0a0a; z-index: 20; padding: 24px;
+        }
+        #dowflowBoot[data-visible="1"] { display: flex; }
+        .dowflow-boot-card {
+            max-width: 520px; padding: 26px 28px; border-radius: 14px; text-align: center;
+            background: #16181f; border: 1px solid #2f3340; color: #e9ebf1;
+        }
+        .dowflow-boot-card h2 { font-size: 17px; margin-bottom: 10px; color: #f2f3f7; }
+        .dowflow-boot-card p { font-size: 13.5px; line-height: 1.5; color: #aab0bd; }
+        #dowflowRetry {
+            margin-top: 18px; padding: 9px 18px; border-radius: 9px; cursor: pointer;
+            border: 1px solid #3a4152; background: #232733; color: #f2f3f7; font-size: 13.5px;
+        }
+        #dowflowRetry:hover { background: #2b3040; }
+    </style>
+</head>
+<body>
+    <iframe id="stremioFrame" title="Stremio" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write"></iframe>
+    <div id="dowflowNotice" role="status" aria-live="polite"></div>
+    <div id="dowflowBoot" role="alert">
+        <div class="dowflow-boot-card">
+            <h2>Movies / Series could not start</h2>
+            <p id="dowflowBootMessage"></p>
+            <button id="dowflowRetry" type="button">Retry</button>
+        </div>
+    </div>
+
+    <script>
+        const STACK = {{ stack|tojson }};
+        const frame = document.getElementById("stremioFrame");
+        let loaded = false;
+        let noticeTimer = null;
+
+        function notify(message, isError) {
+            const box = document.getElementById("dowflowNotice");
+            box.textContent = message;
+            box.dataset.error = isError ? "1" : "";
+            box.classList.add("visible");
+            clearTimeout(noticeTimer);
+            noticeTimer = setTimeout(() => box.classList.remove("visible"), isError ? 8000 : 4000);
+        }
+
+        // The ⋯ menu of the Stremio player asks DowFlow to save the film: the
+        // page cannot download by itself (WebView2 downloads are disabled) and
+        // DowFlow already owns the download folder and its job list.
+        let lastDownload = { url: null, at: 0 };
+
+        async function startDownload(url) {
+            if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
+                notify("Download failed: invalid stream URL.", true);
+                return;
+            }
+            // A double click must not start the same download twice.
+            const now = Date.now();
+            if (lastDownload.url === url && now - lastDownload.at < 5000) {
+                return;
+            }
+            lastDownload = { url, at: now };
+            notify("Starting download...");
+            try {
+                const response = await fetch("/download-async", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url, type: "video" }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "HTTP " + response.status);
+                }
+                notify(data.async === false ? "File ready: " + data.filename : "Download started. It continues in the background.");
+            } catch (error) {
+                notify("Download failed: " + (error && error.message ? error.message : error), true);
+            }
+        }
+
+        // The Stremio frame covers the whole window already, so its own
+        // fullscreen API has nothing to enlarge (WebView2 keeps it inside the
+        // page): the request is applied to the native window instead, and the
+        // resulting state is sent back so its button shows the right icon.
+        let nativeFullscreen = false;
+
+        function frameOrigin() {
+            try { return new URL(STACK.url).origin; } catch { return null; }
+        }
+
+        function reportFullscreen() {
+            if (!loaded || !frame.contentWindow) return;
+            frame.contentWindow.postMessage(
+                { type: "dowflow:fullscreen-state", fullscreen: nativeFullscreen },
+                frameOrigin() || "*"
+            );
+        }
+
+        // Only the DowFlow window has a native fullscreen state to report: in a
+        // plain browser the frame handles its own, so nothing is answered.
+        function nativeApi() {
+            const api = window.pywebview && window.pywebview.api;
+            return api && typeof api.set_fullscreen === "function" ? api : null;
+        }
+
+        async function setFullscreen(fullscreen) {
+            const api = nativeApi();
+            if (!api) return;
+            try {
+                nativeFullscreen = Boolean(await api.set_fullscreen(Boolean(fullscreen)));
+            } catch (error) {
+                // The window keeps the state it already has.
+            }
+            reportFullscreen();
+        }
+
+        // Messages from the Stremio frame: the "Menu" tab (which lives inside
+        // Stremio, on every page), the player's download option and the
+        // fullscreen button of its navigation bar.
+        const FRAME_MESSAGES = [
+            "dowflow:menu",
+            "dowflow:download",
+            "dowflow:fullscreen",
+            "dowflow:fullscreen-state-request",
+        ];
+
+        window.addEventListener("message", (event) => {
+            if (!event.data || FRAME_MESSAGES.indexOf(event.data.type) === -1) return;
+            const origin = frameOrigin();
+            if (origin && event.origin !== origin) return;
+            if (event.data.type === "dowflow:menu") {
+                window.location.href = "/";
+                return;
+            }
+            if (event.data.type === "dowflow:download") {
+                startDownload(event.data.url);
+                return;
+            }
+            if (event.data.type === "dowflow:fullscreen") {
+                setFullscreen(event.data.fullscreen === true);
+                return;
+            }
+            if (nativeApi()) {
+                reportFullscreen();
+            }
+        });
+
+        // Stremio refuses to play a torrent when the profile has no streaming
+        // server URL ("Stream is not supported"): force it here. It must be the
+        // server's own loopback address: the media is read by ffmpeg inside the
+        // streaming server, which cannot use the app's HTTPS proxy (self-signed
+        // certificate), and the player then fails with "Error occurred when
+        // downloading".
+        const STREAMING_SERVER = "http://127.0.0.1:11470/";
+
+        // The library is shared through DowFlow's server: Stremio is told where
+        // that endpoint lives, and whether this window is the app (which seeds
+        // the shared copy) or a browser tab (which follows it).
+        function stremioUrl(url) {
+            const base = String(url).replace(/\/+$/, "");
+            const separator = base.includes("?") ? "&" : "?";
+            const parameters = new URLSearchParams({
+                streamingServerUrl: STREAMING_SERVER,
+                dowflowApi: window.location.origin,
+            });
+            if (window.chrome && window.chrome.webview) {
+                parameters.set("dowflowNative", "1");
+            }
+            return base + separator + parameters.toString();
+        }
+
+        function showStremio(url) {
+            if (loaded || !url) return;
+            loaded = true;
+            frame.src = stremioUrl(url);
+        }
+
+        async function refresh() {
+            try {
+                const response = await fetch("/api/films/status");
+                const data = await response.json();
+                return data.success ? data : null;
+            } catch {
+                return null;
+            }
+        }
+
+        // A stack that fails to start must say why: a black window gives no
+        // clue, and the usual causes are a missing folder, a broken checkout or
+        // a port taken by another program.
+        const bootPanel = document.getElementById("dowflowBoot");
+        const bootPanelMessage = document.getElementById("dowflowBootMessage");
+        const MISSING_FOLDER = "The Stremio folder shipped with DowFlow is missing. "
+            + "Restore films/stremio-web (or set DOWFLOW_STREMIO_WEB_DIR), then retry.";
+
+        function showBootError(message) {
+            if (loaded) return;
+            bootPanelMessage.textContent = message;
+            bootPanel.dataset.visible = "1";
+        }
+
+        function hideBootError() {
+            bootPanel.dataset.visible = "";
+        }
+
+        document.getElementById("dowflowRetry").addEventListener("click", () => {
+            hideBootError();
+            boot();
+        });
+
+        async function boot() {
+            hideBootError();
+            // No loading screen: the frame stays black for the few seconds the
+            // local Stremio server needs, then it is shown.
+            const web = STACK.services && STACK.services.stremio_web;
+            if (STACK.ready && STACK.url) {
+                showStremio(STACK.url);
+                return;
+            }
+            if (web && web.running) {
+                showStremio(STACK.url);
+                fetch("/api/films/start", { method: "POST" }).catch(() => {});
+                return;
+            }
+            if (web && !web.available) {
+                showBootError(MISSING_FOLDER);
+                return;
+            }
+            // Start everything that is missing without waiting for it: Stremio
+            // is shown as soon as its own server answers. The Streaming Server
+            // and Comet keep booting behind it, they are only needed to play.
+            const started = await fetch("/api/films/start", { method: "POST" })
+                .then((response) => response.json().catch(() => null))
+                .catch(() => null);
+            // A failing Comet or Streaming Server must not hide a Stremio that
+            // does start: the message is only used if nothing comes up.
+            const startError = started && started.error ? String(started.error) : null;
+            // 90 s is well above a cold compile (~35 s): reaching it means
+            // something is wrong, not that the machine is slow.
+            const deadline = Date.now() + 90000;
+            let failures = 0;
+            while (Date.now() < deadline) {
+                const status = await refresh();
+                if (!status) {
+                    if (++failures >= 10) {
+                        showBootError("DowFlow stopped answering while starting Movies / Series.");
+                        return;
+                    }
+                } else {
+                    failures = 0;
+                    const stremio = status.services && status.services.stremio_web;
+                    if (stremio && stremio.running) {
+                        showStremio(status.url);
+                        return;
+                    }
+                    if (stremio && !stremio.available) {
+                        showBootError(MISSING_FOLDER);
+                        return;
+                    }
+                }
+                await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+            showBootError(startError
+                || "The local player did not start in time (90 s). Check logs/film-stremio-web.log, then retry.");
+        }
+
+        boot();
+    </script>
+</body>
+</html>

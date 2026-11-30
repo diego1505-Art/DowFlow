@@ -1,4 +1,5 @@
 import gzip
+import json
 import importlib
 import hmac
 import os
@@ -7,9 +8,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+import re
 from urllib.parse import quote
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_from_directory
+from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, send_from_directory
 from folder_picker import select_cookie_file, select_download_folder
 import download_manager
 
@@ -19,6 +21,7 @@ from config import (
     IS_FROZEN,
     SOURCE_DIR,
     VIDEO_EXTENSIONS,
+    get_data_root,
     get_download_path,
     get_runtime_build_id,
     has_configured_download_path,
@@ -169,6 +172,9 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         # The Music edition ships the DowFlow Music (Liner) app, so a scoped
         # backend only needs to expose its API.
         return path.startswith(("/api/music/", "/jobs/"))
+    if scope == "film":
+        # Movies / Series runs the local Stremio stack from its own page.
+        return path == "/film" or path.startswith("/api/films/")
     return path == f"/{scope}"
 
 
@@ -229,8 +235,111 @@ def application_status():
         "ready": True,
         "service": "DowFlow",
         "build_id": _APP_BUILD_ID,
+        "pid": os.getpid(),
         "ffmpeg": has_ffmpeg(),
     })
+
+
+# ── Shared Movies / Series library ──────────────────────────────────────────
+# Stremio keeps its library and its profile in the page's localStorage, which
+# belongs to one browser profile: the DowFlow window and a browser tab showed
+# two different libraries. DowFlow keeps a single copy in its data folder and
+# every instance syncs with it (see stremio-web's common/sharedLibrary.js).
+
+FILM_LIBRARY_KEYS = ("library_recent", "profile")
+FILM_LIBRARY_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+_film_library_lock = threading.Lock()
+
+
+def _film_library_file() -> Path:
+    return get_data_root() / "film-library.json"
+
+
+def _read_film_library() -> dict:
+    try:
+        with _film_library_file().open(encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def _write_film_library(stored: dict) -> None:
+    path = _film_library_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(stored, handle, ensure_ascii=False)
+    os.replace(temporary, path)
+
+
+def _merge_library_recent(current, incoming) -> dict:
+    """Union both libraries, the newest ``_mtime`` winning for each entry.
+
+    Stremio marks a removed entry with ``removed: true`` and a fresh
+    ``_mtime``, so a removal wins over an older copy exactly like a change
+    does: merging never resurrects what the user deleted.
+    """
+    merged = dict(incoming) if isinstance(incoming, dict) else {}
+    items = dict(current.get("items") or {}) if isinstance(current, dict) else {}
+    for entry_id, entry in (merged.get("items") or {}).items():
+        previous = items.get(entry_id)
+        if not isinstance(previous, dict) or str(entry.get("_mtime", "")) >= str(previous.get("_mtime", "")):
+            items[entry_id] = entry
+    merged["items"] = items
+    return merged
+
+
+def _film_library_response(payload, status: int = 200):
+    response = make_response(jsonify(payload), status)
+    origin = request.headers.get("Origin", "")
+    if FILM_LIBRARY_ORIGIN.match(origin):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/film-library", methods=["GET", "OPTIONS"])
+def film_library():
+    """The shared Movies / Series library and profile."""
+    if request.method == "OPTIONS":
+        return _film_library_response({"success": True})
+    with _film_library_lock:
+        stored = _read_film_library()
+    return _film_library_response({
+        "success": True,
+        "data": {key: stored.get(key) for key in FILM_LIBRARY_KEYS},
+        "saved_at": stored.get("saved_at", {}),
+    })
+
+
+@app.post("/api/film-library")
+def save_film_library():
+    payload = request.get_json(silent=True) or {}
+    key = payload.get("key")
+    if key not in FILM_LIBRARY_KEYS:
+        return _film_library_response({"success": False, "error": "Unknown key."}, 400)
+    value = payload.get("value")
+    if value is not None and not isinstance(value, (dict, list)):
+        return _film_library_response({"success": False, "error": "The value must be a JSON object."}, 400)
+    with _film_library_lock:
+        stored = _read_film_library()
+        if key == "library_recent" and isinstance(value, dict):
+            value = _merge_library_recent(stored.get(key), value)
+        if value is None:
+            stored.pop(key, None)
+        else:
+            stored[key] = value
+        saved_at = stored.get("saved_at")
+        saved_at = dict(saved_at) if isinstance(saved_at, dict) else {}
+        saved_at[key] = time.time()
+        stored["saved_at"] = saved_at
+        _write_film_library(stored)
+        current = stored.get(key)
+    return _film_library_response({"success": True, "data": {key: current}, "saved_at": saved_at})
 
 
 @app.get("/api/dependencies/progress")
@@ -258,8 +367,25 @@ def video_page():
     return render_template("download.html", has_ffmpeg=has_ffmpeg(), app_scope=APP_SCOPE)
 
 
-@app.route("/film")
-@app.route("/anime")
+@app.get("/film")
+def film_page():
+    """Movies / Series: the Stremio fork embedded in a DowFlow page."""
+    from film_service import status as film_status
+
+    try:
+        stack = film_status()
+    except Exception as exc:
+        log.error("[films] status failed: %s", exc, exc_info=True)
+        stack = {"ready": False, "url": "", "services": {}}
+    return render_template(
+        "film.html",
+        has_ffmpeg=has_ffmpeg(),
+        app_scope=APP_SCOPE,
+        stack=stack,
+    )
+
+
+@app.get("/anime")
 def coming_soon_page():
     """Menu categories that are not available yet."""
     category = request.path.strip("/")
@@ -297,10 +423,15 @@ def _liner_launcher_spec() -> tuple[list[str], Path] | None:
     app_dir = SOURCE_DIR / "desktop" / "liner"
     if not (app_dir / "package.json").is_file():
         return None
-    # start.bat music packages the current sources into release-build.
+    # start.bat music packages the current sources into release-build. That
+    # local build keeps its own Electron profile, like start.bat music itself,
+    # so the installed edition can never wipe its playlists or library.
+    from launcher import liner_profile_directory
+
     packaged = app_dir / "release-build" / "win-unpacked" / "dowflow-music.exe"
     if packaged.is_file():
-        return [str(packaged)], app_dir
+        profile = liner_profile_directory(SOURCE_DIR)
+        return [str(packaged), f"--user-data-dir={profile}"], app_dir
     if not (app_dir / "dist-electron" / "main.js").is_file():
         return None
     if not (app_dir / "dist" / "index.html").is_file():
@@ -309,7 +440,12 @@ def _liner_launcher_spec() -> tuple[list[str], Path] | None:
     electron_binary = app_dir / "node_modules" / "electron" / "dist" / electron_name
     if not electron_binary.is_file():
         return None
-    return [str(electron_binary), str(app_dir)], app_dir
+    # The source run keeps its own Electron profile, like the locally built
+    # Music app: the installed edition must never share its playlists.
+    from launcher import liner_profile_directory
+
+    profile = liner_profile_directory(app_dir.parent.parent)
+    return [str(electron_binary), str(app_dir), f"--user-data-dir={profile}"], app_dir
 
 
 @app.post("/api/music/open")
@@ -340,6 +476,29 @@ def open_music_desktop_app():
     except OSError as exc:
         log.warning("Unable to open DowFlow Music: %s", exc)
         return jsonify({"success": False, "error": str(exc)}), 500
+    return jsonify({"success": True})
+
+
+@app.get("/api/films/status")
+def films_status():
+    """Report which part of the Movies / Series stack is answering."""
+    from film_service import status as film_status
+
+    try:
+        return jsonify({"success": True, **film_status()})
+    except Exception as exc:
+        log.error("[films] status failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@app.post("/api/films/start")
+def films_start():
+    """Start the Streaming Server, Comet and the Stremio fork if needed."""
+    from film_service import ensure_stack
+
+    errors = ensure_stack()
+    if errors:
+        return jsonify({"success": False, "error": " ".join(errors)}), 409
     return jsonify({"success": True})
 
 
@@ -931,6 +1090,14 @@ def _start_parent_watchdog() -> None:
 
     def stop(reason: str) -> None:
         log.info("Stopping the server: %s", reason)
+        # The Movies / Series services belong to this server: they must not
+        # survive a launcher that was closed with the console window.
+        try:
+            from film_service import stop_services
+
+            stop_services()
+        except Exception as exc:
+            log.warning("Movies / Series services were not stopped: %s", exc)
         # Skip interpreter teardown so waitress threads cannot hold the port.
         os._exit(0)
 
@@ -974,6 +1141,14 @@ def _start_parent_watchdog() -> None:
 def run_server() -> None:
     from logger import banner
     banner(log, "DowFlow — Multi-Site Media Downloader")
+    # A previous launch that was killed cannot clean up after itself: drop the
+    # services it recorded instead of leaving them on their ports forever.
+    try:
+        from film_service import stop_services
+
+        stop_services()
+    except Exception as exc:
+        log.warning("Stale Movies / Series services were not cleaned: %s", exc)
     _start_parent_watchdog()
 
     if getattr(sys, "frozen", False):

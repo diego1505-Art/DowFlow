@@ -24,8 +24,10 @@ import logging
 import logging.handlers
 import os
 import re
+import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 
 from config import BASE_DIR
@@ -119,6 +121,66 @@ class _ConsoleAccessFilter(logging.Filter):
         return True
 
 
+class _SafeTimedRotatingFileHandler(logging.handlers.TimedRotatingFileHandler):
+    """Daily rotation that survives a log file another process keeps open.
+
+    ``TimedRotatingFileHandler`` renames ``dowflow.log`` when the day changes,
+    and Windows refuses ``os.rename`` while any other process (a leftover
+    DowFlow, OneDrive, an antivirus) holds the file open. The handler then
+    retried the same rollover on every single record: the console filled with
+    ``--- Logging error ---`` traces while the log never rotated. A refused
+    rename now copies the day aside and empties the file in place, and a
+    failed attempt is retried after ``RETRY_SECONDS`` instead of at once.
+    """
+
+    RETRY_SECONDS = 600
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The rotation time came from the existing file's mtime, so a log last
+        # written yesterday was already "due" and rotated at every start-up.
+        self.rolloverAt = self.computeRollover(int(time.time()))
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+            return
+        except OSError:
+            pass
+
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+
+        rotated = self._rotate_in_place()
+        if self.stream is None and not self.delay:
+            try:
+                self.stream = self._open()
+            except OSError:
+                pass
+        now = int(time.time())
+        self.rolloverAt = (
+            self.computeRollover(now) if rotated else now + self.RETRY_SECONDS
+        )
+
+    def _rotate_in_place(self) -> bool:
+        """Keep the day's lines in a backup file and empty the live log."""
+        stamp = time.strftime(
+            self.suffix, time.localtime(self.rolloverAt - self.interval)
+        )
+        backup = self.rotation_filename(f"{self.baseFilename}.{stamp}")
+        try:
+            with open(self.baseFilename, "rb") as source, open(
+                backup, "ab"
+            ) as target:
+                shutil.copyfileobj(source, target)
+            with open(self.baseFilename, "wb"):
+                pass
+        except OSError:
+            return False
+        return True
+
+
 # ── Global configuration ─────────────────────────────────────────────────────
 
 def _configure() -> None:
@@ -162,7 +224,7 @@ def _configure() -> None:
 
         # File handler (daily rotation, 30 days).
         log_file = LOG_DIR / "dowflow.log"
-        file_handler = logging.handlers.TimedRotatingFileHandler(
+        file_handler = _SafeTimedRotatingFileHandler(
             filename=str(log_file),
             when="midnight",
             interval=1,

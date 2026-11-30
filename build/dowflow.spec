@@ -15,12 +15,12 @@ if BUILD_SCOPE not in {"all", "video", "music", "film", "anime"}:
 
 template_sets = {
     "all": [
-        "menu.html", "download.html", "coming_soon.html",
+        "menu.html", "download.html", "coming_soon.html", "film.html",
         "stats.html",
     ],
     "video": ["download.html", "stats.html"],
     "music": [],
-    "film": ["coming_soon.html"],
+    "film": ["film.html", "coming_soon.html"],
     "anime": ["coming_soon.html"],
 }
 templates = [(str(PROJECT_ROOT / "templates" / name), "templates") for name in template_sets[BUILD_SCOPE]]

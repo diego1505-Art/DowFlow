@@ -83,25 +83,58 @@ APP_SCOPE_FILE = (
 )
 
 
+# Files the server reads to build a page: editing one changes what the user
+# sees, even though the Python code itself did not change.
+SERVED_ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".ico"})
+
+
 def get_data_root() -> Path:
     return BASE_DIR
 
 
 def get_runtime_build_id() -> str:
-    """Fingerprint the files that determine the running source server."""
+    """Fingerprint the code the running server actually serves.
+
+    Templates and static assets are rendered and sent by the server process
+    itself: editing one of them changes the pages the user sees, so it must
+    change the fingerprint too. A launcher otherwise attached to a server that
+    still had the previous pages in memory (this is what made a fullscreen fix
+    never arrive, because the old page kept being served).
+    """
     if IS_FROZEN:
-        build_files = (Path(sys.executable).resolve(),)
+        build_files = [Path(sys.executable).resolve()]
     else:
-        build_files = tuple(
-            SOURCE_DIR / name for name in ("app.py", "launcher.py", "playlist.py", "config.py")
-        )
+        build_files = [
+            SOURCE_DIR / name
+            for name in (
+                "app.py",
+                "config.py",
+                "download_manager.py",
+                "film_service.py",
+                "launcher.py",
+                "playlist.py",
+            )
+        ]
+        for folder in ("templates", "static"):
+            directory = SOURCE_DIR / folder
+            if not directory.is_dir():
+                continue
+            build_files.extend(
+                path
+                for path in sorted(directory.rglob("*"))
+                if path.is_file() and path.suffix.lower() in SERVED_ASSET_SUFFIXES
+            )
     stamps = []
     for path in build_files:
         try:
             stat = path.stat()
         except OSError:
             continue
-        stamps.append(f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}")
+        try:
+            name = path.relative_to(SOURCE_DIR).as_posix()
+        except ValueError:
+            name = path.name
+        stamps.append(f"{name}:{stat.st_mtime_ns}:{stat.st_size}")
     return hashlib.sha256("|".join(stamps).encode("utf-8")).hexdigest()[:16]
 
 

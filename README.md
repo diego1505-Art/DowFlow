@@ -94,8 +94,10 @@ An installed edition can also update itself: it asks the `latest` GitHub release
 ## Tests
 
 ```powershell
-python -m unittest discover -v
+python -m unittest discover -s test -t test -v
 ```
+
+Each file also runs on its own (`python test\test_update.py`).
 
 ## Cookies and local data
 

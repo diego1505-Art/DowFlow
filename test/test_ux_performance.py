@@ -1,0 +1,217 @@
+"""UX & Performance 3.0 regression tests.
+
+Covers the measured latency fixes (parallel cached service probes, pooled HTTP
+clients), the configuration page navigation, the engine section and the real
+WAStream/LooStream configuration helpers.
+"""
+
+from __future__ import annotations
+
+import _bootstrap  # noqa: F401
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dowflow_extension.app import create_app
+from dowflow_extension.core.ranking import extract_features, rank_streams
+from dowflow_extension.delivery import PreferencesConfig
+from dowflow_extension.engines.setup import (
+    build_loostream_config,
+    build_loostream_url,
+    decode_loostream_url,
+    ensure_wastream_env,
+    loostream_url_issues,
+    parse_wastream_url,
+    wastream_env_status,
+)
+from dowflow_extension.service_manager import ServiceManager
+from dowflow_extension.settings import Settings
+
+OWN_ORIGIN = {"Origin": "http://127.0.0.1:8090"}
+
+
+def _app(tmp_path: Path) -> TestClient:
+    config_path = tmp_path / "config.json"
+    settings = Settings(
+        db_path=tmp_path / "dowflow.db",
+        secret=b"test-secret" * 4,
+        config_path=config_path,
+    )
+    return TestClient(create_app(settings, config_path=config_path))
+
+
+def test_loostream_url_roundtrip_and_diagnostics() -> None:
+    complete = build_loostream_config(
+        pseudo="DowFlow",
+        tmdb_api_key="0123456789abcdef",
+        proxy_mode="direct",
+        quality="1080p",
+    )
+    url = build_loostream_url("http://127.0.0.1:7002", complete)
+    assert url.startswith("http://127.0.0.1:7002/")
+    assert " " not in url
+    decoded = decode_loostream_url(url)
+    assert decoded["pseudo"] == "DowFlow"
+    assert decoded["tmdbKey"] == "***"
+    assert loostream_url_issues(url) == []
+
+    missing_key = build_loostream_url(
+        "http://127.0.0.1:7002",
+        build_loostream_config(pseudo="DowFlow", tmdb_api_key=""),
+    )
+    issues = loostream_url_issues(missing_key)
+    assert any("TMDB" in issue for issue in issues)
+
+    bare = loostream_url_issues("http://127.0.0.1:7002")
+    assert any("Pseudo" in issue for issue in bare)
+
+
+def test_wastream_url_and_environment(tmp_path: Path) -> None:
+    parsed = parse_wastream_url("http://127.0.0.1:7000/uuid/secret/manifest.json")
+    assert parsed["prefixed"] is True
+    assert parsed["uuid"] == "uuid"
+    assert parsed["base"] == "http://127.0.0.1:7000"
+    assert parse_wastream_url("http://127.0.0.1:7000")["prefixed"] is False
+
+    directory = tmp_path / "wastream"
+    directory.mkdir()
+    first = ensure_wastream_env(directory)
+    assert first["secret_present"] is True
+    secret = (directory / ".env").read_text(encoding="utf-8")
+    assert "SECRET_KEY=" in secret
+    # A second call must not rotate the key (that would invalidate every user).
+    second = ensure_wastream_env(directory)
+    assert second["secret_created"] is False
+    assert (directory / ".env").read_text(encoding="utf-8") == secret
+    assert wastream_env_status(directory)["secret_present"] is True
+
+
+def test_service_probes_are_parallel_and_cached(monkeypatch, tmp_path: Path) -> None:
+    manager = ServiceManager(tmp_path)
+    calls: list[str] = []
+
+    def slow_probe(spec):
+        calls.append(spec.name)
+        time.sleep(0.15)
+        return {"running": False, "port_open": False}
+
+    monkeypatch.setattr(manager, "_probe", slow_probe)
+    started = time.perf_counter()
+    snapshot = manager.status(fresh=True)
+    elapsed = time.perf_counter() - started
+    assert len(calls) == 4
+    assert len(snapshot["services"]) == 4
+    # Serial probing would need at least 0.6 s for four 0.15 s probes.
+    assert elapsed < 0.55
+
+    calls.clear()
+    started = time.perf_counter()
+    manager.status()
+    assert time.perf_counter() - started < 0.05
+    assert calls == []
+
+    manager.invalidate()
+    manager.status()
+    assert len(calls) == 4
+
+
+def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> None:
+    client = _app(tmp_path)
+    page = client.get("/configure")
+    assert page.status_code == 200
+    html = page.text
+    assert "Retour à Stremio" in html
+    assert "Fermer la configuration" in html
+    assert "Tableau de bord DowFlow" in html
+    assert "Tester tous les moteurs" in html
+    assert "Configuration WAStream" in html
+    assert "Configuration LooStream" in html
+    assert "engine-row-comet" in html
+    assert "engine-row-wastream" in html
+    assert "beforeunload" in html
+    # No autosave: the page only posts from the explicit save button.
+    assert "sessionStorage" in html
+
+
+def test_engines_api_and_origin_guard(tmp_path: Path) -> None:
+    client = _app(tmp_path)
+    status = client.get("/api/engines")
+    assert status.status_code == 200
+    payload = status.json()
+    assert {engine["id"] for engine in payload["engines"]} == {
+        "comet",
+        "wastream",
+        "loostream",
+    }
+    for engine in payload["engines"]:
+        assert "last_error" in engine
+        assert "last_latency_ms" in engine
+    assert "loostream_issues" in payload
+
+    forbidden = client.post(
+        "/api/engines/test",
+        headers={"Origin": "http://evil.example"},
+        json={"media_type": "movie", "item_id": "tt0012349"},
+    )
+    assert forbidden.status_code == 403
+
+
+def test_loostream_setup_reports_missing_tmdb(tmp_path: Path) -> None:
+    client = _app(tmp_path)
+    response = client.post(
+        "/api/engines/setup",
+        headers=OWN_ORIGIN,
+        json={"engine": "loostream", "pseudo": "DowFlow", "proxy_mode": "direct"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is False
+    assert any("TMDB" in issue for issue in payload["issues"])
+    assert "/" in payload["url"].split("127.0.0.1:7002", 1)[1]
+    assert payload["decoded"]["pseudo"] == "DowFlow"
+
+    config = client.get("/api/config").json()
+    assert config["engines"]["loostream"]["pseudo"] == "DowFlow"
+    assert config["engines"]["loostream"]["proxy_mode"] == "direct"
+
+
+def test_wastream_setup_requires_debrid_credentials(tmp_path: Path) -> None:
+    client = _app(tmp_path)
+    response = client.post(
+        "/api/engines/setup",
+        headers=OWN_ORIGIN,
+        json={"engine": "wastream", "source_url": "", "debrid_service": "alldebrid"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is False
+    assert any("débrideur" in issue for issue in payload["issues"])
+
+
+def test_rank_streams_features_cache_is_equivalent() -> None:
+    from dowflow_extension.engines.normalize import normalize_streams
+
+    raw = [
+        {
+            "name": "Comet 1080p HEVC HDR VF",
+            "title": "Movie.1080p.mkv 4 GB",
+            "infoHash": "ABC",
+            "behaviorHints": {"filename": "Movie.1080p.mkv", "videoSize": 4 * 1024**3},
+        },
+        {
+            "name": "Comet 4K",
+            "title": "Movie.2160p.mkv 20 GB",
+            "url": "https://cdn.example/a.mp4",
+            "behaviorHints": {"videoSize": 20 * 1024**3},
+        },
+    ]
+    streams = normalize_streams(raw, engine="comet", label="Comet", max_streams=10)
+    preferences = PreferencesConfig()
+    first = rank_streams(streams, preferences)
+    cache = {id(stream): extract_features(stream) for stream in streams}
+    second = rank_streams(streams, preferences, features_map=cache)
+    assert [item["behaviorHints"]["dowflowScore"] for item in first] == [
+        item["behaviorHints"]["dowflowScore"] for item in second
+    ]

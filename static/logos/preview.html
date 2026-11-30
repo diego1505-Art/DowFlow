@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>DowFlow - propositions de logo</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 36px;
+    background: #0c0b11;
+    color: rgba(255, 255, 255, .9);
+    font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+  }
+  h1 { margin: 0 0 6px; font-size: 21px; font-weight: 600; }
+  .sub { margin: 0 0 30px; font-size: 13px; color: rgba(255, 255, 255, .5); max-width: 780px; line-height: 1.5; }
+  .grid { display: flex; gap: 20px; flex-wrap: wrap; }
+  .card {
+    width: 288px;
+    padding: 22px;
+    border-radius: 18px;
+    background: #15131f;
+    border: 1px solid rgba(255, 255, 255, .06);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    align-items: center;
+  }
+  .num { align-self: flex-start; font-size: 11px; letter-spacing: .14em; color: #8b6cff; }
+  .stage {
+    width: 100%;
+    min-height: 188px;
+    border-radius: 14px;
+    background: #0c0b11;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+  }
+  .stage img { width: 128px; height: 128px; display: block; }
+  .nav {
+    width: 58px;
+    height: 58px;
+    border-radius: 18px;
+    background: #1a173e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .nav img { width: 34px; height: 34px; }
+  .name { font-size: 15px; font-weight: 600; }
+  .desc { font-size: 12px; line-height: 1.5; color: rgba(255, 255, 255, .52); text-align: center; }
+  .row { display: flex; align-items: center; gap: 12px; margin-top: 34px; padding: 18px 22px; border-radius: 16px; background: #15131f; width: fit-content; }
+  .row .nav.small { width: 44px; height: 44px; border-radius: 14px; }
+  .row img { width: 26px; height: 26px; }
+  .row span { font-size: 12px; color: rgba(255, 255, 255, .5); }
+  .row img.on-dark { background: #1a173e; border-radius: 10px; width: 26px; height: 26px; }
+</style>
+</head>
+<body>
+  <h1>DowFlow - trois propositions de logo</h1>
+  <p class="sub">Meme pictogramme que le logo DowFlow (triangle vers le bas + barre), decline avec la palette de l'application : #7b5bf5, #2f6bff, fond #0c0b11, tuile inactive #1a173e.</p>
+  <div class="grid">
+    <div class="card">
+      <div class="num">01</div>
+      <div class="stage"><img src="dowflow-1.svg?v=3" alt="Logo 1"><div class="nav"><img src="dowflow-1.svg?v=3" alt=""></div></div>
+      <div class="name">Tuile DowFlow</div>
+      <div class="desc">La tuile sombre du logo DowFlow, bordure violette, pictogramme en degrade. Le plus fidele au logo, aux couleurs de la page.</div>
+    </div>
+    <div class="card">
+      <div class="num">02</div>
+      <div class="stage"><img src="dowflow-2.svg?v=3" alt="Logo 2"><div class="nav"><img src="dowflow-2.svg?v=3" alt=""></div></div>
+      <div class="name">Degrade plein</div>
+      <div class="desc">Tuile entierement en degrade violet vers bleu, pictogramme sombre. Plus affirme, ressort sur le fond et dans la barre de navigation.</div>
+    </div>
+    <div class="card">
+      <div class="num">03</div>
+      <div class="stage"><img src="dowflow-3.svg?v=3" alt="Logo 3"><div class="nav"><img src="dowflow-3.svg?v=3" alt=""></div></div>
+      <div class="name">Sans tuile</div>
+      <div class="desc">Le pictogramme seul en degrade, sans cadre : il se pose directement dans les tuiles #1a173e de la barre de navigation.</div>
+    </div>
+  </div>
+  <div class="row">
+    <div class="nav small"><img src="dowflow-1.svg?v=3" alt=""></div>
+    <div class="nav small"><img src="dowflow-2.svg?v=3" alt=""></div>
+    <div class="nav small"><img src="dowflow-3.svg?v=3" alt=""></div>
+    <span>Rendu dans une tuile de navigation (44 px)</span>
+  </div>
+</body>
+</html>

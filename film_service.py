@@ -1,0 +1,1126 @@
+"""Start the local Stremio stack behind DowFlow's Movies / Series entry.
+
+The Movies / Series app is the user's Stremio fork: the built web app served
+locally (the webpack dev server only when no fresh bundle exists), Comet as the
+local stream addon and Stremio's Streaming Server doing the torrent to HLS
+playback. DowFlow only starts the services it
+needs to open, exactly like the Music entry starts Liner.
+
+The Streaming Server ships its own FFprobe build that cannot load its FFmpeg
+DLLs on its own (Windows STATUS_DLL_NOT_FOUND). The Stremio Desktop folder has
+a working FFmpeg/FFprobe plus the matching DLLs, so we hand those binaries to
+the service through ``FFPROBE_BIN``/``FFMPEG_BIN`` and put their folder on
+``PATH`` before starting it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
+from logger import get_logger
+
+log = get_logger("film")
+
+STREMIO_REPO = "https://github.com/Stremio/stremio-web.git"
+COMET_REPO = "https://github.com/g0ldyy/comet.git"
+
+STREMIO_WEB_PORT = 8080
+# The local server listens on IPv4 only, while Windows resolves "localhost"
+# to ::1 first: the same address is used to probe and to open the page, or the
+# frame would hit IPv6 and wait for nothing.
+STREMIO_WEB_URL = f"http://127.0.0.1:{STREMIO_WEB_PORT}"
+STREMIO_WEB_PROBE = STREMIO_WEB_URL
+# Serves films/stremio-web/build in about a second, where the dev server
+# recompiles the whole app for half a minute on every launch.
+FILM_WEB_SERVER = BASE_DIR / "film_web_server.py"
+STREAMING_SERVER_SETTINGS = "http://127.0.0.1:11470/settings"
+COMET_MANIFEST = "http://127.0.0.1:8000/manifest.json"
+# DowFlow Extension is the single Stremio addon entry. Comet remains the
+# torrent engine behind it, in its own GPL process.
+EXTENSION_PORT = 8090
+EXTENSION_MANIFEST = f"http://127.0.0.1:{EXTENSION_PORT}/manifest.json"
+EXTENSION_ROOT = Path(__file__).resolve().parent
+
+# A Comet process that was left behind can still be starting, so it gets a
+# short grace period to answer before DowFlow looks at it more closely.
+COMET_RESTART_GRACE = 8.0
+# Comet migrates its SQLite database on startup and answers nothing while it
+# does. Killing a process that young can leave the database half-migrated, so
+# only one that has been alive this long without answering is considered wedged.
+COMET_STARTUP_WINDOW = 60 * 10.0
+# How long a stuck Comet has to close on its own before it is forced.
+COMET_STOP_TIMEOUT = 15.0
+
+# The Streaming Server keeps a single transcoder per track type by default: as
+# soon as the second audio track of a release is opened, the first one is
+# destroyed, even while its playlist is still initializing. The HLS player then
+# receives a broken audio playlist and shows "Error occurred when decoding".
+# Keeping the audio tracks of a release alive removes that race; audio encoding
+# costs a fraction of the video track.
+STREAMING_TUNING = {
+    # Both tracks of the HLS converter (video and audio) must stay alive; with
+    # the default of 1 the server drops the previous track whenever another one
+    # starts, which showed up as missing or delayed audio.
+    "transcodeTrackConcurrency": 2,
+    # The server derives the H.264 output bitrate from the source bitrate, so a
+    # 4K remux produced a 50-100 Mbps HLS stream: the torrent could not feed it
+    # and the browser buffered enormous segments until playback stalled or
+    # failed. 10 Mbps is good 1080p quality and lets the download keep up.
+    "transcodeMaxBitRate": 10_000_000,
+    # Stremio caps the torrent engine at ~2.5 MB/s, below the bitrate of many
+    # high-quality sources. Raise the cap so a 1080p remux or a 4K source can
+    # be read at real time; the cap still bounds the torrent, not the link.
+    "btDownloadSpeedSoftLimit": 8_388_608,
+    "btDownloadSpeedHardLimit": 10_485_760,
+}
+
+# Torrent cache of the Streaming Server: entries unused for this long, and
+# whatever exceeds the ceiling, are dropped when the server is not running.
+CACHE_IDLE_DAYS = 14
+CACHE_MAX_BYTES = 8 * 1024 * 1024 * 1024
+
+_PROCESSES: dict[str, subprocess.Popen] = {}
+# Services started by DowFlow are recorded on disk so a launch that ended
+# without a clean shutdown can still be cleaned up on the next start.
+_STATE_FILE = BASE_DIR / "logs" / "film-services.json"
+_STATE_LOCK = threading.Lock()
+
+
+# ── Locations ────────────────────────────────────────────────────────────────
+
+
+def _env_directory(name: str) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    return candidate if candidate.is_dir() else None
+
+
+def stremio_web_dir() -> Path | None:
+    """The Stremio clone shipped inside DowFlow, on https://localhost:8080."""
+    override = _env_directory("DOWFLOW_STREMIO_WEB_DIR")
+    if override is not None:
+        return override
+    for candidate in (SOURCE_DIR / "films" / "stremio-web", Path.home() / "Desktop" / "stremio-web"):
+        if (candidate / "package.json").is_file():
+            return candidate
+    return None
+
+
+def comet_dir() -> Path | None:
+    """The Comet clone shipped inside DowFlow, which serves the catalogue."""
+    override = _env_directory("DOWFLOW_COMET_DIR")
+    if override is not None:
+        return override
+    for candidate in (SOURCE_DIR / "films" / "comet", Path.home() / "Desktop" / "comet"):
+        if (candidate / "comet" / "main.py").is_file():
+            return candidate
+    return None
+
+
+def streaming_server_dir() -> Path | None:
+    """The Stremio Service install that provides the Streaming Server.
+
+    The copy pinned inside DowFlow wins over the WinGet install: a package
+    update can change server.js, the stats.json shape or the /hlsv2 routes and
+    silently break playback, so the version we ship is the one we test with.
+    """
+    override = _env_directory("DOWFLOW_STREAMING_SERVER_DIR")
+    if override is not None:
+        return override if (override / "stremio-service.exe").is_file() else None
+    pinned = SOURCE_DIR / "films" / "stremio-service"
+    if (pinned / "stremio-service.exe").is_file():
+        return pinned
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app_data:
+        return None
+    packages = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+    for candidate in sorted(packages.glob("Stremio.StremioService*"), reverse=True):
+        if (candidate / "stremio-service.exe").is_file():
+            return candidate
+    return None
+
+
+def stremio_desktop_dir() -> Path | None:
+    """The install that carries working FFmpeg binaries.
+
+    The Streaming Server ships an FFmpeg build it cannot load (CSS-01322124
+    STATUS_DLL_NOT_FOUND: the av*/sw* DLLs are missing), so we hand it a
+    working one through FFPROBE_BIN/FFMPEG_BIN. The copy pinned inside DowFlow
+    is preferred so uninstalling Stremio Desktop cannot break playback.
+    """
+    override = _env_directory("DOWFLOW_STREMIO_DESKTOP_DIR")
+    if override is not None:
+        return override if (override / "ffprobe.exe").is_file() else None
+    pinned = SOURCE_DIR / "films" / "stremio-service" / "ffmpeg"
+    if (pinned / "ffprobe.exe").is_file():
+        return pinned
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if not local_app_data:
+        return None
+    candidate = Path(local_app_data) / "Programs" / "LNV" / "Stremio-4"
+    return candidate if (candidate / "ffprobe.exe").is_file() else None
+
+
+# ── Probes ───────────────────────────────────────────────────────────────────
+
+
+def _insecure_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def _http_opener(*, insecure: bool = False) -> urllib.request.OpenerDirector:
+    # Loopback services must never travel through a system proxy.
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
+    if insecure:
+        handlers.append(urllib.request.HTTPSHandler(context=_insecure_context()))
+    return urllib.request.build_opener(*handlers)
+
+
+def responds(url: str, *, insecure: bool = False, timeout: float = 2.0) -> bool:
+    try:
+        with _http_opener(insecure=insecure).open(url, timeout=timeout) as response:
+            return 200 <= response.status < 400
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+# ── Processes ────────────────────────────────────────────────────────────────
+
+
+def _read_state() -> list[dict]:
+    try:
+        data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict) and isinstance(item.get("pid"), int)]
+
+
+def _write_state(entries: list[dict]) -> None:
+    try:
+        _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = _STATE_FILE.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(entries), encoding="utf-8")
+        temporary.replace(_STATE_FILE)
+    except OSError as error:
+        log.warning("[film] Could not record the services: %s", error)
+
+
+def _remember(
+    name: str,
+    pid: int,
+    image: str,
+    *,
+    command: list[str] | None = None,
+    identity: dict | None = None,
+) -> None:
+    entry = {"name": name, "pid": pid, "image": image}
+    if command:
+        entry["command"] = list(command)
+    if identity:
+        entry["cmdline"] = list(identity.get("cmdline") or [])
+        entry["create_time"] = identity.get("create_time")
+        entry["cwd"] = identity.get("cwd") or ""
+    with _STATE_LOCK:
+        entries = [item for item in _read_state() if item.get("name") != name]
+        entries.append(entry)
+        _write_state(entries)
+
+
+def _image_name(pid: int) -> str | None:
+    """Image name of a running pid, or None when it is gone (Windows only)."""
+    if os.name != "nt":
+        return None
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    line = (result.stdout or "").strip().splitlines()[0] if (result.stdout or "").strip() else ""
+    parts = [part.strip().strip('"') for part in line.split(",")]
+    if len(parts) < 2 or parts[1] != str(pid):
+        return None
+    return parts[0] or None
+
+
+def _process_identity(pid: int) -> dict | None:
+    """Image, command line and start time used as proof before a stop."""
+    try:
+        import psutil  # type: ignore
+    except Exception:
+        return None
+    try:
+        process = psutil.Process(pid)
+        return {
+            "image": process.name(),
+            "cmdline": tuple(process.cmdline()),
+            "create_time": float(process.create_time()),
+            "cwd": str(process.cwd()),
+        }
+    except Exception:
+        return None
+
+
+def _state_identity_matches(entry: dict, identity: dict | None) -> bool:
+    """Never stop a recorded PID unless it is still the same process."""
+    if not identity or not identity.get("cmdline"):
+        return False
+    expected_image = str(entry.get("image") or "")
+    if expected_image and expected_image.casefold() != str(identity.get("image") or "").casefold():
+        return False
+    expected_create = entry.get("create_time")
+    if expected_create is not None and identity.get("create_time") is not None:
+        try:
+            if abs(float(expected_create) - float(identity["create_time"])) > 5.0:
+                return False
+        except (TypeError, ValueError):
+            return False
+    expected_command = entry.get("cmdline") or entry.get("command") or []
+    if not isinstance(expected_command, (list, tuple)) or not expected_command:
+        return False
+    actual = " ".join(str(item) for item in identity["cmdline"]).casefold()
+    tail = [str(item).casefold() for item in expected_command[1:] if str(item)]
+    executable = Path(str(expected_command[0])).name.casefold()
+    if executable and executable not in str(identity.get("image") or "").casefold():
+        return False
+    return all(item in actual for item in tail) if tail else bool(actual)
+
+
+def _terminate(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 15)
+            return True
+        except OSError:
+            return False
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            timeout=20,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def stop_services() -> list[str]:
+    """Stop every service DowFlow started, including a previous launch's.
+
+    Only processes recorded by ``_spawn`` are touched and the image name is
+    checked first, so a recycled pid can never kill an unrelated program.
+    """
+    stopped: list[str] = []
+    with _STATE_LOCK:
+        entries = _read_state()
+        _write_state([])
+    for name, process in list(_PROCESSES.items()):
+        if process.poll() is None and _terminate(process.pid):
+            stopped.append(name)
+        _PROCESSES.pop(name, None)
+    for entry in entries:
+        pid = entry["pid"]
+        identity = _process_identity(pid)
+        if not _state_identity_matches(entry, identity):
+            log.warning(
+                "[film] Refusing to stop %s (pid %s): process identity not proven",
+                entry.get("name") or "unknown",
+                pid,
+            )
+            continue
+        if _terminate(pid):
+            stopped.append(str(entry.get("name") or pid))
+    if stopped:
+        log.info("[film] Stopped: %s", ", ".join(dict.fromkeys(stopped)))
+    return list(dict.fromkeys(stopped))
+
+
+def _spawn(name: str, command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+    log_dir = BASE_DIR / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"film-{name}.log"
+    with log_path.open("ab", buffering=0) as stream:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        stream.write(f"\n=== {stamp} | {subprocess.list2cmdline(command)}\n".encode("utf-8"))
+        process = subprocess.Popen(
+            command,
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    _PROCESSES[name] = process
+    identity = _process_identity(process.pid)
+    _remember(
+        name,
+        process.pid,
+        Path(command[0]).name,
+        command=command,
+        identity=identity,
+    )
+    log.info("[film] Started %s (pid %d), log: %s", name, process.pid, log_path)
+
+
+def _streaming_environment() -> dict[str, str]:
+    """Give the Streaming Server FFmpeg binaries it can actually load."""
+    environment = os.environ.copy()
+    desktop = stremio_desktop_dir()
+    if desktop is None:
+        return environment
+    environment["PATH"] = str(desktop) + os.pathsep + environment.get("PATH", "")
+    for variable, binary in (("FFPROBE_BIN", "ffprobe.exe"), ("FFMPEG_BIN", "ffmpeg.exe")):
+        candidate = desktop / binary
+        if candidate.is_file():
+            environment[variable] = str(candidate)
+    return environment
+
+
+def _prepare_streaming_ffmpeg(directory: Path) -> None:
+    """Give the Streaming Server FFmpeg binaries that can actually start.
+
+    The pinned copy ships ffmpeg.exe and ffprobe.exe at its root and their
+    DLLs in the ffmpeg/ subfolder. Windows looks for those DLLs next to the
+    executable, so both binaries die at launch (STATUS_DLL_NOT_FOUND): every
+    /hlsv2/probe then exits with code 1 and every conversion stops with
+    "stream ended", which the player shows as "Error occurred when
+    downloading". The DLLs are hard-linked when the volume allows it (no 60 MB
+    duplicate) and copied otherwise.
+    """
+    libraries = directory / "ffmpeg"
+    if not libraries.is_dir():
+        return
+    if not all((directory / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe")):
+        return
+    missing = [library for library in sorted(libraries.glob("*.dll")) if not (directory / library.name).exists()]
+    if not missing:
+        return
+    placed = 0
+    for library in missing:
+        target = directory / library.name
+        try:
+            os.link(library, target)
+            placed += 1
+            continue
+        except OSError:
+            pass
+        try:
+            shutil.copy2(library, target)
+            placed += 1
+        except OSError as error:
+            log.warning("[film] %s could not be placed beside FFmpeg: %s", library.name, error)
+    if placed:
+        log.info("[film] %d FFmpeg libraries made available to the Streaming Server", placed)
+
+
+def _streaming_processes(directory: Path) -> list[int]:
+    """Pids of Streaming Server processes started from its own folder.
+
+    The service wrapper keeps a lock file in %LOCALAPPDATA%: when an earlier
+    run died without releasing it, the next one logs "Exiting, another
+    instance is running" and exits, and nothing ever listens on 11470 again.
+    The player then shows the artwork and waits forever (the duration stays
+    unknown). Only processes whose executable lives in this folder are
+    reported, so an installed Stremio is never touched.
+    """
+    if os.name != "nt":
+        return []
+    script = (
+        "Get-CimInstance Win32_Process "
+        "-Filter \"Name='stremio-service.exe' or Name='stremio-runtime.exe'\" "
+        "| Select-Object ProcessId,ExecutablePath | ConvertTo-Csv -NoTypeInformation"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    lines = [line for line in (result.stdout or "").splitlines() if line.strip()]
+    wanted = directory.resolve()
+    pids: list[int] = []
+    for line in lines[1:]:
+        cells = [cell.strip().strip('"') for cell in line.split('","')]
+        if len(cells) < 2 or not cells[1]:
+            continue
+        try:
+            pid = int(cells[0])
+        except ValueError:
+            continue
+        try:
+            owner = Path(cells[1]).resolve().parent
+        except OSError:
+            continue
+        if owner == wanted:
+            pids.append(pid)
+    return pids
+
+
+def _streaming_cache_root() -> Path | None:
+    """The folder where the Streaming Server keeps every torrent it opened."""
+    override = _env_directory("DOWFLOW_STREAMING_CACHE_DIR")
+    if override is not None:
+        return override
+    appdata = os.environ.get("APPDATA", "").strip()
+    if not appdata:
+        return None
+    candidate = Path(appdata) / "stremio" / "stremio-server" / "stremio-cache"
+    return candidate if candidate.is_dir() else None
+
+
+def _folder_size(folder: Path) -> int:
+    total = 0
+    for root, _directories, files in os.walk(folder):
+        for name in files:
+            try:
+                total += (Path(root) / name).stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _prune_streaming_cache() -> None:
+    """Drop cache entries DowFlow no longer needs, before the server opens them.
+
+    The server keeps every torrent it played in this folder and cleans it on
+    its own schedule; a cleanup that runs while an engine is writing the files
+    of a torrent being watched is what produces the ENOENT errors in its log.
+    Pruning at startup, while the server is still down, keeps the folder
+    bounded without racing anything: a dropped entry is only ever downloaded
+    again the next time that film is watched.
+    """
+    root = _streaming_cache_root()
+    if root is None:
+        return
+    entries: list[tuple[Path, float, int]] = []
+    try:
+        candidates = list(root.iterdir())
+    except OSError as error:
+        log.warning("[film] Streaming cache could not be read: %s", error)
+        return
+    for entry in candidates:
+        if not entry.is_dir():
+            continue
+        try:
+            entries.append((entry, entry.stat().st_mtime, _folder_size(entry)))
+        except OSError:
+            continue
+    if not entries:
+        return
+
+    freed = 0
+    cutoff = time.time() - CACHE_IDLE_DAYS * 86400
+    for entry, stamp, size in sorted(entries, key=lambda item: item[1]):
+        if stamp >= cutoff:
+            break
+        shutil.rmtree(entry, ignore_errors=True)
+        freed += size
+
+    remaining = [(entry, stamp, size) for entry, stamp, size in entries if entry.exists()]
+    total = sum(size for _, _, size in remaining)
+    for entry, _stamp, size in sorted(remaining, key=lambda item: item[1]):
+        if total <= CACHE_MAX_BYTES:
+            break
+        shutil.rmtree(entry, ignore_errors=True)
+        total -= size
+        freed += size
+
+    if freed:
+        log.info("[film] Streaming cache pruned: %d MB freed", freed // (1024 * 1024))
+
+
+def _start_streaming_server(running: bool | None = None) -> str | None:
+    directory = streaming_server_dir()
+    # Done before the probe: a server that is already running picks the fixed
+    # binaries up on its next probe or conversion, without a restart.
+    if directory is not None:
+        _prepare_streaming_ffmpeg(directory)
+    if running is None:
+        running = responds(STREAMING_SERVER_SETTINGS)
+    if running:
+        return None
+    if directory is None:
+        return "Stremio Streaming Server not found. Install it with WinGet or set DOWFLOW_STREAMING_SERVER_DIR."
+    # Safe here and only here: the server is down, so no engine is writing the
+    # files that are about to be dropped.
+    _prune_streaming_cache()
+    # A stuck instance holds the service lock and would make ours exit at once.
+    for pid in _streaming_processes(directory):
+        if _terminate(pid):
+            log.info("[film] Stopped a stuck Streaming Server (pid %d)", pid)
+    try:
+        # --skip-updater: an automatic update would replace the pinned build
+        # the rest of DowFlow is tested against.
+        _spawn(
+            "streaming-server",
+            [str(directory / "stremio-service.exe"), "--skip-updater"],
+            directory,
+            _streaming_environment(),
+        )
+    except OSError as error:
+        log.error("[film] Streaming Server could not start: %s", error)
+        return f"Streaming Server could not start: {error}"
+    return None
+
+
+def _apply_streaming_tuning(timeout: float = 30.0) -> None:
+    """Raise the track concurrency of an already running Streaming Server.
+
+    Best effort and silent: an old server that does not know the setting simply
+    keeps its default. The call is retried while the server starts, because the
+    Movies window can open before the service answers on 11470.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        try:
+            with _http_opener().open(STREAMING_SERVER_SETTINGS, timeout=2.0) as response:
+                payload = json.load(response)
+            values = payload.get("values") if isinstance(payload, dict) else None
+            if not isinstance(values, dict):
+                return
+            wanted = {
+                name: value
+                for name, value in STREAMING_TUNING.items()
+                if not isinstance(values.get(name), (int, float)) or values[name] < value
+            }
+            if not wanted:
+                return
+            request = urllib.request.Request(
+                STREAMING_SERVER_SETTINGS,
+                data=json.dumps(wanted).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _http_opener().open(request, timeout=3.0) as response:
+                response.read()
+            log.info("[film] Streaming Server tuned: %s", wanted)
+            return
+        except (urllib.error.URLError, OSError, ValueError):
+            time.sleep(0.5)
+
+
+def _wait_for_manifest(url: str, timeout: float, delay: float = 0.5) -> bool:
+    """Wait up to ``timeout`` for a service to answer; always probes once."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if responds(url):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(delay)
+
+
+def _comet_processes(directory: Path) -> list[int]:
+    """Comet processes started from this checkout (Windows only).
+
+    Two Comet instances share one SQLite database and lock each other, which
+    shows up as multi-second stream requests. A second instance can only fail
+    to bind the port, so it is never worth spawning.
+    """
+    if os.name != "nt":
+        return []
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" "
+        "| Select-Object ProcessId,CommandLine | ConvertTo-Csv -NoTypeInformation"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    marker = str(directory).casefold()
+    pids: list[int] = []
+    for line in (result.stdout or "").splitlines()[1:]:
+        cells = [cell.strip().strip('"') for cell in line.split('","')]
+        if len(cells) < 2 or "-m comet.main" not in cells[1].casefold():
+            continue
+        if marker not in cells[1].casefold():
+            continue
+        try:
+            pids.append(int(cells[0]))
+        except ValueError:
+            continue
+    return pids
+
+
+def _process_age(pid: int) -> float | None:
+    """Seconds since a process started, or None when that cannot be read."""
+    if os.name != "nt":
+        return None
+    script = (
+        f"$process = Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+        "if ($process) { "
+        "[int64](($process.StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds) "
+        "}"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    raw = (result.stdout or "").strip()
+    if not raw:
+        return None
+    try:
+        started = float(raw)
+    except ValueError:
+        return None
+    return max(0.0, time.time() - started)
+
+
+def _wait_for_exit(pid: int, timeout: float, delay: float = 1.0) -> bool:
+    """True as soon as the process is gone, False when it is still there."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if _image_name(pid) is None:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(delay)
+
+
+def _stop_process(pid: int, timeout: float) -> bool:
+    """Close a process politely, and force it only when it ignores the request.
+
+    Comet writes its SQLite database on shutdown: a hard kill in the middle of
+    a migration is what corrupts it, so it always gets the chance to close on
+    its own first.
+    """
+    if os.name != "nt":
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            return False
+        return _wait_for_exit(pid, timeout)
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid)],
+            capture_output=True,
+            timeout=20,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if _wait_for_exit(pid, timeout):
+        return True
+    log.warning("[film] Comet (pid %d) ignored the close request, forcing it", pid)
+    if not _terminate(pid):
+        return False
+    return _wait_for_exit(pid, 5.0)
+
+
+def _start_comet(running: bool | None = None) -> str | None:
+    if running is None:
+        running = responds(COMET_MANIFEST)
+    if running:
+        return None
+    directory = comet_dir()
+    if directory is None:
+        return "Comet folder not found. Set DOWFLOW_COMET_DIR to its checkout."
+    # Two DowFlow windows starting at once both missed the manifest above; the
+    # loser would only prime a second writer on the same SQLite file. A process
+    # that never answers is a different story: it would keep the port and the
+    # database locked, so it is replaced instead of trusted.
+    already = _comet_processes(directory)
+    if already:
+        log.info("[film] Comet is already running (pid %s), waiting for its manifest", already[0])
+        if _wait_for_manifest(COMET_MANIFEST, COMET_RESTART_GRACE):
+            return None
+        ages = {pid: _process_age(pid) for pid in already}
+        stuck = [
+            pid for pid, age in ages.items()
+            if age is not None and age >= COMET_STARTUP_WINDOW
+        ]
+        if not stuck:
+            # Starting, migrating, or simply unreadable: DowFlow has no proof it
+            # is wedged, and a wrong kill costs the database.
+            known = [age for age in ages.values() if age is not None]
+            detail = f"{min(known):.0f} s old" if known else "age unknown"
+            log.info(
+                "[film] Comet (pid %s) is not answering yet (%s), leaving it alone",
+                already[0],
+                detail,
+            )
+            return None
+        log.warning(
+            "[film] Comet (pid %s) has been alive %.0f min without answering, closing it",
+            already[0],
+            min(ages[pid] or 0.0 for pid in stuck) / 60.0,
+        )
+        for pid in stuck:
+            if not _stop_process(pid, COMET_STOP_TIMEOUT):
+                # Starting a second writer on the same SQLite file is worse than
+                # making the user close the stuck one themselves.
+                log.error(
+                    "[film] Comet (pid %d) could not be stopped, not starting a second one",
+                    pid,
+                )
+                return "Comet is stuck and could not be stopped. End it in the Task Manager, then retry."
+            log.info("[film] Stopped the stuck Comet (pid %d)", pid)
+        # Give Windows a moment to release the port before the new process binds it.
+        time.sleep(0.5)
+    python = directory / ".venv" / "Scripts" / "python.exe"
+    if not python.is_file():
+        python = directory / ".venv" / "bin" / "python"
+    if not python.is_file():
+        return "Comet has no Python environment yet. Run `uv sync` inside the Comet folder."
+    environment = os.environ.copy()
+    environment["PYTHONIOENCODING"] = "utf-8"
+    environment["PYTHONUNBUFFERED"] = "1"
+    try:
+        _spawn("comet", [str(python), "-m", "comet.main"], directory, environment)
+    except OSError as error:
+        log.error("[film] Comet could not start: %s", error)
+        return f"Comet could not start: {error}"
+    return None
+
+
+def _start_extension(running: bool | None = None) -> str | None:
+    """Start DowFlow Extension as the local Stremio addon.
+
+    It is a separate process so a failure in the addon cannot take Stremio or
+    Comet down with it.  The extension only calls Comet over loopback; it does
+    not import or copy Comet's GPL code.
+    """
+    if running is None:
+        running = responds(EXTENSION_MANIFEST)
+    if running:
+        return None
+
+    if not (EXTENSION_ROOT / "dowflow_extension" / "__main__.py").is_file():
+        return "DowFlow Extension folder not found in this checkout."
+
+    python = Path(sys.executable)
+    if IS_FROZEN:
+        # A frozen DowFlow executable is not a Python interpreter.  A source
+        # checkout's environment is used when it is available.
+        candidates = (
+            BASE_DIR / ".venv" / "Scripts" / "python.exe",
+            BASE_DIR / ".venv" / "bin" / "python",
+        )
+        python = next((candidate for candidate in candidates if candidate.is_file()), python)
+    if not python.is_file():
+        return "DowFlow Extension needs Python; no interpreter was found."
+
+    environment = os.environ.copy()
+    environment["PYTHONIOENCODING"] = "utf-8"
+    environment["PYTHONUNBUFFERED"] = "1"
+    environment["DOWFLOW_DB"] = str(BASE_DIR / "dowflow.db")
+    environment["DOWFLOW_EXTENSION_PORT"] = str(EXTENSION_PORT)
+    try:
+        _spawn(
+            "dowflow-extension",
+            [str(python), "-m", "dowflow_extension"],
+            EXTENSION_ROOT,
+            environment,
+        )
+    except OSError as error:
+        log.error("[film] DowFlow Extension could not start: %s", error)
+        return f"DowFlow Extension could not start: {error}"
+    return None
+
+
+def _newest_mtime(folder: Path) -> float:
+    newest = 0.0
+    for root, _directories, files in os.walk(folder):
+        for name in files:
+            try:
+                newest = max(newest, (Path(root) / name).stat().st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
+def _stremio_web_bundle(directory: Path) -> Path | None:
+    """The prebuilt bundle, when it exists and is not older than the sources."""
+    index = directory / "build" / "index.html"
+    if not index.is_file():
+        return None
+    # Not index.html: its content rarely changes, so a rebuild leaves it alone
+    # and the bundle would look stale for ever. The newest emitted file is the
+    # real date of the build.
+    built_at = _newest_mtime(index.parent)
+    if built_at == 0.0:
+        return None
+    source_at = max(_newest_mtime(directory / "src"), _newest_mtime(directory / "assets"))
+    if source_at > built_at:
+        log.warning(
+            "[film] Stremio bundle is older than its sources: run `npm run build` in %s, using the dev server for now",
+            directory,
+        )
+        return None
+    return index.parent
+
+
+def _start_stremio_web(running: bool | None = None) -> str | None:
+    if running is None:
+        running = responds(STREMIO_WEB_PROBE, insecure=True)
+    if running:
+        return None
+    directory = stremio_web_dir()
+    if directory is None:
+        return "Stremio folder not found. Set DOWFLOW_STREMIO_WEB_DIR to its checkout."
+    # A packaged DowFlow has no interpreter of its own to run the small server
+    # with (sys.executable would be DowFlow itself), so it keeps the dev server.
+    bundle = _stremio_web_bundle(directory) if not IS_FROZEN else None
+    if bundle is not None and FILM_WEB_SERVER.is_file():
+        # A fresh bundle opens in about a second; this is the normal path.
+        try:
+            _spawn(
+                "stremio-web",
+                [
+                    sys.executable,
+                    str(FILM_WEB_SERVER),
+                    "--root",
+                    str(bundle),
+                    "--port",
+                    str(STREMIO_WEB_PORT),
+                ],
+                BASE_DIR,
+            )
+        except OSError as error:
+            log.error("[film] Stremio could not start: %s", error)
+            return f"Stremio could not start: {error}"
+        return None
+    cli = directory / "node_modules" / "webpack-cli" / "bin" / "cli.js"
+    if not cli.is_file():
+        return "Stremio dependencies are missing. Run `pnpm install` inside its folder."
+    node = shutil.which("node")
+    if node is None:
+        return "Node.js is not available. Install Node.js 22 or newer."
+    try:
+        _spawn("stremio-web", [node, str(cli), "serve", "--mode", "development"], directory)
+    except OSError as error:
+        log.error("[film] Stremio could not start: %s", error)
+        return f"Stremio could not start: {error}"
+    return None
+
+
+# ── First-launch setup (used by launcher.py, before the server starts) ───────
+
+
+def _run_step(command: list[str], cwd: Path, timeout: float = 1800.0) -> tuple[bool, str]:
+    """Run one setup command quietly; its output is only shown on failure."""
+    try:
+        result = subprocess.run(
+            command,
+            cwd=str(cwd),
+            check=False,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return False, str(error)
+    if result.returncode == 0:
+        return True, ""
+    tail = (result.stderr or result.stdout or "").strip().splitlines()[-3:]
+    return False, " | ".join(tail)
+
+
+def _pnpm_command() -> list[str] | None:
+    if shutil.which("pnpm") or shutil.which("pnpm.cmd"):
+        return ["cmd", "/c", "pnpm"] if os.name == "nt" else ["pnpm"]
+    if shutil.which("corepack"):
+        # corepack ships with Node and knows the packageManager pinned above.
+        return ["cmd", "/c", "corepack", "pnpm"] if os.name == "nt" else ["corepack", "pnpm"]
+    return None
+
+
+def ensure_runtime(notify) -> list[str]:
+    """Check the Movies / Series projects and install what is missing.
+
+    Comet and Stremio are two independent services: each one keeps its own
+    dependencies, and their output never reaches the DowFlow console.
+    """
+    problems: list[str] = []
+    films_root = SOURCE_DIR / "films"
+    web_dir = films_root / "stremio-web"
+    comet = films_root / "comet"
+    try:
+        films_root.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return [f"The films folder could not be created: {error}"]
+
+    for path, repo, label in (
+        (web_dir, STREMIO_REPO, "Stremio"),
+        (comet, COMET_REPO, "Comet"),
+    ):
+        if path.is_dir() and any(path.iterdir()):
+            continue
+        git = shutil.which("git")
+        if git is None:
+            problems.append(f"{label} is missing and Git is not installed.")
+            continue
+        notify(f"[SETUP] Downloading {label} (first launch, this takes a minute)...")
+        ok, detail = _run_step([git, "clone", "--depth", "1", repo, str(path)], films_root)
+        if not ok:
+            problems.append(f"{label} could not be downloaded: {detail}")
+
+    # Stremio web: Node + pnpm.
+    if web_dir.is_dir():
+        if not (web_dir / "node_modules").is_dir():
+            if shutil.which("node") is None:
+                problems.append("Stremio needs Node.js 22 or newer; install it and launch again.")
+            else:
+                pnpm = _pnpm_command()
+                if pnpm is None:
+                    problems.append("Stremio needs pnpm; install it (npm install -g pnpm) and launch again.")
+                else:
+                    notify("[SETUP] Installing Stremio dependencies (pnpm install)...")
+                    ok, detail = _run_step([*pnpm, "install"], web_dir)
+                    if not ok:
+                        problems.append(f"Stremio dependencies could not be installed: {detail}")
+
+    # Comet: its own Python environment, independent from DowFlow's.
+    if comet.is_dir():
+        if not (comet / ".env").is_file() and (comet / ".env-sample").is_file():
+            try:
+                shutil.copyfile(comet / ".env-sample", comet / ".env")
+                notify("[SETUP] Created Comet's .env from .env-sample.")
+            except OSError as error:
+                problems.append(f"Comet's .env could not be created: {error}")
+        if not (comet / ".venv").is_dir():
+            uv = shutil.which("uv")
+            if uv is None:
+                problems.append("Comet needs uv; install it (pip install uv) and launch again.")
+            else:
+                notify("[SETUP] Installing Comet dependencies (uv sync)...")
+                ok, detail = _run_step([uv, "sync", "--python", "3.13"], comet)
+                if not ok:
+                    problems.append(f"Comet dependencies could not be installed: {detail}")
+
+    return problems
+
+
+# ── Public API used by the Flask route ───────────────────────────────────────
+
+
+def ensure_stack() -> list[str]:
+    """Start every service of the Movies / Series app that is not up yet."""
+    errors: list[str] = []
+    # A refused connection costs Windows two seconds, so the three services are
+    # probed at once here and the result is handed to each starter instead of
+    # each one waiting its turn on the same closed ports.
+    streaming_running, comet_running, extension_running, stremio_running = _probe_all()
+    starters = (
+        (_start_streaming_server, streaming_running),
+        (_start_comet, comet_running),
+        (_start_extension, extension_running),
+        (_start_stremio_web, stremio_running),
+    )
+    for starter, running in starters:
+        try:
+            error = starter(running)
+        except Exception as exc:  # a missing folder or a broken checkout
+            log.error("[film] Service start failed: %s", exc, exc_info=True)
+            error = str(exc)
+        if error:
+            errors.append(error)
+    # Never delay the Movies window: a server that was just started may take a
+    # few seconds to answer, and the tuning is only useful once it is up.
+    threading.Thread(target=_apply_streaming_tuning, daemon=True).start()
+    return errors
+
+
+def _probe_all() -> tuple[bool, bool, bool, bool]:
+    """Probe the four services at once so a slow one does not delay the rest."""
+    results = [False, False, False, False]
+
+    def probe(index: int, url: str, insecure: bool) -> None:
+        # Windows silently drops connections to a closed local port, so a dead
+        # service costs the whole timeout; a live one answers in milliseconds.
+        results[index] = responds(url, insecure=insecure, timeout=0.6)
+
+    jobs = (
+        (0, STREAMING_SERVER_SETTINGS, False),
+        (1, COMET_MANIFEST, False),
+        (2, EXTENSION_MANIFEST, False),
+        (3, STREMIO_WEB_PROBE, True),
+    )
+    threads = [
+        threading.Thread(target=probe, args=job, daemon=True)
+        for job in jobs
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results[0], results[1], results[2], results[3]
+
+
+def status() -> dict:
+    """Report which part of the Movies / Series stack is answering."""
+    streaming_running, comet_running, extension_running, stremio_running = _probe_all()
+    return {
+        "ready": streaming_running and comet_running and extension_running and stremio_running,
+        "url": STREMIO_WEB_URL,
+        "services": {
+            "streaming_server": {
+                "label": "Stremio Streaming Server",
+                "running": streaming_running,
+                "available": streaming_server_dir() is not None,
+            },
+            "comet": {
+                "label": "Comet (torrent engine)",
+                "running": comet_running,
+                "available": comet_dir() is not None,
+            },
+            "dowflow_extension": {
+                "label": "DowFlow Extension (Stremio addon)",
+                "running": extension_running,
+                "available": (EXTENSION_ROOT / "dowflow_extension" / "__main__.py").is_file(),
+            },
+            "stremio_web": {
+                "label": "Stremio (DowFlow fork)",
+                "running": stremio_running,
+                "available": stremio_web_dir() is not None,
+            },
+        },
+    }

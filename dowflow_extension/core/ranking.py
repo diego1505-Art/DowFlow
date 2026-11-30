@@ -1,0 +1,390 @@
+"""Smart ranking for normalized Stremio streams.
+
+The ranking is deliberately local and explainable: resolution, HDR/Dolby Vision,
+codec, audio/subtitle languages, size, observed reliability and response time.
+Engine origin is not a score component.  It does not filter by default;
+preferences change the order, and explicit filters can remove known matches.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+from ..delivery.config import PreferencesConfig
+from ..engines.normalize import dedup_key
+
+_RESOLUTION = re.compile(
+    r"(?<!\d)(2160|1440|1080|720|576|480|360)p(?!\d)"
+    r"|(?<!\w)(4k|uhd|full\s?hd|fhd)(?!\w)",
+    re.IGNORECASE,
+)
+_HDR = re.compile(r"(?<!\w)(hdr10\+?|hdr10|hdr|hlg)(?!\w)", re.IGNORECASE)
+_DV = re.compile(r"(?<!\w)(dolby\s*vision|dovi|dv)(?!\w)", re.IGNORECASE)
+_HEVC = re.compile(r"(?<!\w)(hevc|h\.?265|x265)(?!\w)", re.IGNORECASE)
+_AV1 = re.compile(r"(?<!\w)(av1)(?!\w)", re.IGNORECASE)
+_H264 = re.compile(r"(?<!\w)(h\.?264|x264|avc)(?!\w)", re.IGNORECASE)
+_SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(tib|tb|gio|go|gib|gb|mio|mo|mib|mb)\b", re.IGNORECASE)
+_CACHED = re.compile(r"(?<!\w)(cached?|cache|instant|⚡)(?!\w)", re.IGNORECASE)
+
+_LANGUAGES = {
+    "fr": re.compile(
+        r"(?<![a-z])(fr|vf|vff|vfq|truefrench|french|français|francais)(?![a-z])",
+        re.IGNORECASE,
+    ),
+    "en": re.compile(r"(?<![a-z])(en|eng|english|vo|vost)(?![a-z])", re.IGNORECASE),
+    "es": re.compile(r"(?<![a-z])(es|spa|spanish|español)(?![a-z])", re.IGNORECASE),
+    "de": re.compile(r"(?<![a-z])(de|ger|german|deutsch)(?![a-z])", re.IGNORECASE),
+    "it": re.compile(r"(?<![a-z])(it|ita|italian|italiano)(?![a-z])", re.IGNORECASE),
+    "ja": re.compile(r"(?<![a-z])(ja|jpn|japanese|japonais)(?![a-z])", re.IGNORECASE),
+}
+
+
+@dataclass
+class StreamFeatures:
+    resolution: int | None = None
+    hdr: bool = False
+    dolby_vision: bool = False
+    codec: str = ""
+    audio_languages: set[str] = field(default_factory=set)
+    subtitle_languages: set[str] = field(default_factory=set)
+    size_bytes: int | None = None
+    cached: bool = False
+    direct: bool = False
+
+
+def _stream_text(stream: Mapping[str, Any]) -> str:
+    hints = stream.get("behaviorHints")
+    hints = hints if isinstance(hints, Mapping) else {}
+    parts = [
+        stream.get("name"),
+        stream.get("title"),
+        stream.get("description"),
+        stream.get("quality"),
+        stream.get("codec"),
+        stream.get("audio"),
+        hints.get("filename"),
+    ]
+    return " ".join(str(part) for part in parts if part)
+
+
+def _resolution(text: str) -> int | None:
+    found: list[int] = []
+    for match in _RESOLUTION.finditer(text):
+        token = (match.group(1) or match.group(2) or "").lower().replace(" ", "")
+        if token in {"4k", "uhd"}:
+            found.append(2160)
+        elif token in {"fullhd", "fhd"}:
+            found.append(1080)
+        elif token.isdigit():
+            found.append(int(token))
+    return max(found) if found else None
+
+
+def _size(text: str, stream: Mapping[str, Any]) -> int | None:
+    hints = stream.get("behaviorHints")
+    if isinstance(hints, Mapping):
+        value = hints.get("videoSize")
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+        filename_size = _SIZE.search(str(hints.get("filename") or ""))
+        if filename_size:
+            text = f"{text} {filename_size.group(0)}"
+    match = _SIZE.search(text)
+    if not match:
+        return None
+    value = float(match.group(1).replace(",", "."))
+    unit = match.group(2).lower()
+    if unit in {"tib", "tb"}:
+        value *= 1024**4
+    elif unit in {"gio", "go", "gib", "gb"}:
+        value *= 1024**3
+    else:
+        value *= 1024**2
+    return int(value)
+
+
+def _languages(text: str) -> set[str]:
+    found = {code for code, pattern in _LANGUAGES.items() if pattern.search(text)}
+    if re.search(r"(?<!\w)multi(?:-?audio)?(?!\w)", text, re.IGNORECASE):
+        found.add("multi")
+    return found
+
+
+def extract_features(stream: Mapping[str, Any]) -> StreamFeatures:
+    text = _stream_text(stream)
+    hints = stream.get("behaviorHints")
+    hints = hints if isinstance(hints, Mapping) else {}
+    subtitles: set[str] = set()
+    if re.search(r"(?<!\w)(vostfr|vost|sous[- ]?titres?|subtitles?|subs?)(?!\w)", text, re.IGNORECASE):
+        subtitles |= _languages(text)
+    if re.search(r"(?<!\w)vostfr(?!\w)", text, re.IGNORECASE):
+        subtitles.add("fr")
+    return StreamFeatures(
+        resolution=_resolution(text),
+        hdr=bool(_HDR.search(text)),
+        dolby_vision=bool(_DV.search(text)),
+        codec=(
+            "hevc"
+            if _HEVC.search(text)
+            else "av1"
+            if _AV1.search(text)
+            else "h264"
+            if _H264.search(text)
+            else ""
+        ),
+        audio_languages=_languages(text),
+        subtitle_languages=subtitles,
+        size_bytes=_size(text, stream),
+        cached=bool(_CACHED.search(text)),
+        direct=bool(stream.get("url")),
+    )
+
+
+def _engine_id(stream: Mapping[str, Any]) -> str:
+    hints = stream.get("behaviorHints")
+    hints = hints if isinstance(hints, Mapping) else {}
+    value = hints.get("dowflowEngine")
+    if isinstance(value, str) and value:
+        return value
+    engines = hints.get("dowflowEngines")
+    if isinstance(engines, list) and engines:
+        return str(engines[0])
+    return "unknown"
+
+
+def _quality_bonus(resolution: int | None, preferred: str) -> float:
+    if preferred == "auto":
+        return {
+            2160: 12.0,
+            1440: 9.0,
+            1080: 7.0,
+            720: 4.0,
+            576: 2.0,
+            480: 1.0,
+            360: 0.0,
+        }.get(resolution or 0, 3.0)
+    target = {"2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480}.get(preferred)
+    if target is None or resolution is None:
+        return 0.0
+    if resolution == target:
+        return 22.0
+    steps = abs(resolution - target)
+    if steps <= 360:
+        return 10.0
+    if steps <= 720:
+        return 2.0
+    return -8.0
+
+
+def score_stream(
+    stream: Mapping[str, Any],
+    preferences: PreferencesConfig,
+    *,
+    engine_priority: int = 50,
+    latency_ms: int | None = None,
+    reliability: float = 0.5,
+    features: StreamFeatures | None = None,
+) -> float:
+    if features is None:
+        features = extract_features(stream)
+    score = {
+        2160: 58.0,
+        1440: 48.0,
+        1080: 43.0,
+        720: 30.0,
+        576: 18.0,
+        480: 12.0,
+        360: 5.0,
+    }.get(features.resolution or 0, 22.0)
+    score += _quality_bonus(features.resolution, preferences.preferred_quality)
+
+    if preferences.prefer_hdr and features.hdr:
+        score += 8.0
+    if preferences.prefer_dolby_vision and features.dolby_vision:
+        score += 12.0
+    if preferences.prefer_hevc and features.codec == "hevc":
+        score += 6.0
+    elif features.codec == "av1":
+        score += 3.0
+    elif features.codec == "h264":
+        score += 2.0
+
+    audio = features.audio_languages
+    if preferences.preferred_audio_languages:
+        for rank, language in enumerate(preferences.preferred_audio_languages):
+            if language.casefold() in audio:
+                score += max(4.0, 20.0 - rank * 4.0)
+                break
+    elif audio:
+        score += 2.0
+    if "multi" in audio:
+        score += 4.0
+
+    if preferences.preferred_subtitles and features.subtitle_languages:
+        if any(
+            language.casefold() in features.subtitle_languages
+            for language in preferences.preferred_subtitles
+        ):
+            score += 8.0
+
+    if features.size_bytes is not None:
+        gib = features.size_bytes / 1024**3
+        if gib < 0.2:
+            score -= 4.0
+        elif gib <= 20:
+            score += 5.0
+        elif gib > 60:
+            score -= 5.0
+    if features.cached:
+        score += 4.0
+    if features.direct:
+        score += 5.0
+
+    # The engine that produced a result is not a quality signal.  Only the
+    # measured reliability and response time influence the score; priority is
+    # kept for deterministic diagnostics/tie-breaking.
+    _ = engine_priority
+    score += max(-4.0, min(4.0, (float(reliability) - 0.5) * 8.0))
+    if latency_ms is not None:
+        score -= min(8.0, max(0.0, latency_ms / 1000.0) * 0.8)
+    return score
+
+
+def filter_streams(
+    streams: list[dict],
+    preferences: PreferencesConfig,
+    *,
+    features_map: dict[int, StreamFeatures] | None = None,
+) -> list[dict]:
+    """Apply explicit user filters without pretending unknown metadata is known."""
+    target = {
+        "2160p": 2160,
+        "1440p": 1440,
+        "1080p": 1080,
+        "720p": 720,
+        "480p": 480,
+        "360p": 360,
+    }.get(preferences.min_resolution)
+    excluded = {
+        value.casefold().replace("p", "")
+        for value in preferences.excluded_qualities
+        if value
+    }
+    maximum = float(preferences.max_size_gb or 0.0)
+    result: list[dict] = []
+    for stream in streams:
+        if not isinstance(stream, dict):
+            continue
+        features = None
+        if features_map is not None:
+            features = features_map.get(id(stream))
+        if features is None:
+            features = extract_features(stream)
+        if target is not None and features.resolution is not None:
+            if features.resolution < target:
+                continue
+        if features.resolution is not None and str(features.resolution) in excluded:
+            continue
+        if maximum > 0 and features.size_bytes is not None:
+            if features.size_bytes / 1024**3 > maximum:
+                continue
+        result.append(stream)
+    return result
+
+
+def _merge_engines(target: dict, source: Mapping[str, Any]) -> None:
+    target_hints = target.get("behaviorHints")
+    if not isinstance(target_hints, dict):
+        target_hints = {}
+        target["behaviorHints"] = target_hints
+    source_hints = source.get("behaviorHints")
+    source_hints = source_hints if isinstance(source_hints, Mapping) else {}
+    names: list[str] = []
+    for value in (
+        target_hints.get("dowflowEngines"),
+        source_hints.get("dowflowEngines"),
+    ):
+        if isinstance(value, list):
+            names.extend(str(item) for item in value if item)
+        elif isinstance(value, str) and value:
+            names.append(value)
+    deduped = list(dict.fromkeys(names))
+    target_hints["dowflowEngines"] = deduped
+    target_hints["dowflowDuplicateCount"] = max(2, len(deduped))
+
+
+def rank_streams(
+    streams: list[dict],
+    preferences: PreferencesConfig,
+    *,
+    engine_priorities: Mapping[str, int] | None = None,
+    latency_ms: Mapping[str, int] | None = None,
+    reliability: Mapping[str, float] | None = None,
+    features_map: dict[int, StreamFeatures] | None = None,
+) -> list[dict]:
+    priorities = engine_priorities or {}
+    latencies = latency_ms or {}
+    reliabilities = reliability or {}
+    candidates: dict[str, tuple[float, int, dict]] = {}
+    for index, stream in enumerate(streams):
+        if not isinstance(stream, dict):
+            continue
+        engine = _engine_id(stream)
+        key = dedup_key(stream)
+        rel_key = f"{engine}|{key}"
+        score = score_stream(
+            stream,
+            preferences,
+            engine_priority=int(priorities.get(engine, 50)),
+            latency_ms=latencies.get(engine),
+            reliability=float(reliabilities.get(rel_key, reliabilities.get(engine, 0.5))),
+            features=(features_map or {}).get(id(stream)),
+        )
+        previous = candidates.get(key)
+        if previous is None:
+            candidates[key] = (score, index, stream)
+            continue
+        previous_score, previous_index, previous_stream = previous
+        _merge_engines(previous_stream, stream)
+        if score > previous_score:
+            _merge_engines(stream, previous_stream)
+            candidates[key] = (score, previous_index, stream)
+
+    ordered = sorted(
+        candidates.values(),
+        key=lambda item: (
+            -item[0],
+            -float(
+                reliabilities.get(
+                    f"{_engine_id(item[2])}|{dedup_key(item[2])}",
+                    reliabilities.get(_engine_id(item[2]), 0.5),
+                )
+            ),
+            int(latencies.get(_engine_id(item[2]), 999999)),
+            item[1],
+        ),
+    )
+    result: list[dict] = []
+    for rank, (score, _index, stream) in enumerate(ordered):
+        hints = stream.setdefault("behaviorHints", {})
+        if not isinstance(hints, dict):
+            hints = {}
+            stream["behaviorHints"] = hints
+        hints["dowflowScore"] = round(score, 1)
+        hints["dowflowRank"] = rank
+        hints["dowflowEnginePriority"] = int(
+            priorities.get(_engine_id(stream), 50)
+        )
+        hints["dowflowReliability"] = round(
+            float(
+                reliabilities.get(
+                    f"{_engine_id(stream)}|{dedup_key(stream)}",
+                    reliabilities.get(_engine_id(stream), 0.5),
+                )
+            ),
+            3,
+        )
+        result.append(stream)
+    return result

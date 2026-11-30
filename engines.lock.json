@@ -1,0 +1,22 @@
+{
+  "comet": {
+    "source": "films/comet (existing checkout, not cloned by this project)",
+    "license": "GPL-3.0"
+  },
+  "wastream": {
+    "repo": "https://gitlab.com/10ho/wastream.git",
+    "commit": "356faff",
+    "version": "3.9.1",
+    "license": "MIT",
+    "python": ">=3.11",
+    "selectolax": "<1.0"
+  },
+  "loostream": {
+    "repo": "https://github.com/Loo-Stick/LooStream.git",
+    "commit": "a8732ea",
+    "version": "1.31.0",
+    "license": "MIT",
+    "node": ">=20",
+    "native": "better-sqlite3 prebuild"
+  }
+}

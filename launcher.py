@@ -504,6 +504,51 @@ def _ensure_dependencies(root: Path) -> None:
         pass
 
 
+def _stop_film_services() -> None:
+    """Stop the Movies / Series services this launch started.
+
+    Closing DowFlow left the Stremio dev server, Comet and the Streaming
+    Server running on their ports; they belong to DowFlow and go with it.
+    """
+    try:
+        from film_service import stop_services
+    except Exception as error:  # the module may be missing in a stripped build
+        _log(f"[WARNING] Movies / Series cleanup skipped: {error}")
+        return
+    try:
+        stopped = stop_services()
+    except Exception as error:
+        _log(f"[WARNING] Movies / Series services could not be stopped: {error}")
+        return
+    if stopped:
+        _log(f"[INFO] Stopped Movies / Series services: {', '.join(stopped)}")
+
+
+def _ensure_film_runtime(root: Path) -> None:
+    """Check the Movies / Series projects, install them on a first launch.
+
+    They stay two independent services started later from the menu; this only
+    makes sure their own dependencies exist before DowFlow opens.
+    """
+    if not (root / "film_service.py").is_file():
+        return
+    try:
+        from film_service import ensure_runtime
+    except Exception as error:  # never block DowFlow on this check
+        _log(f"[WARNING] Movies / Series check skipped: {error}")
+        return
+    _log("[SETUP] Checking Movies / Series (Stremio + Comet)...")
+    try:
+        problems = ensure_runtime(_log)
+    except Exception as error:
+        _log(f"[WARNING] Movies / Series check failed: {error}")
+        return
+    for problem in problems:
+        _log(f"[WARNING] {problem}")
+    if not problems:
+        _log("[OK] Movies / Series dependencies are ready.")
+
+
 def _augment_path_with_ffmpeg(environment: dict[str, str]) -> None:
     local_app_data = environment.get("LOCALAPPDATA")
     if not local_app_data:
@@ -531,24 +576,101 @@ def _port_is_open(host: str, port: int) -> bool:
         return False
 
 
-def _is_dowflow_server(host: str, port: int) -> bool:
-    """Return True only for a live DowFlow instance running the current build."""
+def _dowflow_server_status(host: str, port: int) -> dict | None:
+    """Status payload of the DowFlow server on that port, if any."""
     try:
         with urlopen(f"http://{host}:{port}/api/status", timeout=0.5) as response:
+            status = response.status
             payload = json.loads(response.read().decode("utf-8"))
-        if not (
-            response.status == 200
-            and isinstance(payload, dict)
-            and payload.get("ready") is True
-            and payload.get("service") == "DowFlow"
-        ):
-            return False
-
-        from config import get_runtime_build_id
-
-        return payload.get("build_id") == get_runtime_build_id()
     except (OSError, ValueError, TimeoutError):
+        return None
+    if (
+        status != 200
+        or not isinstance(payload, dict)
+        or payload.get("ready") is not True
+        or payload.get("service") != "DowFlow"
+    ):
+        return None
+    return payload
+
+
+def _current_build_id() -> str:
+    from config import get_runtime_build_id
+
+    return get_runtime_build_id()
+
+
+def _is_dowflow_server(host: str, port: int) -> bool:
+    """Return True only for a live DowFlow instance running the current build."""
+    payload = _dowflow_server_status(host, port)
+    if payload is None:
         return False
+    return payload.get("build_id") == _current_build_id()
+
+
+def _stop_server_pid(pid: int | None) -> bool:
+    """Stop a DowFlow server this launcher did not start.
+
+    A server left over from a previous build is a leftover process: attaching
+    to it would silently keep the old code running, so it is stopped before the
+    current build starts on the same port.
+    """
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        if os.name == "nt":
+            completed = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+                creationflags=SUBPROCESS_CREATION_FLAGS,
+            )
+            return completed.returncode == 0
+        os.kill(pid, 15)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _listening_pid(port: int) -> int | None:
+    """PID listening on that port, for servers whose status has no pid yet."""
+    if os.name != "nt":
+        return None
+    try:
+        completed = subprocess.run(
+            ["netstat", "-ano", "-p", "tcp"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # netstat writes in the console code page, which is not always decodable:
+    # only the port and the PID are read, and both are ASCII.
+    output = (completed.stdout or b"").decode("ascii", errors="replace")
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 5 or "LISTENING" not in line:
+            continue
+        if fields[1].rsplit(":", 1)[-1] != str(port):
+            continue
+        try:
+            return int(fields[-1])
+        except ValueError:
+            continue
+    return None
+
+
+def _wait_for_closed_port(host: str, port: int, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _port_is_open(host, port):
+            return
+        time.sleep(0.2)
 
 
 def _next_available_port(host: str, port: int, attempts: int = PORT_ATTEMPTS) -> int | None:
@@ -789,6 +911,55 @@ def _apply_windows_window_icon(icon_path: str) -> None:
         return
 
 
+def _allow_local_https_in_webview() -> None:
+    """Let the DowFlow window load Stremio's self-signed https://localhost.
+
+    The Movies / Series page embeds the Stremio fork, whose dev server serves
+    HTTPS with a locally generated certificate. WebView2 refuses that frame
+    with a certificate error unless the runtime is told to accept it.
+    """
+    if os.name != "nt":
+        return
+    arguments = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+    if "--ignore-certificate-errors" in arguments:
+        return
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+        f"{arguments} --ignore-certificate-errors".strip()
+    )
+
+
+def _keep_webview_shortcuts() -> None:
+    """Keep copy/paste shortcuts working inside the DowFlow window.
+
+    pywebview switches WebView2's browser accelerator keys and its default
+    context menus off outside debug mode, which leaves Ctrl+C, Ctrl+V and the
+    right-click copy menu dead inside the app window. The switch happens while
+    WebView2 initializes, so it is turned back on right after it.
+    """
+    if os.name != "nt":
+        return
+    try:
+        from webview.platforms import edgechromium
+    except ImportError:
+        return
+
+    original = getattr(edgechromium.EdgeChrome, "on_webview_ready", None)
+    if original is None or getattr(original, "_dowflow_shortcuts", False):
+        return
+
+    def on_webview_ready(self, sender, args) -> None:
+        original(self, sender, args)
+        try:
+            settings = sender.CoreWebView2.Settings
+            settings.AreBrowserAcceleratorKeysEnabled = True
+            settings.AreDefaultContextMenusEnabled = True
+        except Exception:
+            pass
+
+    on_webview_ready._dowflow_shortcuts = True
+    edgechromium.EdgeChrome.on_webview_ready = on_webview_ready
+
+
 def _prepare_windows_app_identity() -> None:
     """Give the launch a DowFlow taskbar identity before GUI creation."""
     if os.name != "nt":
@@ -825,23 +996,32 @@ def _run_console_session(root: Path, frozen: bool) -> int:
     requested_port = port
 
     if _port_is_open(probe_host, port):
-        if _is_dowflow_server(probe_host, port):
+        server = _dowflow_server_status(probe_host, port)
+        if server is not None and server.get("build_id") == _current_build_id():
             existing_server = True
             notice = "Connected to the running DowFlow server."
         else:
-            available_port = _next_available_port(probe_host, port)
-            if available_port is None:
-                _log(
-                    f"[ERROR] Ports {requested_port} through "
-                    f"{min(65535, requested_port + PORT_ATTEMPTS)} are already in use."
-                )
-                return 1
-            port = available_port
-            url = f"http://{probe_host}:{port}"
-            notice = (
-                f"Port {requested_port} is busy or runs another DowFlow build; "
-                f"starting on {url}"
-            )
+            if server is not None:
+                # Same application, previous code: its templates and its
+                # launcher API are the old ones. Restart it instead of
+                # attaching to it, otherwise the user keeps the old pages.
+                _log("[INFO] An older DowFlow server is still running with a previous build.")
+                _log("[INFO] Stopping it so the current code is the one served.")
+                # The pid is in the status since this build; older servers are
+                # found through the port they listen on.
+                _stop_server_pid(server.get("pid") or _listening_pid(port))
+                _wait_for_closed_port(probe_host, port)
+            if _port_is_open(probe_host, port):
+                available_port = _next_available_port(probe_host, port)
+                if available_port is None:
+                    _log(
+                        f"[ERROR] Ports {requested_port} through "
+                        f"{min(65535, requested_port + PORT_ATTEMPTS)} are already in use."
+                    )
+                    return 1
+                port = available_port
+                url = f"http://{probe_host}:{port}"
+                notice = f"Port {requested_port} is busy; starting on {url}"
     if notice:
         _log(f"[INFO] {notice}")
     if existing_server:
@@ -902,6 +1082,63 @@ def _run_console_session(root: Path, frozen: bool) -> int:
     return _run_application_window(root, url, process, existing_server)
 
 
+def _webview_storage_path() -> Path | None:
+    """Persistent WebView2 profile for the application window.
+
+    pywebview starts in private mode unless told otherwise: WebView2 then gets
+    a throwaway profile in %TEMP% and does not persist DOM storage, so the
+    Stremio page inside the window lost its local library (``library_recent``,
+    the only source of the Calendar), its addons and its settings on every
+    launch. The window now keeps that data in DowFlow's own data folder.
+    """
+    directory = get_data_root() / "webview-data"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        _log(f"[WARN] Could not create the window profile folder: {error}")
+        return None
+    return directory
+
+
+class _WindowControls:
+    """Native window controls requested by the DowFlow page itself.
+
+    WebView2 keeps an HTML fullscreen request inside its own webview: since the
+    Stremio page embedded in the Movies / Series frame already fills the window,
+    the fullscreen button of its navigation bar appeared to do nothing. The page
+    forwards the request here instead, and the native window goes fullscreen.
+    """
+
+    def __init__(self) -> None:
+        self._fullscreen = False
+
+    def set_fullscreen(self, fullscreen: bool) -> bool:
+        """Enter or leave fullscreen and return the state actually applied."""
+        target = bool(fullscreen)
+        window = self._window()
+        if window is None or target == self._fullscreen:
+            return self._fullscreen
+        try:
+            window.toggle_fullscreen()
+        except Exception as error:
+            _log(f"[WARN] Could not change the fullscreen state: {error}")
+            return self._fullscreen
+        self._fullscreen = target
+        return self._fullscreen
+
+    def is_fullscreen(self) -> bool:
+        return self._fullscreen
+
+    @staticmethod
+    def _window():
+        try:
+            import webview
+        except ImportError:
+            return None
+        windows = getattr(webview, "windows", None) or []
+        return windows[0] if windows else None
+
+
 def _run_application_window(
     root: Path,
     url: str,
@@ -926,6 +1163,8 @@ def _run_application_window(
         width=1280,
         height=860,
         min_size=(900, 600),
+        # The page asks for the native fullscreen state (see _WindowControls).
+        js_api=_WindowControls(),
     )
 
     def watch_server() -> None:
@@ -964,9 +1203,18 @@ def _run_application_window(
 
     bundle_root = Path(getattr(sys, "_MEIPASS", root))
     icon_path = bundle_root / "static" / "dowflow.ico"
+    webview_storage = _webview_storage_path()
     try:
         _prepare_windows_app_identity()
-        webview.start(_apply_windows_window_icon, args=(str(icon_path),))
+        _keep_webview_shortcuts()
+        webview.start(
+            _apply_windows_window_icon,
+            args=(str(icon_path),),
+            # The library, the addons and the settings of the Movies / Series
+            # page live in that page's localStorage: it must survive a restart.
+            private_mode=webview_storage is None,
+            storage_path=str(webview_storage) if webview_storage is not None else None,
+        )
     except Exception as error:
         _log(f"[ERROR] The DowFlow window could not be opened: {error}")
         _show_native_error(
@@ -980,6 +1228,10 @@ def _run_application_window(
         closing.set()
         stop_tail.set()
         _stop_server(process)
+        if process is not None:
+            # Only the instance that owns the server may stop its services:
+            # an attached launch must not kill what another DowFlow started.
+            _stop_film_services()
 
     _log("")
     _log("[INFO] DowFlow stopped.")
@@ -992,6 +1244,7 @@ def _run_application_window(
 # lives in ``release-build`` now and is rebuilt whenever its sources changed.
 LINER_SOURCE_DIRS = ("src", "electron")
 LINER_BUILD_DIR = Path("release-build") / "win-unpacked"
+LINER_PROFILE_DIR = "music-profile"
 
 
 def liner_directory(root: Path) -> Path:
@@ -1000,6 +1253,29 @@ def liner_directory(root: Path) -> Path:
 
 def liner_executable(root: Path) -> Path:
     return liner_directory(root) / LINER_BUILD_DIR / "dowflow-music.exe"
+
+
+def liner_profile_directory(root: Path) -> Path:
+    """Electron profile used by the locally built Music app.
+
+    Every packaged build used Electron's default profile (%APPDATA%\\DowFlow
+    Music), so the installed exe and ``start.bat music`` shared one library:
+    clearing the playlists or the cache inside the installed app emptied the
+    local one too. The local build now gets its own profile; the installed
+    edition keeps the default one.
+    """
+    profile = root / LINER_PROFILE_DIR
+    try:
+        profile.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return profile
+    return profile
+
+
+def liner_launch_command(root: Path) -> list[str]:
+    """Command that opens the locally built DowFlow Music on its own profile."""
+    executable = liner_executable(root)
+    return [str(executable), f"--user-data-dir={liner_profile_directory(root)}"]
 
 
 def liner_build_is_current(root: Path) -> bool:
@@ -1037,7 +1313,7 @@ def open_music(root: Path) -> int:
     _log(f"[MUSIC] Opening {executable}")
     try:
         subprocess.Popen(
-            [str(executable)],
+            liner_launch_command(root),
             cwd=str(executable.parent),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -1054,6 +1330,7 @@ def open_music(root: Path) -> int:
 def main() -> int:
     root = project_root()
     frozen = getattr(sys, "frozen", False)
+    _allow_local_https_in_webview()
 
     _write("")
     _write(f" DOWFLOW {APP_VERSION}")
@@ -1067,6 +1344,7 @@ def main() -> int:
         if environment_code is not None:
             return environment_code
         _ensure_dependencies(root)
+        _ensure_film_runtime(root)
 
     _start_update_log()
     try:

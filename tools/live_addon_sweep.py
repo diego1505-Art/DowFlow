@@ -170,7 +170,7 @@ async def check_movie(
         "movie": movie["id"],
         "title": movie["name"],
         "year": movie["year"],
-        "url": url,
+        "url": f"{safe_base(target['base'])}/stream/movie/{movie['id']}.json",
         "http_status": None,
         "ok": False,
         "count": 0,

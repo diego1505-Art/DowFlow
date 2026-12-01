@@ -21,6 +21,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from build_export import newest_mtime as _newest_mtime
@@ -960,6 +961,52 @@ def _keep_webview_shortcuts() -> None:
     edgechromium.EdgeChrome.on_webview_ready = on_webview_ready
 
 
+def _is_local_configuration_url(url: str) -> bool:
+    """True for the local addon configuration pages Stremio asks to open."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    return parsed.path.rstrip("/").endswith("/configure")
+
+
+def _keep_addon_configuration_in_app() -> None:
+    """Load Stremio's Configure page in the DowFlow window itself.
+
+    Stremio opens an addon's configuration with ``window.open()``, and pywebview
+    sends every new window to the default browser: clicking the DowFlow
+    Extension gear therefore left DowFlow for Edge/Chrome. The configuration
+    page is local, so it is loaded in the window instead (external links keep
+    opening outside). Its "Retour à Stremio" button then comes back through the
+    page history.
+    """
+    if os.name != "nt":
+        return
+    try:
+        from webview.platforms import edgechromium
+    except ImportError:
+        return
+
+    original = getattr(edgechromium.EdgeChrome, "on_new_window_request", None)
+    if original is None or getattr(original, "_dowflow_local", False):
+        return
+
+    def on_new_window_request(self, sender, args) -> None:
+        uri = str(args.get_Uri())
+        if _is_local_configuration_url(uri):
+            args.set_Handled(True)
+            self.load_url(uri)
+            return
+        original(self, sender, args)
+
+    on_new_window_request._dowflow_local = True
+    edgechromium.EdgeChrome.on_new_window_request = on_new_window_request
+
+
 def _prepare_windows_app_identity() -> None:
     """Give the launch a DowFlow taskbar identity before GUI creation."""
     if os.name != "nt":
@@ -1207,6 +1254,7 @@ def _run_application_window(
     try:
         _prepare_windows_app_identity()
         _keep_webview_shortcuts()
+        _keep_addon_configuration_in_app()
         webview.start(
             _apply_windows_window_icon,
             args=(str(icon_path),),

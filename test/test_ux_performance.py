@@ -8,6 +8,7 @@ WAStream/LooStream configuration helpers.
 from __future__ import annotations
 
 import _bootstrap  # noqa: F401
+import asyncio
 import time
 from pathlib import Path
 
@@ -133,6 +134,51 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "beforeunload" in html
     # No autosave: the page only posts from the explicit save button.
     assert "sessionStorage" in html
+
+
+def test_unconfigured_engines_are_reported_without_network() -> None:
+    from dowflow_extension.delivery.config import EngineConfig, EnginesConfig
+    from dowflow_extension.engines.registry import build_registry
+
+    registry = build_registry(
+        EnginesConfig(
+            wastream=EngineConfig(enabled=True, url="http://127.0.0.1:7000"),
+            loostream=EngineConfig(enabled=True, url="http://127.0.0.1:7002"),
+        )
+    )
+    wastream = asyncio.run(registry.get("wastream").health())
+    assert wastream["configured"] is False
+    assert wastream["error_kind"] == "unconfigured"
+    assert "non configuré" in wastream["message"]
+    assert wastream["message"] != "WAStream: injoignable"
+
+    loostream = asyncio.run(registry.get("loostream").health())
+    assert loostream["configured"] is False
+    assert loostream["error_kind"] == "unconfigured"
+    assert "non configuré" in loostream["message"]
+
+
+def test_engine_rows_offer_start_for_stopped_services() -> None:
+    from dowflow_extension.app import _engine_rows
+    from dowflow_extension.delivery.config import ExtensionConfig
+
+    statuses = {
+        "comet": {"enabled": True, "online": True, "message": "en ligne", "url": "http://127.0.0.1:8000"},
+        "wastream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7000"},
+        "loostream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7002"},
+    }
+    services = {
+        "comet": {"running": True, "owned": True},
+        "wastream": {"running": False, "owned": False},
+        "loostream": {"running": False, "owned": False},
+    }
+    rows = _engine_rows(ExtensionConfig(), statuses, services, {})
+    assert rows.count("Démarrer</button>") == 2
+    assert "disabled" not in rows
+
+    services["comet"] = {"running": True, "owned": False}
+    rows = _engine_rows(ExtensionConfig(), statuses, services, {})
+    assert rows.count("disabled") == 1
 
 
 def test_engines_api_and_origin_guard(tmp_path: Path) -> None:

@@ -92,9 +92,12 @@ grâce, `complete` attend le timeout moteur max + 2 s).
 ## 3. Navigation de `/configure`
 
 - **Tableau de bord DowFlow** : lien direct `/dowflow`.
-- **← Retour à Stremio** : utilise `history.back()` quand un historique existe
-  (Stremio Web ouvre l'URL dans un onglet), sinon tente `window.close()` puis
-  affiche un repli explicite avec un lien `stremio://` (Stremio Desktop).
+- **← Retour à Stremio** : revient par l'historique à la page précédente
+  lorsqu'elle existe (onglet ouvert depuis Stremio Web, ou page de configuration
+  chargée dans la fenêtre DowFlow). Sinon, dans un navigateur, ouvre Stremio Web
+  local (`127.0.0.1:8080`) dans le même onglet ; dans un client embarqué sans
+  historique, la page DowFlow reste ouverte, elle n'est plus fermée
+  automatiquement.
 - **Fermer la configuration** : `window.close()`, avec message si le navigateur
   refuse.
 - **Aucune sauvegarde automatique** : les champs ne déclenchent qu'un état
@@ -107,9 +110,11 @@ grâce, `complete` attend le timeout moteur max + 2 s).
   (hors secrets), restauré seulement si l'empreinte de configuration serveur
   (`config_revision`) correspond ; sinon il est jeté pour éviter d'écraser une
   configuration modifiée ailleurs.
-- **Stremio Web / Desktop** : aucune dépendance à un domaine particulier, la
-  page reste sur l'origine de l'addon (`/configure`), ce qui évite les blocages
-  d'intégration dans les deux clients.
+- **Stremio Web / application DowFlow** : la page de configuration reste
+  servie par l'addon. Dans l'application DowFlow (pywebview/WebView2), le clic
+  sur l'engrenage ouvre `/configure` dans la fenêtre elle-même au lieu du
+  navigateur par défaut ; « Retour à Stremio » revient à la page précédente par
+  l'historique. Seul un vrai navigateur sans historique rejoint Stremio Web.
 
 Vérifié dans le navigateur local sur la page réellement servie :
 

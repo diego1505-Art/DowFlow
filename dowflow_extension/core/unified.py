@@ -94,7 +94,11 @@ class UnifiedSearch:
             grace = 0.0
         overall = max(1.0, float(self.preferences.overall_timeout))
         if profile == "complete":
-            engine_timeouts = [max(1.0, float(getattr(engine, "timeout", 20.0))) for engine in self.registry if engine.enabled]
+            engine_timeouts = [
+                max(1.0, float(getattr(engine, "timeout", 20.0)))
+                for engine in self.registry
+                if engine.enabled and getattr(engine, "configured", True)
+            ]
             overall = max(overall, max(engine_timeouts, default=0.0) + 2.0)
         return {
             "profile": profile,
@@ -103,7 +107,13 @@ class UnifiedSearch:
         }
 
     def _cache_key(self, media_type: str, item_id: str) -> str:
-        engines = ",".join(sorted(engine.engine_id for engine in self.registry if engine.enabled))
+        engines = ",".join(
+            sorted(
+                engine.engine_id
+                for engine in self.registry
+                if engine.enabled and getattr(engine, "configured", True)
+            )
+        )
         resolved = self.resolved_profile()
         digest = hashlib.sha1(
             (
@@ -155,7 +165,7 @@ class UnifiedSearch:
         engines = [
             engine
             for engine in self.registry
-            if engine.enabled and engine.supports(media_type)
+            if engine.enabled and getattr(engine, "configured", True) and engine.supports(media_type)
         ]
         tasks = [
             asyncio.create_task(self._call_engine(engine, media_type, item_id))

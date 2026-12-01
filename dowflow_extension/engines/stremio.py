@@ -54,6 +54,20 @@ class StremioEngine:
         return bool(self.config.enabled and self.base_url)
 
     @property
+    def configured(self) -> bool:
+        """True when the engine has everything it needs to answer.
+
+        A user may enable an optional engine without its credentials: it must
+        then stay out of searches instead of failing on every request.
+        """
+        return bool(self.base_url)
+
+    @property
+    def configuration_hint(self) -> str:
+        """What is missing, in user terms, when ``configured`` is false."""
+        return "URL non configurée"
+
+    @property
     def priority(self) -> int:
         return int(self.config.priority)
 
@@ -207,6 +221,11 @@ class StremioEngine:
     async def fetch_streams(self, media_type: str, item_id: str) -> list[dict]:
         if not self.enabled:
             raise EngineError(f"{self.label}: désactivé", kind="disabled")
+        if not self.configured:
+            raise EngineError(
+                f"{self.label}: non configuré ({self.configuration_hint})",
+                kind="unconfigured",
+            )
         started = time.perf_counter()
         path = (
             f"/stream/{quote(media_type, safe='')}/"
@@ -306,6 +325,14 @@ class StremioEngine:
                 message="URL non configurée",
                 manifest=None,
             )
+        if not self.configured:
+            return self._status(
+                online=False,
+                status=None,
+                message=f"non configuré ({self.configuration_hint})",
+                manifest=None,
+                error_kind="unconfigured",
+            )
         now = time.monotonic()
         if not force and self._health_cache is not None and now - self._health_at < 10:
             return dict(self._health_cache)
@@ -343,7 +370,7 @@ class StremioEngine:
             "id": self.engine_id,
             "label": self.label,
             "enabled": bool(self.config.enabled),
-            "configured": bool(self.base_url),
+            "configured": bool(self.configured),
             "url": self.base_url,
             "online": online,
             "status": status,

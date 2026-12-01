@@ -2,15 +2,56 @@
 
 from __future__ import annotations
 
+import threading
+
 import uvicorn
 
 from .settings import load_settings
 
 
+def _start_enabled_engines(application) -> None:
+    """Start the services of the engines the user enabled.
+
+    The services belong to this process: they stay up while the addon runs and
+    are stopped with it. Starting them from the server (and not from a short
+    lived terminal) is what makes an enabled WAStream/LooStream usable after a
+    DowFlow restart; a failure is logged and never blocks the addon.
+    """
+    try:
+        from .service_manager import ServiceManager
+
+        configuration = application.state.extension_config
+        registry = application.state.engines
+        names = [
+            name
+            for name in ("wastream", "loostream")
+            if bool(getattr(configuration.engines, name).enabled)
+            and bool(getattr(registry.get(name), "configured", False))
+        ]
+        if not names:
+            return
+        result = ServiceManager().start(names)
+        started = ", ".join(result.get("started") or []) or "aucun"
+        print(f"[engines] démarrage automatique : {started}", flush=True)
+        errors = result.get("errors") or []
+        if errors:
+            print(f"[engines] démarrage incomplet : {'; '.join(errors)}", flush=True)
+    except Exception as error:  # never break the addon because an engine failed
+        print(f"[engines] démarrage automatique impossible : {error}", flush=True)
+
+
 def main() -> None:
     settings = load_settings()
+    from .app import app as application
+
+    threading.Thread(
+        target=_start_enabled_engines,
+        args=(application,),
+        name="dowflow-engine-autostart",
+        daemon=True,
+    ).start()
     uvicorn.run(
-        "dowflow_extension.app:app",
+        application,
         host=settings.host,
         port=settings.port,
         log_level="info",

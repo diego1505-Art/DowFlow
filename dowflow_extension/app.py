@@ -232,6 +232,8 @@ button:hover { filter:brightness(1.08); }
 .state { display:inline-flex; align-items:center; gap:6px; }
 .state .dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
 .state.online .dot { background:var(--ok); }
+.state.unconfigured .dot { background:#f0b429; }
+.state.unconfigured { color:#f0b429; }
 .state.offline .dot { background:var(--bad); }
 .state.idle .dot { background:#6b7a90; }
 .small { font-size:12px; color:var(--muted); }
@@ -264,7 +266,7 @@ th { color:var(--muted); font-weight:500; font-size:12px; }
   <button type="button" class="btn" id="close-config">Fermer la configuration</button>
   <span class="pill" id="dirty-pill">aucune modification</span>
 </div>
-<p class="small" id="nav-help">Stremio Web ouvre cette page dans un onglet, Stremio Desktop dans sa fenêtre interne : « Retour à Stremio » utilise l'historique quand il existe, sinon ferme la fenêtre.</p>
+<p class="small" id="nav-help">Stremio Web ouvre cette page dans un onglet : « Retour à Stremio » rouvre Stremio dans le navigateur. Dans l'application DowFlow, la configuration s'ouvre dans la fenêtre : le bouton revient à la page précédente ; « Fermer la configuration » ferme l'onglet ou la fenêtre.</p>
 $load_error_html
 
 <form id="config-form">
@@ -662,17 +664,46 @@ function tryClose() {
   }, 400);
 }
 
+function stremioReferrer() {
+  const referrer = document.referrer || '';
+  try {
+    const source = new URL(referrer);
+    const host = source.hostname || '';
+    if (/(^|\\.)stremio\\.com$/i.test(host) || /(^|\\.)strem\\.io$/i.test(host) || source.port === '8080') {
+      return source;
+    }
+  } catch (error) { /* pas de référent exploitable */ }
+  return null;
+}
+
+function stremioWebUrl() {
+  const source = stremioReferrer();
+  if (source) { return source.origin + '/'; }
+  return location.protocol + '//' + location.hostname + ':8080';
+}
+
+function isEmbeddedClient() {
+  return !!(window.chrome && window.chrome.webview) ||
+    /Electron|QtWebEngine|Stremio/i.test(navigator.userAgent);
+}
+
 const backButton = $('back-stremio');
 if (backButton) {
   backButton.addEventListener('click', function () {
     if (!warnUnsaved()) { return; }
-    const referrer = document.referrer || '';
-    if (referrer && referrer.indexOf(location.host) === -1 && history.length > 1) {
+    if (history.length > 1) {
+      // Page ouverte depuis Stremio (onglet du navigateur ou fenêtre DowFlow) :
+      // l'historique ramène à la page précédente, sans passer par le web.
       history.back();
       return;
     }
-    if (history.length > 1) { history.back(); return; }
-    tryClose();
+    if (isEmbeddedClient()) {
+      // Client embarqué sans historique : on garde la page DowFlow ouverte au
+      // lieu de charger Stremio Web ou de fermer la fenêtre.
+      return;
+    }
+    // Navigateur : Stremio Web est rouvert dans le même onglet.
+    window.location.assign(stremioWebUrl());
   });
 }
 const closeButton = $('close-config');
@@ -726,8 +757,12 @@ async function refreshEngines() {
     document.querySelectorAll('[data-restart]').forEach(function (button) {
       const name = button.getAttribute('data-restart');
       const service = (data.services || {})[name] || {};
-      button.disabled = !service.owned;
-      button.title = service.owned ? 'Redémarrer via le Service Manager' : 'Processus non possédé par DowFlow : arrêt refusé';
+      const running = !!service.running;
+      button.textContent = running ? 'Redémarrer' : 'Démarrer';
+      button.disabled = running && !service.owned;
+      button.title = !running
+        ? 'Démarrer via le Service Manager'
+        : (service.owned ? 'Redémarrer via le Service Manager' : 'Processus non possédé par DowFlow : arrêt refusé');
     });
   } catch (error) { /* le serveur local est peut-être en cours de redémarrage */ }
 }
@@ -778,7 +813,9 @@ function testEngines(only) {
       updateEngineRow({
         id: data.id,
         online: data.ok,
-        message: data.ok ? (data.count > 0 ? data.count + ' flux' : 'aucun flux') : (data.error || 'échec'),
+        message: data.ok
+          ? (data.count > 0 ? data.count + ' flux' : 'aucun flux')
+          : (data.error_kind === 'unconfigured' ? 'non configuré' : (data.error || 'échec')),
         latency_ms: data.latency_ms,
         count: data.count,
         error: data.ok ? (data.count > 0 ? '' : 'aucun flux retourné') : (data.error || 'échec')
@@ -789,7 +826,10 @@ function testEngines(only) {
       if (bar) { bar.style.width = '100%'; }
       if (state) {
         state.textContent = 'terminé : ' + data.results.map(function (item) {
-          return item.label + ' ' + (item.ok ? item.count + ' flux / ' + item.latency_ms + ' ms' : 'échec');
+          const result = item.ok
+            ? item.count + ' flux / ' + item.latency_ms + ' ms'
+            : (item.error_kind === 'unconfigured' ? 'non configuré' : 'échec');
+          return item.label + ' ' + result;
         }).join(' · ');
         state.className = 'small';
       }
@@ -977,18 +1017,20 @@ def _engine_rows(
         enabled = bool(state.get("enabled", public.get("enabled")))
         online = bool(state.get("online"))
         service = services.get(name) or {}
+        running = bool(service.get("running"))
         owned = bool(service.get("owned"))
         latency = state.get("last_latency_ms")
         count = state.get("last_count")
         message = str(state.get("message") or ("en ligne" if online else "hors ligne"))
+        unconfigured = state.get("error_kind") == "unconfigured"
         error = str(state.get("last_error") or "")
         if not error and not online and state.get("error_kind"):
             error = message
         url = str(state.get("url") or public.get("url") or "")
         restart = '<button type="button" class="btn" data-restart="{0}">{1}</button>'.format(
-            name, "Redémarrer"
+            name, "Redémarrer" if running else "Démarrer"
         )
-        if not owned:
+        if running and not owned:
             restart = (
                 '<button type="button" class="btn" data-restart="{0}" disabled '
                 'title="Processus non possédé par DowFlow : arrêt refusé">Redémarrer</button>'
@@ -1009,12 +1051,12 @@ def _engine_rows(
                 label=label,
                 url=html.escape(url),
                 checked=_checked(enabled),
-                cls="online" if online else "offline",
+                cls="online" if online else ("unconfigured" if unconfigured else "offline"),
                 message=html.escape(message),
                 latency=f"{latency} ms" if latency is not None else "—",
                 count=count if count is not None else "—",
                 error=html.escape(error) or "—",
-                error_cls=" bad" if error else "",
+                error_cls="" if unconfigured else (" bad" if error else ""),
                 restart=restart,
             )
         )

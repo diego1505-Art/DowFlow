@@ -142,9 +142,15 @@ def _app(tmp_path: Path, upstream: str, *, broken: bool = False, slow: bool = Fa
         },
         "wastream": {
             "enabled": True,
-            "url": upstream + ("/slow" if slow else "/broken" if broken else "/wastream"),
+            "url": upstream
+            + ("/slow" if slow else "/broken" if broken else "/wastream")
+            + "/uuid",
             "priority": 60,
             "timeout": 0.3 if slow else 2,
+            "debrid_service": "alldebrid",
+            "debrid_api_key": "test-debrid-key",
+            "source_url": "https://source.example",
+            "tmdb_api_key": "test-tmdb-token",
         },
         "loostream": {
             "enabled": False,

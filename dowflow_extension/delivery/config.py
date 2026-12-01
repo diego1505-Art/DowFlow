@@ -310,7 +310,7 @@ class EngineConfig:
     url: str = ""
     priority: int = 50
     timeout: float = 20.0
-    max_results: int = 60
+    max_results: int = 120
     # LooStream user configuration (encoded into the addon URL).
     pseudo: str = ""
     tmdb_api_key: str = ""
@@ -381,7 +381,7 @@ class EnginesConfig:
             url="",
             priority=100,
             timeout=25.0,
-            max_results=60,
+            max_results=120,
         )
     )
     wastream: EngineConfig = field(
@@ -390,7 +390,7 @@ class EnginesConfig:
             url="http://127.0.0.1:7000",
             priority=60,
             timeout=20.0,
-            max_results=60,
+            max_results=120,
             debrid_service="alldebrid",
         )
     )
@@ -400,9 +400,20 @@ class EnginesConfig:
             url="http://127.0.0.1:7002",
             priority=50,
             timeout=20.0,
-            max_results=60,
+            max_results=120,
             pseudo="DowFlow",
             proxy_mode="direct",
+        )
+    )
+    # Keyless core: DowFlow's own local aggregator (public keyless index,
+    # Prowlarr/torrents-api/Bitmagnet opt-in). No credential needed.
+    keyless: EngineConfig = field(
+        default_factory=lambda: EngineConfig(
+            enabled=True,
+            url="http://127.0.0.1:7010",
+            priority=70,
+            timeout=15.0,
+            max_results=120,
         )
     )
 
@@ -421,6 +432,9 @@ class EnginesConfig:
             loostream=EngineConfig.from_mapping(
                 data.get("loostream", {}), fallback=base.loostream
             ),
+            keyless=EngineConfig.from_mapping(
+                data.get("keyless", {}), fallback=base.keyless
+            ),
         )
 
     def public_dict(self) -> dict[str, Any]:
@@ -428,6 +442,7 @@ class EnginesConfig:
             "comet": self.comet.public_dict(),
             "wastream": self.wastream.public_dict(),
             "loostream": self.loostream.public_dict(),
+            "keyless": self.keyless.public_dict(),
         }
 
     def to_mapping(self) -> dict[str, Any]:
@@ -435,6 +450,7 @@ class EnginesConfig:
             "comet": self.comet.to_mapping(),
             "wastream": self.wastream.to_mapping(),
             "loostream": self.loostream.to_mapping(),
+            "keyless": self.keyless.to_mapping(),
         }
 
 
@@ -449,7 +465,7 @@ class PreferencesConfig:
     prefer_hdr: bool = True
     prefer_dolby_vision: bool = True
     prefer_hevc: bool = True
-    max_results: int = 60
+    max_results: int = 120
     cache_enabled: bool = False
     cache_ttl: int = 60
     cache_max_entries: int = 64

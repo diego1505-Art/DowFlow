@@ -1,0 +1,72 @@
+# DowFlow — stack keyless légère (optionnelle).
+#
+# Deux briques seulement, toutes deux bindées sur 127.0.0.1 :
+#   * torrents_api : profile "minimal" — 17 trackers publics, pas de base de données
+#   * prowlarr     : profile "full"    — Torznab, clé API locale
+#
+# Volontairement absents : Bitmagnet (Postgres + crawl DHT ≈ 2 Go de RAM),
+# MediaFusion, Magnetio, AIOStreams, Jackett. Voir README.md.
+#
+#   docker compose --profile minimal up -d torrents_api
+#   docker compose --profile full up -d
+
+services:
+  torrents_api:
+    image: node:20-alpine
+    container_name: dowflow-torrents-api
+    profiles: ["minimal", "full"]
+    working_dir: /app
+    # Le dépôt upstream est cloné une seule fois dans le volume, puis le serveur
+    # démarre. Aucun fichier du projet DowFlow n'est monté ici.
+    command: >
+      sh -c "if [ ! -f package.json ]; then
+               git clone --depth 1 https://github.com/joybiswas007/torrents-api.git . &&
+               npm install --omit=dev --no-audit --no-fund;
+             fi;
+             node server.js"
+    ports:
+      - "127.0.0.1:3010:3010"
+    environment:
+      PORT: "3010"
+      NODE_ENV: "production"
+    volumes:
+      - torrents-api:/app
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3010/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: dowflow-prowlarr
+    profiles: ["full"]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "Europe/Paris"
+    ports:
+      - "127.0.0.1:9696:9696"
+    volumes:
+      - prowlarr-config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9696/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  torrents-api:
+  prowlarr-config:

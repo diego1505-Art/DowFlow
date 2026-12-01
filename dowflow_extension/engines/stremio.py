@@ -143,6 +143,9 @@ class StremioEngine:
         self.last_latency_ms = int(latency_ms)
         self.last_count = int(count)
         self.last_at = time.time()
+        # A real request just refreshed the numbers: the cached /health answer
+        # would otherwise keep serving the pre-test values to the page.
+        self._health_cache = None
 
     async def _request_json(self, path: str) -> Any:
         if not self.base_url:
@@ -329,7 +332,9 @@ class StremioEngine:
             return self._status(
                 online=False,
                 status=None,
-                message=f"non configuré ({self.configuration_hint})",
+                # The short reason fits one table cell; the missing pieces
+                # stay in ``configuration_hint`` for the detail column.
+                message="non configuré",
                 manifest=None,
                 error_kind="unconfigured",
             )
@@ -378,6 +383,7 @@ class StremioEngine:
             "timeout": self.timeout,
             "max_results": self.max_results,
             "message": message,
+            "configuration_hint": self.configuration_hint if not self.configured else "",
             "error_kind": error_kind,
             "last_error": self.last_error,
             "last_error_kind": self.last_error_kind,

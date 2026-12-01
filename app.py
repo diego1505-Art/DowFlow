@@ -173,8 +173,10 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         # backend only needs to expose its API.
         return path.startswith(("/api/music/", "/jobs/"))
     if scope == "film":
-        # Movies / Series runs the local Stremio stack from its own page.
-        return path == "/film" or path.startswith("/api/films/")
+        # Movies / Series runs the local Stremio stack from its own page; the
+        # Stremio fork keeps its library in /api/film-library, so a film-only
+        # build must expose it too or the page silently loses every entry.
+        return path in {"/film", "/api/film-library"} or path.startswith("/api/films/")
     return path == f"/{scope}"
 
 

@@ -22,11 +22,14 @@ from fastapi.testclient import TestClient
 from dowflow_extension.app import create_app
 from dowflow_extension.delivery import (
     DeliveryConfig,
+    EngineConfig,
+    EnginesConfig,
     ExtensionConfig,
     IntegrationsConfig,
     ProxyTarget,
     make_target_token,
 )
+from dowflow_extension.engines.registry import build_registry
 from dowflow_extension.delivery.limits import ConnectionLimiter
 from dowflow_extension.delivery.mediaflow_adapter import MediaFlowAdapter
 from dowflow_extension.settings import Settings
@@ -175,7 +178,19 @@ def _app(tmp_path: Path, upstream: str, **overrides):
     settings = _settings(tmp_path)
     app = create_app(settings, config_path=tmp_path / "dowflow-extension.json")
     config = _delivery_config(upstream, **overrides)
-    app.state.extension_config = ExtensionConfig(delivery=config)
+    # Engines stay disabled here: these tests never depend on a local service
+    # being up, so /health is deterministic (degraded, no engine online).
+    configuration = ExtensionConfig(
+        delivery=config,
+        engines=EnginesConfig(
+            comet=EngineConfig(enabled=False),
+            wastream=EngineConfig(enabled=False),
+            loostream=EngineConfig(enabled=False),
+            keyless=EngineConfig(enabled=False),
+        ),
+    )
+    app.state.extension_config = configuration
+    app.state.engines = build_registry(configuration.engines)
     app.state.delivery.update_config(config)
     return app, settings
 

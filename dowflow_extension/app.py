@@ -25,6 +25,7 @@ from fastapi.responses import (
 )
 
 from . import ADDON_ID, ADDON_NAME, __version__
+from .install import addon_state, install as install_addon
 from .catalog import (
     catalog_metas,
     format_size,
@@ -201,7 +202,19 @@ h2 { font-size:17px; margin:28px 0 10px; }
 p { color:var(--muted); margin:6px 0; }
 a { color:var(--accent); text-decoration:none; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px;
-        padding:18px 19px; margin-top:14px; }
+        padding:16px 18px; margin-top:12px; }
+details.card { padding:14px 18px; }
+details.card > summary { cursor:pointer; list-style:none; display:flex; gap:9px;
+                         align-items:center; font-weight:600; font-size:16px; }
+details.card > summary::-webkit-details-marker { display:none; }
+details.card > summary::before { content:"▸"; color:var(--accent); font-size:12px; }
+details.card[open] > summary::before { content:"▾"; }
+details.card[open] > summary { margin-bottom:6px; }
+details.more { border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }
+details.more > summary { cursor:pointer; color:var(--accent); font-size:13px; }
+.savebar { display:flex; gap:12px; align-items:center; margin-top:18px;
+           padding-top:14px; border-top:1px solid var(--line); }
+.savebar button { margin-top:0; }
 label { display:block; color:var(--muted); font-size:13px; margin:12px 0 5px; }
 input[type=text], input[type=password], input[type=number], textarea {
   width:100%; background:#0a0f16; color:var(--text); border:1px solid var(--line);
@@ -227,8 +240,13 @@ button:hover { filter:brightness(1.08); }
 .pill.dirty { color:#ffd88a; border-color:#7a5c1e; background:#2a2110; }
 .pill.saved { color:var(--ok); border-color:#1e5c34; background:#0f2418; }
 .pill.bad { color:var(--bad); border-color:#5c1e2a; background:#241014; }
-.engine-table td { vertical-align:middle; }
+.engine-table { table-layout:fixed; min-width:600px; }
+.table-wrap { overflow-x:auto; }
+.engine-table thead th { white-space:nowrap; }
+.engine-table th, .engine-table td { overflow-wrap:anywhere; vertical-align:middle; }
 .engine-name { font-weight:600; }
+.engine-url { display:block; color:var(--muted); font-size:11px; font-weight:400;
+              line-height:1.35; overflow-wrap:anywhere; }
 .state { display:inline-flex; align-items:center; gap:6px; }
 .state .dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
 .state.online .dot { background:var(--ok); }
@@ -258,21 +276,35 @@ th { color:var(--muted); font-weight:500; font-size:12px; }
 </style>
 </head>
 <body><main>
-<h1><img class="brand-icon" src="/icon.png" alt="">Configuration locale</h1>
-<p>DowFlow Extension $version · les services externes sont facultatifs.</p>
-<div class="topbar">
-  <a class="btn primary" href="/dowflow">Tableau de bord DowFlow</a>
-  <button type="button" class="btn" id="back-stremio">← Retour à Stremio</button>
-  <button type="button" class="btn" id="close-config">Fermer la configuration</button>
+<div class="topbar" style="margin:0">
+  <h1><img class="brand-icon" src="/icon.png" alt="">$addon_name</h1>
   <span class="pill" id="dirty-pill">aucune modification</span>
 </div>
-<p class="small" id="nav-help">Stremio Web ouvre cette page dans un onglet : « Retour à Stremio » rouvre Stremio dans le navigateur. Dans l'application DowFlow, la configuration s'ouvre dans la fenêtre : le bouton revient à la page précédente ; « Fermer la configuration » ferme l'onglet ou la fenêtre.</p>
+<p class="small">v$version · configuration locale, aucune clé requise</p>
+<div class="topbar">
+  <a class="btn primary" href="/dowflow">Tableau de bord</a>
+  <button type="button" class="btn" id="back-stremio">← Stremio</button>
+  <button type="button" class="btn" id="close-config">Fermer</button>
+</div>
+<p class="small" id="nav-help"></p>
 $load_error_html
 
+<div class="card" id="addon-card">
+  <h2>Addon local</h2>
+  <p class="muted">Un addon Stremio unique, tous les moteurs réunis.</p>
+  <div class="topbar" style="margin:8px 0 0">
+    <button type="button" class="btn primary" id="install-addon">Installer / réparer dans Stremio</button>
+    <a class="btn" id="open-stremio" href="$stremio_install_url">Ouvrir dans Stremio</a>
+    <a class="btn" href="$manifest_url" target="_blank" rel="noreferrer">Vérifier le manifest</a>
+    <span class="pill" id="addon-state">vérification…</span>
+  </div>
+  <p class="small" id="addon-hint"><code>$manifest_url</code></p>
+</div>
+
 <form id="config-form">
-<div class="card">
-  <h2>Delivery Engine</h2>
-  <p>Choisissez les modes autorisés. Direct ne relaie pas les octets ; HTTP et HLS passent par DowFlow.</p>
+<details class="card">
+  <summary>Delivery Engine</summary>
+  <p class="muted">Direct ne relaie pas les octets · HTTP et HLS passent par DowFlow.</p>
   <div class="check"><input type="checkbox" id="direct_enabled" $direct_checked> <label for="direct_enabled">Activer Direct</label></div>
   <div class="check"><input type="checkbox" id="http_enabled" $http_checked> <label for="http_enabled">Activer le proxy HTTP</label></div>
   <div class="check"><input type="checkbox" id="hls_enabled" $hls_checked> <label for="hls_enabled">Activer le proxy HLS</label></div>
@@ -297,7 +329,7 @@ $load_error_html
   <p class="muted">État : $mediaflow_state · $mediaflow_configured</p>
   <label for="mediaflow_api_password">Mot de passe MediaFlow</label>
   <input type="password" id="mediaflow_api_password" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
-</div>
+</details>
 
 <div class="card" id="engines-card">
   <h2>Engines</h2>
@@ -313,10 +345,16 @@ $load_error_html
   <p><button type="button" class="btn primary" id="test-all">Tester tous les moteurs</button>
      <span class="small" id="test-all-state"></span></p>
   <div class="progress"><span id="test-progress"></span></div>
+  <div class="table-wrap">
   <table class="engine-table">
+    <colgroup>
+      <col style="width:18%"><col style="width:11%"><col style="width:12%">
+      <col style="width:9%"><col style="width:10%"><col style="width:25%"><col style="width:15%">
+    </colgroup>
     <thead><tr><th>Nom</th><th>Activation</th><th>État réel</th><th>Temps</th><th>Résultats</th><th>Dernière erreur</th><th>Actions</th></tr></thead>
     <tbody id="engine-tbody">$engine_rows</tbody>
   </table>
+  </div>
 
   <details class="engine-config"><summary>Configuration Comet</summary>
     <div class="row">
@@ -359,12 +397,21 @@ $load_error_html
     <p class="small" id="loostream-setup-state">$loostream_setup_state</p>
   </details>
 
-  <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant.</p>
+  <details class="engine-config"><summary>Configuration Keyless local — briques et latence</summary>
+    <div class="row">
+      <div><label for="keyless_url">URL Keyless local</label><input type="text" id="keyless_url" value="$keyless_url" placeholder="http://127.0.0.1:7010"></div>
+      <div><label for="keyless_priority">Priorité</label><input type="number" id="keyless_priority" min="0" max="1000" value="$keyless_priority"></div>
+      <div><label for="keyless_timeout">Timeout (s)</label><input type="number" id="keyless_timeout" min="1" max="120" value="$keyless_timeout"></div>
+    </div>
+    <p class="small">Keyless local agrège un index public sans clé, puis les briques locales si elles tournent (Prowlarr, torrents-api, Bitmagnet). Démarrage : <code>python -m keyless_core</code> · diagnostic : <code>/health</code>.</p>
+  </details>
+
+  <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
 </div>
 
 <div class="card">
-  <h2>Classement et préférences</h2>
-  <p>Le classement local privilégie la résolution, le HDR, le Dolby Vision, le codec, les langues, la taille, la fiabilité observée et la latence. La priorité d'un moteur n'ajoute plus de points : le classement est indépendant de l'origine du flux.</p>
+  <h2>Recherche et qualité</h2>
+  <p class="muted">Le classement est natif : résolution, HDR, codec, langues, taille, fiabilité et latence.</p>
   <div class="row">
     <div><label for="search_profile">Profil de recherche</label>
       <select id="search_profile" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
@@ -383,6 +430,8 @@ $load_error_html
     <div><label for="max_results">Résultats maximum</label><input type="number" id="max_results" min="1" max="200" value="$max_results"></div>
     <div><label for="overall_timeout">Timeout global (s)</label><input type="number" id="overall_timeout" min="5" max="120" value="$overall_timeout"></div>
   </div>
+  <details class="more">
+  <summary>Filtres, langues et cache</summary>
   <div class="row">
     <div><label for="min_resolution">Résolution minimale</label>
       <select id="min_resolution" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
@@ -410,11 +459,12 @@ $load_error_html
     <div><label for="cache_max_entries">Entrées maximum</label><input type="number" id="cache_max_entries" min="1" max="256" value="$cache_max_entries"></div>
     <div><label for="cache_url_ttl">TTL des URLs temporaires (s)</label><input type="number" id="cache_url_ttl" min="5" max="300" value="$cache_url_ttl"></div>
   </div>
-  <p class="muted">Avec l'option recommandée, un résultat contenant seulement une URL temporaire n'est jamais réutilisé. Sinon, il expire après le TTL court ci-dessus.</p>
+  <p class="muted">Avec l'option recommandée, un résultat contenant seulement une URL temporaire n'est jamais réutilisé.</p>
+  </details>
 </div>
 
-<div class="card">
-  <h2>Performances et surveillance</h2>
+<details class="card">
+  <summary>Performances</summary>
   <div class="row">
     <div><label for="max_concurrent_searches">Recherches simultanées</label><input type="number" id="max_concurrent_searches" min="1" max="12" value="$max_concurrent_searches"></div>
     <div><label for="engine_retries">Tentatives par moteur</label><input type="number" id="engine_retries" min="0" max="2" value="$engine_retries"></div>
@@ -423,13 +473,11 @@ $load_error_html
   </div>
   <div class="check"><input type="checkbox" id="adaptive_timeouts" $adaptive_timeouts_checked> <label for="adaptive_timeouts">Timeouts adaptatifs (bornés par le timeout moteur)</label></div>
   <div class="check"><input type="checkbox" id="monitoring_enabled" $monitoring_checked> <label for="monitoring_enabled">Surveillance CPU/RAM et diagnostics</label></div>
-  <p class="muted">Le gestionnaire de services démarre et arrête uniquement les processus qu'il a lancés. Utilisez les boutons de la section Engines ou, en ligne de commande, <code>python -m dowflow_extension.service_manager start</code> (ou <code>stop</code>, <code>status</code>) et <code>python -m dowflow_extension.installer install</code>.</p>
-</div>
+</details>
 
-<div class="card">
-  <h2>Intégrations facultatives</h2>
-  <p>Aucune intégration n'est obligatoire. Une intégration désactivée ne fait aucun appel réseau.</p>
-  <p class="muted">Les valeurs sont conservées localement. Les connecteurs TMDB/AIOStreams/Trakt ne sont pas encore appelés par le catalogue local ; leur test de connexion sera ajouté avec les moteurs.</p>
+<details class="card">
+  <summary>Intégrations (facultatif)</summary>
+  <p class="muted">Désactivées par défaut : aucun appel réseau.</p>
   <div class="check"><input type="checkbox" id="tmdb_enabled" $tmdb_checked> <label for="tmdb_enabled">TMDB ($tmdb_configured)</label></div>
   <label for="tmdb_api_key">Clé API TMDB</label>
   <input type="password" id="tmdb_api_key" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
@@ -444,11 +492,11 @@ $load_error_html
   <label for="trakt_client_id">Client ID Trakt</label>
   <input type="password" id="trakt_client_id" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
 
-  <div class="check"><input type="checkbox" id="clear_secrets"> <label for="clear_secrets">Effacer les secrets enregistrés (MediaFlow, TMDB, AIOStreams, Trakt)</label></div>
-</div>
+  <div class="check"><input type="checkbox" id="clear_secrets"> <label for="clear_secrets">Effacer les secrets enregistrés</label></div>
+</details>
 
-<div class="card">
-  <h2>Diagnostics</h2>
+<details class="card">
+  <summary>Diagnostics</summary>
   <table>
     <tr><th>Comet</th><td>$diag_comet</td></tr>
     <tr><th>Moteurs</th><td>$diag_engines</td></tr>
@@ -462,18 +510,15 @@ $load_error_html
     <tr><th>Version</th><td>$diag_version</td></tr>
     <tr><th>Fichier de configuration</th><td><code>$diag_config_path</code></td></tr>
   </table>
-  <p><a href="/health">JSON /health</a> · <a href="/delivery/status">JSON /delivery/status</a> · <a href="/unified/status">JSON /unified/status</a> · <a href="/system/status">JSON /system/status</a> · <a href="/reliability/status">JSON /reliability/status</a></p>
-</div>
+  <p class="small"><a href="/health">/health</a> · <a href="/delivery/status">/delivery/status</a> · <a href="/unified/status">/unified/status</a> · <a href="/system/status">/system/status</a> · <a href="/reliability/status">/reliability/status</a></p>
+</details>
 
-<button type="button" id="save-button">Enregistrer la configuration</button>
-<p id="save-state" class="muted"></p>
+<div class="savebar">
+  <button type="button" id="save-button">Enregistrer</button>
+  <span id="save-state" class="small"></span>
+</div>
 </form>
-
-<div class="note">
-Les secrets restent dans <code>data/dowflow-extension.json</code> et ne sont jamais réaffichés.
-Une sauvegarde horodatée du fichier précédent est créée avant chaque enregistrement.
-</div>
-<p class="footer">DowFlow Extension $version · configuration locale uniquement</p>
+<p class="footer">$addon_name $version · secrets locaux, jamais réaffichés · sauvegarde horodatée à chaque enregistrement</p>
 </main>
 <script>
 function checked(id) { return document.getElementById(id).checked; }
@@ -503,7 +548,8 @@ document.getElementById('save-button').addEventListener('click', async function 
   const engines = {
     comet: {enabled: checked('comet_enabled'), url: val('comet_url'), priority: Number(val('comet_priority')), timeout: Number(val('comet_timeout'))},
     wastream: {enabled: checked('wastream_enabled'), url: val('wastream_url'), priority: Number(val('wastream_priority')), timeout: Number(val('wastream_timeout'))},
-    loostream: {enabled: checked('loostream_enabled'), url: val('loostream_url'), priority: Number(val('loostream_priority')), timeout: Number(val('loostream_timeout'))}
+    loostream: {enabled: checked('loostream_enabled'), url: val('loostream_url'), priority: Number(val('loostream_priority')), timeout: Number(val('loostream_timeout'))},
+    keyless: {enabled: checked('keyless_enabled'), url: val('keyless_url'), priority: Number(val('keyless_priority')), timeout: Number(val('keyless_timeout'))}
   };
   const preferences = {
     search_profile: val('search_profile'),
@@ -658,11 +704,59 @@ function tryClose() {
   window.setTimeout(function () {
     const help = $('nav-help');
     if (!help) { return; }
-    help.innerHTML = 'Le navigateur a refusé la fermeture automatique : fermez cet onglet. ' +
-      'Stremio Desktop reste accessible via <a href="stremio://">ce lien stremio://</a>.';
+    help.innerHTML = 'Fermeture refusée par le navigateur : fermez cet onglet.';
     help.className = 'small bad';
   }, 400);
 }
+
+// ---------------------------------------------------------------------------
+// Addon : état réel dans le profil Stremio + installation en un clic.
+// ---------------------------------------------------------------------------
+async function refreshAddonState() {
+  const pill = $('addon-state');
+  const hint = $('addon-hint');
+  if (!pill) { return; }
+  try {
+    const response = await fetch('/api/addon', {cache: 'no-store'});
+    const data = await response.json();
+    pill.className = 'pill ' + (data.installed && data.url_matches ? 'saved' : 'dirty');
+    pill.textContent = !data.installed
+      ? 'absent de Stremio'
+      : (data.url_matches ? 'installé · actif' : 'installé · URL différente');
+    if (hint) {
+      hint.textContent = data.installed
+        ? 'Profil : ' + data.profile + ' · source : ' + (data.url || 'inconnue')
+        : 'Profil introuvable ou addon non installé : utilise le bouton ci-dessus.';
+    }
+  } catch (error) {
+    pill.className = 'pill bad';
+    pill.textContent = 'état indisponible';
+  }
+}
+
+const installButton = $('install-addon');
+if (installButton) {
+  installButton.addEventListener('click', async function () {
+    const pill = $('addon-state');
+    installButton.disabled = true;
+    if (pill) { pill.className = 'pill'; pill.textContent = 'installation…'; }
+    try {
+      const response = await fetch('/api/addon/install', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+      const data = await response.json();
+      if (!response.ok) {
+        if (pill) { pill.className = 'pill bad'; pill.textContent = data.detail || 'échec'; }
+      } else if (pill) {
+        pill.className = 'pill saved';
+        pill.textContent = 'installé · relance Stremio (Ctrl+R)';
+      }
+    } catch (error) {
+      if (pill) { pill.className = 'pill bad'; pill.textContent = 'erreur réseau'; }
+    }
+    installButton.disabled = false;
+    refreshAddonState();
+  });
+}
+refreshAddonState();
 
 function stremioReferrer() {
   const referrer = document.referrer || '';
@@ -736,13 +830,19 @@ function updateEngineRow(data) {
   const online = !!data.online;
   const message = data.message || (online ? 'en ligne' : 'hors ligne');
   setState(engine, online, message);
-  if ($('latency-' + engine)) { $('latency-' + engine).textContent = data.latency_ms == null ? '—' : data.latency_ms + ' ms'; }
+  // Un test en direct envoie latency_ms/count, le rafraîchissement périodique
+  // envoie last_latency_ms/last_count : on garde la valeur affichée quand la
+  // mise à jour n'en apporte pas, au lieu de remettre « — ».
+  if ($('latency-' + engine)) {
+    const latency = data.latency_ms != null ? data.latency_ms : data.last_latency_ms;
+    if (latency != null) { $('latency-' + engine).textContent = latency + ' ms'; }
+  }
   if ($('count-' + engine)) {
     const count = data.count != null ? data.count : data.last_count;
-    $('count-' + engine).textContent = count == null ? '—' : String(count);
+    if (count != null) { $('count-' + engine).textContent = String(count); }
   }
   if ($('error-' + engine)) {
-    const error = data.error || data.last_error || '';
+    const error = data.error || data.last_error || data.configuration_hint || '';
     $('error-' + engine).textContent = error || '—';
     $('error-' + engine).className = error ? 'small bad' : 'small';
   }
@@ -930,7 +1030,7 @@ def _manifest(settings: Settings) -> dict:
         "id": ADDON_ID,
         "version": __version__,
         "name": ADDON_NAME,
-        "description": "Catalogue local DowFlow, moteurs Comet/WAStream/LooStream et Delivery Engine HTTP/HLS local.",
+        "description": "Catalogue local DowFlow, moteurs Comet/WAStream/LooStream/Keyless local et Delivery Engine HTTP/HLS local.",
         "logo": f"{settings.base_url}/icon.png",
         "types": ["movie", "series"],
         "resources": [
@@ -1009,7 +1109,12 @@ def _engine_rows(
     public_engines: dict,
 ) -> str:
     """Render one row per engine with its real measured state."""
-    labels = (("comet", "Comet"), ("wastream", "WAStream"), ("loostream", "LooStream"))
+    labels = (
+        ("comet", "Comet"),
+        ("wastream", "WAStream"),
+        ("loostream", "LooStream"),
+        ("keyless", "Keyless local"),
+    )
     rows: list[str] = []
     for name, label in labels:
         state = engine_statuses.get(name) or {}
@@ -1025,8 +1130,11 @@ def _engine_rows(
         unconfigured = state.get("error_kind") == "unconfigured"
         error = str(state.get("last_error") or "")
         if not error and not online and state.get("error_kind"):
-            error = message
+            error = str(state.get("configuration_hint") or message)
         url = str(state.get("url") or public.get("url") or "")
+        # A LooStream URL is a long base64 blob: show it short, keep it whole in
+        # the tooltip, so every row keeps the same height.
+        shown_url = url if len(url) <= 72 else url[:68] + "…"
         restart = '<button type="button" class="btn" data-restart="{0}">{1}</button>'.format(
             name, "Redémarrer" if running else "Démarrer"
         )
@@ -1037,7 +1145,8 @@ def _engine_rows(
             ).format(name)
         rows.append(
             "<tr id='engine-row-{name}' data-engine='{name}'>"
-            "<td class='engine-name'>{label}<br><span class='small mono'>{url}</span></td>"
+            "<td class='engine-name'>{label}"
+            "<span class='engine-url mono' title='{url}'>{shown_url}</span></td>"
             "<td><input type='checkbox' id='{name}_enabled' {checked}></td>"
             "<td><span class='state {cls}' id='state-{name}'>"
             "<span class='dot'></span><span id='state-text-{name}'>{message}</span></span></td>"
@@ -1050,6 +1159,7 @@ def _engine_rows(
                 name=name,
                 label=label,
                 url=html.escape(url),
+                shown_url=html.escape(shown_url),
                 checked=_checked(enabled),
                 cls="online" if online else ("unconfigured" if unconfigured else "offline"),
                 message=html.escape(message),
@@ -1773,6 +1883,40 @@ def create_app(
 
         raise HTTPException(status_code=400, detail="moteur inconnu")
 
+    @app.get("/api/addon")
+    def api_addon_status(request: Request):
+        """Is our addon present in the Stremio profile, and where does it point?"""
+        current: Settings = request.app.state.settings
+        state = addon_state(current.profile_path, current.manifest_url)
+        return JSONResponse(
+            {**state, "name": ADDON_NAME, "manifest_url": current.manifest_url},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/addon/install")
+    def api_addon_install(request: Request):
+        """Write (or repair) the addon descriptor in the local Stremio profile."""
+        _require_own_origin(request, settings)
+        current: Settings = request.app.state.settings
+        try:
+            _removed_comet, installed = install_addon(
+                current.profile_path, current.manifest_url, keep_comet=True
+            )
+        except Exception as exc:  # profile missing, manifest unreachable…
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        state = addon_state(current.profile_path, current.manifest_url)
+        return JSONResponse(
+            {
+                "ok": True,
+                "installed": installed,
+                **state,
+                "name": ADDON_NAME,
+                "manifest_url": current.manifest_url,
+                "message": "Addon installé : relance Stremio (Ctrl+R) pour le voir.",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/api/services/restart")
     async def api_service_restart(request: Request):
         _require_own_origin(request, settings)
@@ -2033,6 +2177,13 @@ def create_app(
             )
         page = CONFIG_PAGE.safe_substitute(
             version=html.escape(__version__),
+            addon_name=html.escape(ADDON_NAME),
+            manifest_url=html.escape(settings.manifest_url),
+            stremio_install_url=html.escape(
+                settings.manifest_url.replace("https://", "stremio://").replace(
+                    "http://", "stremio://"
+                )
+            ),
             load_error_html=load_error_html,
             direct_checked=_checked(delivery["direct_enabled"]),
             http_checked=_checked(delivery["http_enabled"]),
@@ -2067,6 +2218,9 @@ def create_app(
             loostream_url=html.escape(engines["loostream"]["url"]),
             loostream_priority=engines["loostream"]["priority"],
             loostream_timeout=engines["loostream"]["timeout"],
+            keyless_url=html.escape(engines["keyless"]["url"]),
+            keyless_priority=engines["keyless"]["priority"],
+            keyless_timeout=engines["keyless"]["timeout"],
             engine_rows=_engine_rows(
                 configuration,
                 engine_statuses,

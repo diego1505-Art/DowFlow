@@ -1,0 +1,61 @@
+"""Boundaries of the packaged editions and of the job API.
+
+Two regressions are locked here:
+
+* a scoped build only exposes the routes its edition needs, and the Movies /
+  Series edition must keep ``/api/film-library`` (its shared Stremio library);
+* a job returned over HTTP never carries ``meta``, which holds the download
+  keywords (paths, folder overrides).
+"""
+
+from __future__ import annotations
+
+from app import _scope_allows_path
+from jobs import _new_job, get_job, list_jobs
+
+
+def test_all_scope_allows_every_route() -> None:
+    for path in ("/", "/video", "/film", "/anime", "/api/music/download", "/api/film-library"):
+        assert _scope_allows_path("all", path) is True
+
+
+def test_film_scope_exposes_its_page_and_shared_library() -> None:
+    assert _scope_allows_path("film", "/film") is True
+    assert _scope_allows_path("film", "/api/films/status") is True
+    assert _scope_allows_path("film", "/api/films/start") is True
+    # The Stremio fork syncs its library through this endpoint; without it every
+    # saved film disappears from a film-only build.
+    assert _scope_allows_path("film", "/api/film-library") is True
+    assert _scope_allows_path("film", "/api/music/download") is False
+    assert _scope_allows_path("film", "/video") is False
+
+
+def test_video_scope_keeps_its_pages_and_jobs() -> None:
+    for path in ("/video", "/jobs", "/jobs/abc123", "/download", "/download-async", "/api/local-videos"):
+        assert _scope_allows_path("video", path) is True
+    assert _scope_allows_path("video", "/api/music/download") is False
+    assert _scope_allows_path("video", "/api/film-library") is False
+
+
+def test_music_scope_keeps_its_api_and_jobs() -> None:
+    for path in ("/api/music/download", "/api/music/settings", "/jobs/abc123"):
+        assert _scope_allows_path("music", path) is True
+    assert _scope_allows_path("music", "/api/film-library") is False
+    assert _scope_allows_path("music", "/video") is False
+
+
+def test_common_routes_are_available_in_every_scope() -> None:
+    for scope in ("video", "music", "film", "anime"):
+        for path in ("/api/status", "/api/download-folder", "/api/stats", "/static/app.css", "/media/clip.mp4"):
+            assert _scope_allows_path(scope, path) is True, (scope, path)
+
+
+def test_job_payload_never_exposes_its_meta() -> None:
+    job_id = _new_job("https://example.test/media", meta={"output_path": "C:\\private", "title": "secret"})
+    job = get_job(job_id)
+
+    assert job is not None
+    assert job["id"] == job_id
+    assert "meta" not in job
+    assert all("meta" not in item for item in list_jobs())
+    assert "private" not in str(job)

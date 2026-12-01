@@ -45,9 +45,20 @@ STATUS_TTL = 2.0
 HEALTH_TIMEOUT = 0.6
 PORT_TIMEOUT = 0.2
 CREATE_NO_WINDOW = 0x08000000
-DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
-WINDOWS_FLAGS = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+# ``CREATE_NO_WINDOW`` is ignored as soon as ``DETACHED_PROCESS`` is set, which
+# is what let console windows flash when a service restarted.
+WINDOWS_FLAGS = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+
+
+def _hidden_startupinfo() -> "subprocess.STARTUPINFO | None":
+    """Second guard against a console window when Windows spawns a child."""
+    if os.name != "nt":
+        return None
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    return info
 
 
 def _read_env(path: Path) -> dict[str, str]:
@@ -62,6 +73,16 @@ def _read_env(path: Path) -> dict[str, str]:
     except OSError:
         return {}
     return values
+
+
+def _python_windowless(directory: Path) -> Path:
+    """``pythonw.exe`` runs the service without any console at all."""
+    executable = _python_in(directory)
+    if os.name == "nt":
+        windowless = executable.with_name("pythonw.exe")
+        if windowless.is_file():
+            return windowless
+    return executable
 
 
 def _python_in(directory: Path) -> Path:
@@ -153,7 +174,7 @@ class ServiceManager:
                 "Comet",
                 8000,
                 comet_dir,
-                (str(_python_in(comet_dir)), "-m", "comet.main"),
+                (str(_python_windowless(comet_dir)), "-m", "comet.main"),
                 "http://127.0.0.1:8000/manifest.json",
                 "comet.log",
                 optional=False,
@@ -163,7 +184,7 @@ class ServiceManager:
                 "WAStream",
                 7000,
                 wastream_dir,
-                (str(_python_in(wastream_dir)), "-m", "wastream.main"),
+                (str(_python_windowless(wastream_dir)), "-m", "wastream.main"),
                 "http://127.0.0.1:7000/health",
                 "wastream.log",
                 optional=True,
@@ -185,7 +206,7 @@ class ServiceManager:
                 "DowFlow Extension",
                 8090,
                 extension_dir,
-                (str(_python_in(extension_dir)), "-m", "dowflow_extension"),
+                (str(_python_windowless(extension_dir)), "-m", "dowflow_extension"),
                 "http://127.0.0.1:8090/manifest.json",
                 "dowflow_extension.log",
                 optional=False,
@@ -193,6 +214,17 @@ class ServiceManager:
                     "DOWFLOW_DB": str(self.root / "dowflow.db"),
                     "DOWFLOW_EXTENSION_PORT": "8090",
                 },
+            ),
+            "keyless": ServiceSpec(
+                "keyless",
+                "DowFlow Keyless",
+                7010,
+                extension_dir,
+                (str(_python_windowless(extension_dir)), "-m", "keyless_core"),
+                "http://127.0.0.1:7010/health",
+                "keyless.log",
+                optional=True,
+                environment={"KEYLESS_PORT": "7010"},
             ),
         }
 
@@ -431,6 +463,7 @@ class ServiceManager:
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 creationflags=WINDOWS_FLAGS if os.name == "nt" else 0,
+                startupinfo=_hidden_startupinfo(),
                 close_fds=True,
             )
         return int(process.pid)

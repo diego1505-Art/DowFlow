@@ -103,16 +103,28 @@ def update_job(job_id: str, **fields: Any) -> None:
         job.update(fields)
 
 
+def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a job safe to return over HTTP.
+
+    ``meta`` keeps the download keywords (paths, titles, folder overrides) and
+    is only used server-side; the API never needs it, so it never leaves the
+    process. Callers ask for the preview through ``result`` instead.
+    """
+    public = dict(job)
+    public.pop("meta", None)
+    return public
+
+
 def get_job(job_id: str) -> dict[str, Any] | None:
     with _LOCK:
         job = _JOBS.get(job_id)
-        return dict(job) if job else None
+        return _public_job(job) if job else None
 
 
 def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
     with _LOCK:
         items = sorted(_JOBS.values(), key=lambda j: j.get("started_at") or 0, reverse=True)
-        return [dict(j) for j in items[:limit]]
+        return [_public_job(job) for job in items[:limit]]
 
 
 def make_progress_hook(job_id: str) -> Callable[[dict[str, Any]], None]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import _bootstrap  # noqa: F401
 import asyncio
+import json
 import time
 from pathlib import Path
 
@@ -123,10 +124,10 @@ def test_service_probes_are_parallel_and_cached(monkeypatch, tmp_path: Path) -> 
     started = time.perf_counter()
     snapshot = manager.status(fresh=True)
     elapsed = time.perf_counter() - started
-    assert len(calls) == 4
-    assert len(snapshot["services"]) == 4
-    # Serial probing would need at least 0.6 s for four 0.15 s probes.
-    assert elapsed < 0.55
+    assert len(calls) == 5
+    assert len(snapshot["services"]) == 5
+    # Serial probing would need at least 0.75 s for five 0.15 s probes.
+    assert elapsed < 0.6
 
     calls.clear()
     started = time.perf_counter()
@@ -136,7 +137,7 @@ def test_service_probes_are_parallel_and_cached(monkeypatch, tmp_path: Path) -> 
 
     manager.invalidate()
     manager.status()
-    assert len(calls) == 4
+    assert len(calls) == 5
 
 
 def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> None:
@@ -144,9 +145,9 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     page = client.get("/configure")
     assert page.status_code == 200
     html = page.text
-    assert "Retour à Stremio" in html
-    assert "Fermer la configuration" in html
-    assert "Tableau de bord DowFlow" in html
+    assert "← Stremio" in html
+    assert 'id="close-config"' in html
+    assert "Tableau de bord" in html
     assert "Tester tous les moteurs" in html
     assert "Configuration WAStream" in html
     assert "Configuration LooStream" in html
@@ -155,6 +156,39 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "beforeunload" in html
     # No autosave: the page only posts from the explicit save button.
     assert "sessionStorage" in html
+
+
+def test_addon_install_writes_and_reports_the_profile(tmp_path: Path, monkeypatch) -> None:
+    from dowflow_extension import install as install_module
+
+    profile_path = tmp_path / "film-library.json"
+    profile_path.write_text(json.dumps({"profile": {"addons": []}}), encoding="utf-8")
+    manifest = {
+        "id": install_module.ADDON_ID,
+        "name": "DowFlow Ultimate",
+        "resources": ["stream"],
+        "types": ["movie", "series"],
+        "idPrefixes": ["tt"],
+    }
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return manifest
+
+    monkeypatch.setattr(install_module.httpx, "get", lambda *args, **kwargs: _Response())
+    url = "http://127.0.0.1:8090/manifest.json"
+
+    assert install_module.addon_state(profile_path, url)["installed"] is False
+
+    install_module.install(profile_path, url, keep_comet=True)
+    state = install_module.addon_state(profile_path, url)
+    assert state["installed"] is True
+    assert state["url"] == url
+    assert state["url_matches"] is True
+    assert json.loads(profile_path.read_text(encoding="utf-8"))["profile"]["addons"]
 
 
 def test_unconfigured_engines_are_reported_without_network() -> None:
@@ -203,14 +237,16 @@ def test_engine_rows_offer_start_for_stopped_services() -> None:
         "comet": {"enabled": True, "online": True, "message": "en ligne", "url": "http://127.0.0.1:8000"},
         "wastream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7000"},
         "loostream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7002"},
+        "keyless": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7010"},
     }
     services = {
         "comet": {"running": True, "owned": True},
         "wastream": {"running": False, "owned": False},
         "loostream": {"running": False, "owned": False},
+        "keyless": {"running": False, "owned": False},
     }
     rows = _engine_rows(ExtensionConfig(), statuses, services, {})
-    assert rows.count("Démarrer</button>") == 2
+    assert rows.count("Démarrer</button>") == 3
     assert "disabled" not in rows
 
     services["comet"] = {"running": True, "owned": False}
@@ -227,6 +263,7 @@ def test_engines_api_and_origin_guard(tmp_path: Path) -> None:
         "comet",
         "wastream",
         "loostream",
+        "keyless",
     }
     for engine in payload["engines"]:
         assert "last_error" in engine

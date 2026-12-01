@@ -24,7 +24,9 @@ def _start_enabled_engines(application) -> None:
         registry = application.state.engines
         names = [
             name
-            for name in ("wastream", "loostream")
+            # Comet is the main engine: without it the addon looks empty in
+            # Stremio, so it starts with the others.
+            for name in ("comet", "wastream", "loostream", "keyless")
             if bool(getattr(configuration.engines, name).enabled)
             and bool(getattr(registry.get(name), "configured", False))
         ]

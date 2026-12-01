@@ -58,8 +58,20 @@ class LooStreamEngine(StremioEngine):
         return "; ".join(issues) if issues else ""
 
 
+class KeylessEngine(StremioEngine):
+    """DowFlow's own local aggregator: no key, no third-party host.
+
+    It speaks the same Stremio protocol as the other engines, so the unified
+    search treats it like any other source; only the URL differs.
+    """
+
+    engine_id = "keyless"
+    label = "Keyless local"
+
+
 ENGINE_CLASSES = {
     "comet": CometEngine,
     "wastream": WAStreamEngine,
     "loostream": LooStreamEngine,
+    "keyless": KeylessEngine,
 }

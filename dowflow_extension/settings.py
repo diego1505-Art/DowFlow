@@ -82,6 +82,8 @@ class Settings:
     max_streams: int = 60
     local_roots: tuple[Path, ...] = ()
     config_path: Path = DEFAULT_CONFIG_PATH
+    # Stremio profile DowFlow writes the addon descriptor into.
+    profile_path: Path = ROOT / "film-library.json"
 
     @property
     def public_host(self) -> str:
@@ -105,6 +107,7 @@ def load_settings() -> Settings:
     token_ttl = int(os.environ.get("DOWFLOW_TOKEN_TTL", str(12 * 60 * 60)))
     max_streams = int(os.environ.get("DOWFLOW_MAX_STREAMS", "60"))
     config_path = _env_path("DOWFLOW_EXTENSION_CONFIG", DEFAULT_CONFIG_PATH)
+    profile_path = _env_path("DOWFLOW_PROFILE", ROOT / "film-library.json")
     return Settings(
         db_path=db_path,
         secret=_load_secret(),
@@ -116,4 +119,5 @@ def load_settings() -> Settings:
         max_streams=max_streams,
         local_roots=_load_roots(),
         config_path=config_path,
+        profile_path=profile_path,
     )

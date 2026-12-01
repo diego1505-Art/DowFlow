@@ -42,8 +42,9 @@ def test_stremio_configure_button_and_local_page(tmp_path: Path) -> None:
     assert manifest["behaviorHints"]["configurable"] is True
     page = client.get("/configure")
     assert page.status_code == 200
-    assert "Configuration locale" in page.text
-    assert "Performances et surveillance" in page.text
+    assert "DowFlow Ultimate" in page.text
+    assert 'id="install-addon"' in page.text
+    assert "Performances" in page.text
     assert 'id="cache_stable_only"' in page.text
     assert 'id="adaptive_timeouts"' in page.text
 
@@ -236,6 +237,7 @@ def test_service_manager_status_does_not_require_live_engines(tmp_path: Path) ->
         "wastream",
         "loostream",
         "dowflow_extension",
+        "keyless",
     }
     assert all("metrics" in service for service in result["services"].values())
     cleaned = manager.cleanup_orphans()

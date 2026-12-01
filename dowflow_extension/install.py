@@ -81,6 +81,38 @@ def install(
     return (COMET_ADDON_ID in remove_ids, True)
 
 
+def addon_state(profile_path: Path, manifest_url: str = "") -> dict:
+    """Describe whether our addon is present in the Stremio profile.
+
+    Read-only: the configuration page shows the real state instead of asking
+    the user to guess why the addon is missing from Stremio's source list.
+    """
+    state: dict = {
+        "installed": False,
+        "url": "",
+        "profile": str(profile_path),
+        "profile_exists": profile_path.is_file(),
+        "expected_url": manifest_url,
+        "url_matches": False,
+    }
+    if not state["profile_exists"]:
+        return state
+    try:
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return state
+    addons = (profile.get("profile") or {}).get("addons") if isinstance(profile, dict) else None
+    for addon in addons if isinstance(addons, list) else []:
+        if not isinstance(addon, dict):
+            continue
+        if (addon.get("manifest") or {}).get("id") != ADDON_ID:
+            continue
+        state["installed"] = True
+        state["url"] = str(addon.get("transportUrl") or "")
+        state["url_matches"] = bool(manifest_url) and state["url"] == manifest_url
+    return state
+
+
 def main() -> None:
     settings = load_settings()
     parser = argparse.ArgumentParser(description="Install DowFlow Extension in Stremio")

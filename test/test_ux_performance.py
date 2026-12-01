@@ -43,6 +43,28 @@ def _app(tmp_path: Path) -> TestClient:
     return TestClient(create_app(settings, config_path=config_path))
 
 
+def test_installer_patches_loostream_keyless(tmp_path: Path) -> None:
+    from dowflow_extension.installer import _patch_loostream_keyless
+
+    source = tmp_path / "src" / "index.ts"
+    source.parent.mkdir()
+    source.write_text(
+        "function getTmdbInfo() {\n"
+        "  if (!tmdbKey) {\n"
+        "    console.error('[TMDB] No API key configured!');\n"
+        "    return null;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    _patch_loostream_keyless(tmp_path)
+    patched = source.read_text(encoding="utf-8")
+    assert "repli Cinemeta (mode keyless)" in patched
+    assert "No API key configured!" not in patched
+    _patch_loostream_keyless(tmp_path)
+    assert patched == source.read_text(encoding="utf-8")
+
+
 def test_loostream_url_roundtrip_and_diagnostics() -> None:
     complete = build_loostream_config(
         pseudo="DowFlow",
@@ -58,12 +80,11 @@ def test_loostream_url_roundtrip_and_diagnostics() -> None:
     assert decoded["tmdbKey"] == "***"
     assert loostream_url_issues(url) == []
 
-    missing_key = build_loostream_url(
+    keyless = build_loostream_url(
         "http://127.0.0.1:7002",
         build_loostream_config(pseudo="DowFlow", tmdb_api_key=""),
     )
-    issues = loostream_url_issues(missing_key)
-    assert any("TMDB" in issue for issue in issues)
+    assert loostream_url_issues(keyless) == []
 
     bare = loostream_url_issues("http://127.0.0.1:7002")
     assert any("Pseudo" in issue for issue in bare)
@@ -158,6 +179,22 @@ def test_unconfigured_engines_are_reported_without_network() -> None:
     assert "non configuré" in loostream["message"]
 
 
+def test_loostream_without_tmdb_key_is_configured() -> None:
+    from dowflow_extension.delivery.config import EngineConfig, EnginesConfig
+    from dowflow_extension.engines.registry import build_registry
+    from dowflow_extension.engines.setup import (
+        build_loostream_config,
+        build_loostream_url,
+        loostream_url_issues,
+    )
+
+    config = build_loostream_config(pseudo="DowFlow", tmdb_api_key="")
+    url = build_loostream_url("http://127.0.0.1:7002", config)
+    assert loostream_url_issues(url) == []
+    registry = build_registry(EnginesConfig(loostream=EngineConfig(enabled=True, url=url)))
+    assert registry.get("loostream").configured is True
+
+
 def test_engine_rows_offer_start_for_stopped_services() -> None:
     from dowflow_extension.app import _engine_rows
     from dowflow_extension.delivery.config import ExtensionConfig
@@ -204,7 +241,7 @@ def test_engines_api_and_origin_guard(tmp_path: Path) -> None:
     assert forbidden.status_code == 403
 
 
-def test_loostream_setup_reports_missing_tmdb(tmp_path: Path) -> None:
+def test_loostream_setup_accepts_missing_tmdb_key(tmp_path: Path) -> None:
     client = _app(tmp_path)
     response = client.post(
         "/api/engines/setup",
@@ -213,8 +250,9 @@ def test_loostream_setup_reports_missing_tmdb(tmp_path: Path) -> None:
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["ok"] is False
-    assert any("TMDB" in issue for issue in payload["issues"])
+    assert payload["ok"] is True
+    assert payload["issues"] == []
+    assert "pseudo" in payload["message"].lower()
     assert "/" in payload["url"].split("127.0.0.1:7002", 1)[1]
     assert payload["decoded"]["pseudo"] == "DowFlow"
 

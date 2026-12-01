@@ -352,14 +352,14 @@ $load_error_html
     </div>
     <div class="row">
       <div><label for="loostream_pseudo">Pseudo (obligatoire)</label><input type="text" id="loostream_pseudo" value="$loostream_pseudo" placeholder="DowFlow"></div>
-      <div><label for="loostream_tmdb_key">Clé API TMDB</label><input type="password" id="loostream_tmdb_key" value="" autocomplete="new-password" placeholder="$loostream_tmdb_state"></div>
+      <div><label for="loostream_tmdb_key">Clé API TMDB (optionnelle)</label><input type="password" id="loostream_tmdb_key" value="" autocomplete="new-password" placeholder="$loostream_tmdb_state"></div>
       <div><label for="loostream_proxy">Mode de livraison</label><select id="loostream_proxy" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">$proxy_options</select></div>
     </div>
     <button type="button" class="btn" id="apply-loostream">Configurer LooStream</button>
     <p class="small" id="loostream-setup-state">$loostream_setup_state</p>
   </details>
 
-  <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source, LooStream un pseudo et une clé TMDB.</p>
+  <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant.</p>
 </div>
 
 <div class="card">
@@ -1095,7 +1095,7 @@ def _wastream_hint(engine: dict) -> str:
 
 def _loostream_hint(configuration: ExtensionConfig) -> str:
     issues = loostream_url_issues(configuration.engines.loostream.url)
-    return " · ".join(issues) if issues else "configuration complète · pseudo et clé TMDB présents"
+    return " · ".join(issues) if issues else "configuration complète · pseudo présent (clé TMDB optionnelle)"
 
 
 def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
@@ -1668,7 +1668,7 @@ def create_app(
                 proxy_mode=proxy,
             )
             message = (
-                "LooStream configuré : pseudo et clé TMDB présents"
+                "LooStream configuré : pseudo présent (clé TMDB optionnelle)"
                 if not issues
                 else "LooStream enregistré, mais il reste des paramètres manquants"
             )
@@ -2093,7 +2093,7 @@ def create_app(
             loostream_tmdb_state=(
                 "clé TMDB enregistrée"
                 if engines["loostream"].get("tmdb_configured")
-                else "clé TMDB non configurée"
+                else "clé TMDB non configurée (optionnelle)"
             ),
             proxy_options=_option_rows(
                 LOO_PROXY_MODES, str(engines["loostream"].get("proxy_mode") or "direct")

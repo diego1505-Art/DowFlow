@@ -150,8 +150,60 @@ def _prebuild_installer() -> Path:
     return LOO_DIR / "node_modules" / ".bin" / ("prebuild-install.cmd" if os.name == "nt" else "prebuild-install")
 
 
+LOO_KEYLESS_MARKER = "repli Cinemeta (mode keyless)"
+
+
+def _patch_loostream_keyless(directory: Path = LOO_DIR) -> None:
+    """Allow LooStream to serve its title-keyed sources without a TMDB key.
+
+    LooStream aborts before its source fan-out when no TMDB key is present.  The
+    fallback uses Cinemeta for IMDB metadata: title-keyed sources keep working and
+    TMDB-keyed sources simply return empty until a key is supplied.  Kept as an
+    installer patch because ``films/`` is an isolated upstream checkout.
+    """
+    source = directory / "src" / "index.ts"
+    if not source.is_file():
+        return
+    text = source.read_text(encoding="utf-8")
+    if LOO_KEYLESS_MARKER in text:
+        return
+    old_lines = [
+        "  if (!tmdbKey) {",
+        "    console.error('[TMDB] No API key configured!');",
+        "    return null;",
+        "  }",
+    ]
+    new_lines = [
+        "  if (!tmdbKey) {",
+        "    // Mode keyless : Cinemeta fournit les métadonnées IMDB (titre, année, anime).",
+        "    // Les sources keyées par titre (Coflix, Kordoz, ZT, NetMirror, anime…) restent",
+        "    // actives ; les sources qui exigent un tmdbId renvoient simplement vide. Une clé",
+        "    // TMDB débloque tout le fan-out (StreamFlix, FrenchStream, Videasy…).",
+        "    if (!id.startsWith('tt')) return null;",
+        "    console.log('[TMDB] Aucune clé -> repli Cinemeta (mode keyless)');",
+        "    return cached(",
+        "      `cinemeta:info:${type}:${id}`,",
+        "      TMDB_TTL_MS,",
+        "      () => cinemetaInfo(type, id),",
+        "      { scope: 'tmdb', shouldCache: r => r !== null },",
+        "    );",
+        "  }",
+    ]
+    for newline in ("\r\n", "\n"):
+        old = newline.join(old_lines)
+        if old in text:
+            source.write_text(
+                text.replace(old, newline.join(new_lines), 1),
+                encoding="utf-8",
+                newline="",
+            )
+            return
+    raise RuntimeError("LooStream : bloc TMDB introuvable, patch keyless impossible")
+
+
 def install_loostream() -> str:
     _ensure_clone(LOO_DIR, LOO_REPO, "a8732ea")
+    _patch_loostream_keyless()
     if not _which("node"):
         raise RuntimeError("Node.js 20+ est requis pour LooStream")
     node_version = _capture([_which("node"), "--version"])

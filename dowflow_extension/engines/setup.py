@@ -312,8 +312,8 @@ def loostream_url_issues(url: str) -> list[str]:
         return issues
     if not config.get("pseudo"):
         issues.append("pseudo absent : LooStream refuse de servir des flux")
-    if not config.get("tmdbKey"):
-        issues.append("clé TMDB absente : la résolution IMDB → titre échoue, aucun flux")
+    # Sans clé TMDB, LooStream bascule sur Cinemeta et les sources keyées par titre.
+    # La clé est un bonus (sources tmdbId), pas un prérequis.
     if config.get("proxy") == "mediaflow" and not config.get("mfUrl"):
         issues.append("proxy MediaFlow choisi sans URL MediaFlow")
     return issues

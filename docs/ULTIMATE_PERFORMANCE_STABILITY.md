@@ -11,9 +11,9 @@ aucun de leurs scrapers/proxys n'a été réécrit ou copié. Aucun Docker.
 | Brique | Fichier / commande | État |
 |---|---|---|
 | Bouton Configure Stremio | `behaviorHints.configurable: true` + `GET /configure` | livré, page locale directe |
-| Installation reproductible | `dowflow_extension/installer.py`, `install_engines.bat` | livré ; `verify` réellement exécuté |
+| Installation reproductible | `dowflow_extension/installer.py` | livré ; `verify` réellement exécuté |
 | Verrouillage | `engines.lock.json` | commits WAStream `356faff`, LooStream `a8732ea`, versions et licences |
-| Service manager | `dowflow_extension/service_manager.py`, BAT start/stop/status | livré ; démarrage/arrêt réel LooStream testé |
+| Service manager | `dowflow_extension/service_manager.py`, commandes start/stop/status | livré ; démarrage/arrêt réel LooStream testé |
 | Caches séparés | `core/cache.py`, `core/availability.py` | résultats, métadonnées, disponibilité ; préférences persistées |
 | Performance | `core/unified.py`, `engines/stremio.py` | timeouts adaptatifs, concurrence bornée, grace après premier résultat, annulation |
 | Smart Ranking 2.0 | `core/ranking.py` | priorité moteur retirée du score ; résolution, HDR/DV, codec, audio, sous-titres, taille, fiabilité, latence |
@@ -22,7 +22,7 @@ aucun de leurs scrapers/proxys n'a été réécrit ou copié. Aucun Docker.
 
 ## 2. Installation Windows
 
-- `install_engines.bat` → `python -m dowflow_extension.installer install`.
+- `python -m dowflow_extension.installer install`.
 - Environnements isolés : `films/wastream/.venv` et `films/loostream/node_modules`.
 - WAStream : clone verrouillé MIT, `pip install -e .`, `selectolax<1.0` (compatibilité
   constatée : 0.4.13).
@@ -56,9 +56,9 @@ imports. Un premier lancement sur une machine vierge doit encore être essayé.
 Commandes :
 
 ```text
-start_engines.bat
-stop_engines.bat
-status_engines.bat
+python -m dowflow_extension.service_manager start
+python -m dowflow_extension.service_manager stop
+python -m dowflow_extension.service_manager status
 ```
 
 Le manager :

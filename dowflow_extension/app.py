@@ -421,7 +421,7 @@ $load_error_html
   </div>
   <div class="check"><input type="checkbox" id="adaptive_timeouts" $adaptive_timeouts_checked> <label for="adaptive_timeouts">Timeouts adaptatifs (bornés par le timeout moteur)</label></div>
   <div class="check"><input type="checkbox" id="monitoring_enabled" $monitoring_checked> <label for="monitoring_enabled">Surveillance CPU/RAM et diagnostics</label></div>
-  <p class="muted">Le gestionnaire de services démarre et arrête uniquement les processus qu'il a lancés. Utilisez <code>start_engines.bat</code>, <code>stop_engines.bat</code>, <code>status_engines.bat</code> et <code>install_engines.bat</code>.</p>
+  <p class="muted">Le gestionnaire de services démarre et arrête uniquement les processus qu'il a lancés. Utilisez les boutons de la section Engines ou, en ligne de commande, <code>python -m dowflow_extension.service_manager start</code> (ou <code>stop</code>, <code>status</code>) et <code>python -m dowflow_extension.installer install</code>.</p>
 </div>
 
 <div class="card">

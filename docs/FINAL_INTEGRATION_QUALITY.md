@@ -255,8 +255,8 @@ Sauvegarde avant cette phase :
 Démarrage local :
 
 ```bat
-start_engines.bat
-status_engines.bat
+.venv\Scripts\python.exe -m dowflow_extension.service_manager start
+.venv\Scripts\python.exe -m dowflow_extension.service_manager status
 ```
 
 Puis ouvrir `http://127.0.0.1:8090/dowflow` et installer

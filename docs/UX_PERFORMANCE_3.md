@@ -255,4 +255,4 @@ configuration LooStream sans clé TMDB, configuration WAStream sans débrideur,
 .venv\Scripts\python.exe tools\audit_latency.py --repeats 5 --output logs\audit-latency-after.json --compare logs\audit-latency-before.json
 ```
 
-Démarrage : `start_engines.bat` puis `http://127.0.0.1:8090/dowflow`.
+Démarrage des moteurs : `.venv\Scripts\python.exe -m dowflow_extension.service_manager start` puis `http://127.0.0.1:8090/dowflow`.

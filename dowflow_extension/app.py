@@ -1167,8 +1167,11 @@ def create_app(
     )
 
     @app.get("/manifest.json")
-    async def manifest() -> dict:
-        return _manifest(settings)
+    async def manifest() -> JSONResponse:
+        return JSONResponse(
+            _manifest(settings),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/catalog/{media_type}/{catalog_id}")
     async def catalog(media_type: str, catalog_id: str, request: Request):

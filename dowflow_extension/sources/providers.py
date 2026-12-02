@@ -335,9 +335,16 @@ class AllDebridProvider(DebridProvider):
         if not isinstance(magnet_status, dict):
             raise DebridError("statut AllDebrid invalide")
         status = str(magnet_status.get("status") or "")
-        status_code = int(magnet_status.get("statusCode") or 0)
-        if status_code not in {4, 5} and status.lower() not in {"ready", "completed"}:
-            if status_code in {1, 2, 3}:
+        try:
+            status_code = int(magnet_status.get("statusCode") or 0)
+        except (TypeError, ValueError) as exc:
+            raise DebridError("statut AllDebrid invalide") from exc
+        # 4 is Ready and 5 is Upload fail in AllDebrid's documented status
+        # table. Do not let 5 fall through to the ready path.
+        if status_code >= 5:
+            raise DebridError(f"AllDebrid : {status or 'échec du téléchargement'}")
+        if status_code != 4 and status.lower() not in {"ready", "completed"}:
+            if status_code in {0, 1, 2, 3}:
                 raise DebridPending(f"AllDebrid : {status or 'en préparation'}")
             raise DebridError(f"AllDebrid : {status or 'statut inconnu'}")
 

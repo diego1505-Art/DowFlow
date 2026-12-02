@@ -47,7 +47,7 @@ AGPL-3.0-only ; le texte de licence est dans `LICENSE`.
 
 ## 3. Stockage
 
-Base par défaut : `data/dowflow-sources.db` (ou
+Base par défaut : `dowflow-sources.db`, à côté de `dowflow.db` (ou
 `$DOWFLOW_SOURCES_DB`). Elle est distincte de `dowflow.db`, de
 `dowflow-reliability.db` et de `film-library.json` ; aucune migration de ces
 fichiers n'est exécutée.

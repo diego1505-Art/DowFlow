@@ -114,7 +114,7 @@ The Source Manager is local and disabled by default. Enable it in
 `/configure`, choose a Debrid provider and add its key, then open
 `http://127.0.0.1:8090/sources` to paste magnets or SHA-1 hashes. Sources are
 deduplicated by infohash and stored in the separate
-`data/dowflow-sources.db`; `dowflow.db` and the Stremio library are never
+`dowflow-sources.db` (next to `dowflow.db`); `dowflow.db` and the Stremio library are never
 migrated. Collections, file lists and unlocked links are local. A `.torrent`
 file upload, Premiumize and the DMM Cast addons are not implemented yet.
 

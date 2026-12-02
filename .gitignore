@@ -60,6 +60,7 @@ logs/
 # SQLite runtime
 dowflow.db
 dowflow-reliability.db
+dowflow-sources.db
 
 # DowFlow Extension runtime (secret and local tokens)
 data/

@@ -84,11 +84,25 @@ describe("LocalTrackLibrary", () => {
     ).rejects.toThrow();
   });
 
-  it("refuses an audio-named link that points at a non-audio file", async () => {
+  it("refuses an audio-named link that points at a non-audio file", async (context) => {
     const library = new LocalTrackLibrary(root);
     const secret = await source("id_rsa", "private key");
     const disguised = path.join(sources, "song.mp3");
-    await fs.symlink(secret, disguised);
+    try {
+      await fs.symlink(secret, disguised);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Windows only lets an unprivileged process create file symlinks when
+      // Developer Mode (or SeCreateSymbolicLinkPrivilege) is enabled. Skip with
+      // an explicit reason instead of deleting the security test.
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+        context.skip(
+          "file symlinks need Windows Developer Mode or SeCreateSymbolicLinkPrivilege",
+        );
+        return;
+      }
+      throw error;
+    }
 
     const result = await library.importFiles([disguised]);
 

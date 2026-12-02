@@ -108,6 +108,13 @@ class DebridProvider:
         if self._owns_client:
             self.client.close()
 
+    def _redact(self, value: Any) -> str:
+        """Keep a provider token out of error bodies and API details."""
+        text = str(value or "")
+        if self.token:
+            text = text.replace(self.token, "[redacted]")
+        return text
+
     def _request(
         self,
         method: str,
@@ -157,7 +164,7 @@ class DebridProvider:
                 retry_after=retry_after,
             )
         if response.status_code not in expected:
-            body = response.text[:MAX_ERROR_BODY].replace("\n", " ").strip()
+            body = self._redact(response.text[:MAX_ERROR_BODY]).replace("\n", " ").strip()
             raise DebridError(
                 f"{self.name} : HTTP {response.status_code}"
                 + (f" ({body})" if body else ""),
@@ -293,7 +300,9 @@ class AllDebridProvider(DebridProvider):
     def _envelope(self, payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("status") == "error":
             error = payload.get("error") or {}
-            message = str(error.get("message") or "erreur AllDebrid")
+            if not isinstance(error, dict):
+                error = {}
+            message = self._redact(error.get("message") or "erreur AllDebrid")
             code = str(error.get("code") or "")
             kind = "auth" if code.startswith("AUTH") else "provider"
             raise DebridError(f"AllDebrid : {message}", kind=kind)
@@ -405,9 +414,11 @@ class TorBoxProvider(DebridProvider):
         if not payload.get("success"):
             error = payload.get("error")
             if isinstance(error, list):
-                message = "; ".join(str(item) for item in error[:3])
+                message = self._redact("; ".join(str(item) for item in error[:3]))
             else:
-                message = str(error or payload.get("detail") or "erreur TorBox")
+                message = self._redact(
+                    error or payload.get("detail") or "erreur TorBox"
+                )
             kind = "auth" if "token" in message.lower() else "provider"
             raise DebridError(f"TorBox : {message[:MAX_ERROR_BODY]}", kind=kind)
         return payload.get("data")

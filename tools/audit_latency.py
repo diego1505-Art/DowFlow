@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = "http://127.0.0.1:8090"
 COMET = "http://127.0.0.1:8000"
 
-PAGES = ["/configure", "/dowflow", "/manifest.json", "/catalog/movie/dowflow-local-movies.json"]
+PAGES = ["/configure", "/manifest.json", "/catalog/movie/dowflow-local-movies.json"]
 APIS = [
     "/unified/status",
     "/system/status",
@@ -245,7 +245,6 @@ def main() -> int:
         timeout=120.0, trust_env=False
     ) as warm:
         report["cold_start"]["configure"] = timed(cold, f"{BASE}/configure")
-        report["cold_start"]["dowflow"] = timed(cold, f"{BASE}/dowflow")
 
         for path in PAGES:
             report["pages"][path] = measure(BASE, path, args.repeats, warm)

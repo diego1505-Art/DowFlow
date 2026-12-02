@@ -43,7 +43,8 @@ def test_stremio_configure_button_and_local_page(tmp_path: Path) -> None:
     page = client.get("/configure")
     assert page.status_code == 200
     assert "DowFlow Ultimate" in page.text
-    assert 'id="install-addon"' in page.text
+    assert 'id="close-config"' in page.text
+    assert 'id="addon-card"' not in page.text
     assert "Performances" in page.text
     assert 'id="cache_stable_only"' in page.text
     assert 'id="adaptive_timeouts"' in page.text

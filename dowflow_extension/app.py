@@ -32,7 +32,6 @@ from .catalog import (
     load_items,
     meta_payload,
     path_is_allowed,
-    series_groups,
     stream_item,
 )
 from .core import UnifiedSearch
@@ -75,111 +74,6 @@ from .settings import Settings, load_settings
 LOGGER = logging.getLogger("dowflow_extension")
 ICON_PATH = Path(__file__).resolve().parent / "static" / "icon.png"
 
-PAGE = Template(
-    """<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/png" href="/icon.png">
-<title>DowFlow Extension</title>
-<style>
-:root { color-scheme: dark; --bg:#0c1017; --card:#151c27; --line:#263244;
-        --text:#e8eef7; --muted:#91a1b8; --accent:#59b7ff; --ok:#4ade80; --bad:#fb7185; }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--text);
-       font:15px/1.5 system-ui, "Segoe UI", sans-serif; }
-main { max-width:1050px; margin:0 auto; padding:34px 22px 60px; }
-h1 { font-size:28px; margin:0 0 6px; letter-spacing:-.02em; }
-.brand-icon { width:44px; height:44px; border-radius:10px; vertical-align:middle;
-              margin-right:11px; border:1px solid var(--line); }
-h2 { font-size:17px; margin:28px 0 10px; }
-p { color:var(--muted); margin:6px 0; }
-a { color:var(--accent); text-decoration:none; }
-.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
-        gap:12px; margin-top:18px; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:12px;
-        padding:15px 16px; }
-.label { color:var(--muted); font-size:12px; text-transform:uppercase;
-         letter-spacing:.08em; }
-.value { font-size:20px; margin-top:4px; }
-.dot { display:inline-block; width:9px; height:9px; border-radius:50%;
-       margin-right:7px; vertical-align:1px; }
-.ok { background:var(--ok); } .bad { background:var(--bad); }
-code, .mono { font-family:ui-monospace, Consolas, monospace; font-size:13px; }
-code { background:#0a0f16; border:1px solid var(--line); border-radius:6px;
-       padding:2px 6px; color:#c9e6ff; overflow-wrap:anywhere; }
-table { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
-th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line);
-         vertical-align:top; }
-th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase;
-     letter-spacing:.06em; }
-td.name { max-width:360px; overflow-wrap:anywhere; }
-.note { border-left:3px solid var(--accent); padding:10px 14px; margin-top:18px;
-        background:#101a27; color:#c9d7e8; }
-.footer { margin-top:34px; color:var(--muted); font-size:12px; }
-</style>
-</head>
-<body><main>
-<h1><img class="brand-icon" src="/icon.png" alt="">DowFlow Extension</h1>
-<p>Addon Stremio local · catalogue des téléchargements · moteurs Comet / WAStream / LooStream · Delivery Engine</p>
-
-<div class="grid">
-  <div class="card"><div class="label">Comet</div>
-    <div class="value"><span class="dot $comet_class"></span>$comet_state</div>
-    <p class="mono">$comet_url</p></div>
-  <div class="card"><div class="label">Moteurs unifiés</div>
-    <div class="value">$engines_online / $engines_enabled</div>
-    <p>$engines_state</p></div>
-  <div class="card"><div class="label">Fichiers locaux</div>
-    <div class="value">$local_count</div>
-    <p>$local_size</p></div>
-  <div class="card"><div class="label">Films / Séries</div>
-    <div class="value">$movie_count / $series_count</div>
-    <p>catalogue local</p></div>
-  <div class="card"><div class="label">Delivery Engine</div>
-    <div class="value">$delivery_state</div>
-    <p>$delivery_modes</p></div>
-  <div class="card"><div class="label">Profil de recherche</div>
-    <div class="value">$profile_label</div>
-    <p>$profile_detail</p></div>
-  <div class="card"><div class="label">Services locaux</div>
-    <div class="value">$services_online / $services_total</div>
-    <p>$services_detail</p></div>
-  <div class="card"><div class="label">Fiabilité persistante</div>
-    <div class="value">$reliability_engines</div>
-    <p>$reliability_detail</p></div>
-</div>
-
-<div class="note">
-  <strong>Delivery Engine.</strong> $delivery_detail<br>
-  <a href="$config_url">Configurer les moteurs, sources, proxy, performances, intégrations et diagnostics</a>
-</div>
-
-<h2>Installation dans Stremio</h2>
-<p>Colle cette URL dans Stremio → Addons → Install from URL :</p>
-<p><code>$manifest_url</code></p>
-<p><a href="$manifest_url">Ouvrir le manifest</a> ·
-   <a href="$movies_url">Catalogue films</a> ·
-   <a href="$series_url">Catalogue séries</a> ·
-   <a href="$config_url">Configuration locale</a></p>
-
-<div class="note">
-Comet reste le moteur torrent local sur <span class="mono">$comet_url</span>.
-L'addon relaie ses flux et ajoute le catalogue local. Aucun flux Comet n'est
-inventé : si Comet est arrêté, seul le catalogue local reste disponible.
-</div>
-
-<h2>Fichiers locaux</h2>
-<table>
-<thead><tr><th>Type</th><th>Nom</th><th>Fichier</th><th>Taille</th><th>ID</th></tr></thead>
-<tbody>$rows</tbody>
-</table>
-
-<p class="footer">DowFlow Extension $version · données lues dans $db_path</p>
-</main></body></html>"""
-)
-
 CONFIG_PAGE = Template(
     """<!doctype html>
 <html lang="fr">
@@ -204,14 +98,17 @@ a { color:var(--accent); text-decoration:none; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px;
         padding:16px 18px; margin-top:12px; }
 details.card { padding:14px 18px; }
-details.card > summary { cursor:pointer; list-style:none; display:flex; gap:9px;
-                         align-items:center; font-weight:600; font-size:16px; }
-details.card > summary::-webkit-details-marker { display:none; }
-details.card > summary::before { content:"▸"; color:var(--accent); font-size:12px; }
-details.card[open] > summary::before { content:"▾"; }
+details > summary { cursor:pointer; list-style:none; }
+details > summary::-webkit-details-marker { display:none; }
+details > summary::before { content:"▸"; color:var(--accent); font-size:12px;
+                            display:inline-block; margin-right:7px; }
+details[open] > summary::before { content:"▾"; }
+details.card > summary { display:flex; gap:9px; align-items:center;
+                         font-weight:600; font-size:16px; }
+details.card > summary::before { margin-right:0; }
 details.card[open] > summary { margin-bottom:6px; }
 details.more { border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }
-details.more > summary { cursor:pointer; color:var(--accent); font-size:13px; }
+details.more > summary { color:var(--accent); font-size:13px; }
 .savebar { display:flex; gap:12px; align-items:center; margin-top:18px;
            padding-top:14px; border-top:1px solid var(--line); }
 .savebar button { margin-top:0; }
@@ -282,24 +179,9 @@ th { color:var(--muted); font-weight:500; font-size:12px; }
 </div>
 <p class="small">v$version · configuration locale, aucune clé requise</p>
 <div class="topbar">
-  <a class="btn primary" href="/dowflow">Tableau de bord</a>
-  <button type="button" class="btn" id="back-stremio">← Stremio</button>
   <button type="button" class="btn" id="close-config">Fermer</button>
 </div>
-<p class="small" id="nav-help"></p>
 $load_error_html
-
-<div class="card" id="addon-card">
-  <h2>Addon local</h2>
-  <p class="muted">Un addon Stremio unique, tous les moteurs réunis.</p>
-  <div class="topbar" style="margin:8px 0 0">
-    <button type="button" class="btn primary" id="install-addon">Installer / réparer dans Stremio</button>
-    <a class="btn" id="open-stremio" href="$stremio_install_url">Ouvrir dans Stremio</a>
-    <a class="btn" href="$manifest_url" target="_blank" rel="noreferrer">Vérifier le manifest</a>
-    <span class="pill" id="addon-state">vérification…</span>
-  </div>
-  <p class="small" id="addon-hint"><code>$manifest_url</code></p>
-</div>
 
 <form id="config-form">
 <details class="card">
@@ -331,20 +213,9 @@ $load_error_html
   <input type="password" id="mediaflow_api_password" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
 </details>
 
-<div class="card" id="engines-card">
-  <h2>Engines</h2>
-  <p>Chaque moteur reste indépendant. « Tester » exécute une vraie requête <code>/stream</code> : la latence et le nombre de résultats affichés sont ceux du moteur, aucun flux n'est inventé.</p>
-  <div class="row">
-    <div><label for="test-media-type">Type de test</label>
-      <select id="test-media-type" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
-        <option value="movie">Film</option>
-        <option value="series">Série</option>
-      </select></div>
-    <div><label for="test-media-id">Identifiant de test</label><input type="text" id="test-media-id" value="tt0012349" placeholder="tt0012349 ou tt0944947:1:1"></div>
-  </div>
-  <p><button type="button" class="btn primary" id="test-all">Tester tous les moteurs</button>
-     <span class="small" id="test-all-state"></span></p>
-  <div class="progress"><span id="test-progress"></span></div>
+<details class="card" id="engines-card" open>
+  <summary>Engines</summary>
+  <p class="muted">Chaque moteur reste indépendant : état réel, latence, résultats et redémarrage.</p>
   <div class="table-wrap">
   <table class="engine-table">
     <colgroup>
@@ -407,10 +278,10 @@ $load_error_html
   </details>
 
   <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
-</div>
+</details>
 
-<div class="card">
-  <h2>Recherche et qualité</h2>
+<details class="card" open>
+  <summary>Recherche et qualité</summary>
   <p class="muted">Le classement est natif : résolution, HDR, codec, langues, taille, fiabilité et latence.</p>
   <div class="row">
     <div><label for="search_profile">Profil de recherche</label>
@@ -461,7 +332,7 @@ $load_error_html
   </div>
   <p class="muted">Avec l'option recommandée, un résultat contenant seulement une URL temporaire n'est jamais réutilisé.</p>
   </details>
-</div>
+</details>
 
 <details class="card">
   <summary>Performances</summary>
@@ -617,7 +488,6 @@ document.getElementById('save-button').addEventListener('click', async function 
 // ---------------------------------------------------------------------------
 const CONFIG_REVISION = '$config_revision';
 const DRAFT_KEY = 'dowflow-config-draft-v2';
-const TEST_DEFAULT = 'tt0012349';
 
 function $(id) { return document.getElementById(id); }
 function field(id) { return $(id); }
@@ -699,113 +569,42 @@ function warnUnsaved() {
   return window.confirm('Des modifications ne sont pas enregistrées. Quitter la configuration quand même ?');
 }
 
-function tryClose() {
-  window.close();
-  window.setTimeout(function () {
-    const help = $('nav-help');
-    if (!help) { return; }
-    help.innerHTML = 'Fermeture refusée par le navigateur : fermez cet onglet.';
-    help.className = 'small bad';
-  }, 400);
-}
-
 // ---------------------------------------------------------------------------
-// Addon : état réel dans le profil Stremio + installation en un clic.
+// Fermeture : fenêtre native DowFlow ou onglet du navigateur.
 // ---------------------------------------------------------------------------
-async function refreshAddonState() {
-  const pill = $('addon-state');
-  const hint = $('addon-hint');
-  if (!pill) { return; }
-  try {
-    const response = await fetch('/api/addon', {cache: 'no-store'});
-    const data = await response.json();
-    pill.className = 'pill ' + (data.installed && data.url_matches ? 'saved' : 'dirty');
-    pill.textContent = !data.installed
-      ? 'absent de Stremio'
-      : (data.url_matches ? 'installé · actif' : 'installé · URL différente');
-    if (hint) {
-      hint.textContent = data.installed
-        ? 'Profil : ' + data.profile + ' · source : ' + (data.url || 'inconnue')
-        : 'Profil introuvable ou addon non installé : utilise le bouton ci-dessus.';
-    }
-  } catch (error) {
-    pill.className = 'pill bad';
-    pill.textContent = 'état indisponible';
-  }
+function nativeCloseApi() {
+  const api = window.pywebview && window.pywebview.api;
+  return api && typeof api.close_window === 'function' ? api : null;
 }
 
-const installButton = $('install-addon');
-if (installButton) {
-  installButton.addEventListener('click', async function () {
-    const pill = $('addon-state');
-    installButton.disabled = true;
-    if (pill) { pill.className = 'pill'; pill.textContent = 'installation…'; }
-    try {
-      const response = await fetch('/api/addon/install', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
-      const data = await response.json();
-      if (!response.ok) {
-        if (pill) { pill.className = 'pill bad'; pill.textContent = data.detail || 'échec'; }
-      } else if (pill) {
-        pill.className = 'pill saved';
-        pill.textContent = 'installé · relance Stremio (Ctrl+R)';
-      }
-    } catch (error) {
-      if (pill) { pill.className = 'pill bad'; pill.textContent = 'erreur réseau'; }
-    }
-    installButton.disabled = false;
-    refreshAddonState();
-  });
-}
-refreshAddonState();
+// Stremio sert sa page des addons sur le port 8080 de cet ordinateur.
+const STREMIO_ADDONS_URL = 'http://127.0.0.1:8080/#/addons';
 
-function stremioReferrer() {
-  const referrer = document.referrer || '';
+function stremioAddonsUrl() {
   try {
-    const source = new URL(referrer);
-    const host = source.hostname || '';
-    if (/(^|\\.)stremio\\.com$/i.test(host) || /(^|\\.)strem\\.io$/i.test(host) || source.port === '8080') {
-      return source;
-    }
+    const source = new URL(document.referrer);
+    if (source.port === '8080') { return source.origin + '/#/addons'; }
   } catch (error) { /* pas de référent exploitable */ }
-  return null;
+  return STREMIO_ADDONS_URL;
 }
 
-function stremioWebUrl() {
-  const source = stremioReferrer();
-  if (source) { return source.origin + '/'; }
-  return location.protocol + '//' + location.hostname + ':8080';
+function openAddons() {
+  window.location.assign(stremioAddonsUrl());
 }
 
-function isEmbeddedClient() {
-  return !!(window.chrome && window.chrome.webview) ||
-    /Electron|QtWebEngine|Stremio/i.test(navigator.userAgent);
+function tryClose() {
+  if (!warnUnsaved()) { return; }
+  // Fenêtre native DowFlow : la page des addons remplace la configuration.
+  if (nativeCloseApi()) { openAddons(); return; }
+  // Onglet ouvert par Stremio (window.open) : le fermer ramène à sa page des
+  // addons ; s'il refuse, la page des addons est ouverte dans cet onglet.
+  window.close();
+  window.setTimeout(openAddons, 350);
 }
 
-const backButton = $('back-stremio');
-if (backButton) {
-  backButton.addEventListener('click', function () {
-    if (!warnUnsaved()) { return; }
-    if (history.length > 1) {
-      // Page ouverte depuis Stremio (onglet du navigateur ou fenêtre DowFlow) :
-      // l'historique ramène à la page précédente, sans passer par le web.
-      history.back();
-      return;
-    }
-    if (isEmbeddedClient()) {
-      // Client embarqué sans historique : on garde la page DowFlow ouverte au
-      // lieu de charger Stremio Web ou de fermer la fenêtre.
-      return;
-    }
-    // Navigateur : Stremio Web est rouvert dans le même onglet.
-    window.location.assign(stremioWebUrl());
-  });
-}
 const closeButton = $('close-config');
 if (closeButton) {
-  closeButton.addEventListener('click', function () {
-    if (!warnUnsaved()) { return; }
-    tryClose();
-  });
+  closeButton.addEventListener('click', tryClose);
 }
 window.addEventListener('beforeunload', function (event) {
   if (!isDirty()) { return undefined; }
@@ -815,7 +614,7 @@ window.addEventListener('beforeunload', function (event) {
 });
 
 // ---------------------------------------------------------------------------
-// Engines : état réel, test, redémarrage.
+// Engines : état réel et redémarrage.
 // ---------------------------------------------------------------------------
 function setState(engine, online, message) {
   const wrap = $('state-' + engine);
@@ -830,9 +629,8 @@ function updateEngineRow(data) {
   const online = !!data.online;
   const message = data.message || (online ? 'en ligne' : 'hors ligne');
   setState(engine, online, message);
-  // Un test en direct envoie latency_ms/count, le rafraîchissement périodique
-  // envoie last_latency_ms/last_count : on garde la valeur affichée quand la
-  // mise à jour n'en apporte pas, au lieu de remettre « — ».
+  // Le rafraîchissement périodique envoie last_latency_ms/last_count : on
+  // garde la valeur affichée quand la mise à jour n'en apporte pas.
   if ($('latency-' + engine)) {
     const latency = data.latency_ms != null ? data.latency_ms : data.last_latency_ms;
     if (latency != null) { $('latency-' + engine).textContent = latency + ' ms'; }
@@ -888,66 +686,9 @@ async function restartEngine(name) {
   }
 }
 
-function testEngines(only) {
-  const mediaType = $('test-media-type') ? $('test-media-type').value : 'movie';
-  const itemId = ($('test-media-id') && $('test-media-id').value.trim()) || TEST_DEFAULT;
-  const params = new URLSearchParams({media_type: mediaType, item_id: itemId});
-  if (only) { params.set('engines', only); }
-  const buttons = document.querySelectorAll('[data-test]');
-  const total = only ? 1 : Math.max(1, buttons.length);
-  let done = 0;
-  const state = $('test-all-state');
-  const bar = $('test-progress');
-  if (state) { state.textContent = 'test en cours sur ' + itemId + '…'; state.className = 'small'; }
-  if (bar) { bar.style.width = '5%'; }
-  if (typeof EventSource === 'undefined') {
-    if (state) { state.textContent = 'flux de test non supporté par ce navigateur'; }
-    return;
-  }
-  const source = new EventSource('/api/engines/test/stream?' + params.toString());
-  source.onmessage = function (event) {
-    let data = null;
-    try { data = JSON.parse(event.data); } catch (error) { return; }
-    if (data.event === 'engine') {
-      done += 1;
-      updateEngineRow({
-        id: data.id,
-        online: data.ok,
-        message: data.ok
-          ? (data.count > 0 ? data.count + ' flux' : 'aucun flux')
-          : (data.error_kind === 'unconfigured' ? 'non configuré' : (data.error || 'échec')),
-        latency_ms: data.latency_ms,
-        count: data.count,
-        error: data.ok ? (data.count > 0 ? '' : 'aucun flux retourné') : (data.error || 'échec')
-      });
-      if (bar) { bar.style.width = Math.min(95, 5 + Math.round((done / total) * 90)) + '%'; }
-    } else if (data.event === 'done') {
-      source.close();
-      if (bar) { bar.style.width = '100%'; }
-      if (state) {
-        state.textContent = 'terminé : ' + data.results.map(function (item) {
-          const result = item.ok
-            ? item.count + ' flux / ' + item.latency_ms + ' ms'
-            : (item.error_kind === 'unconfigured' ? 'non configuré' : 'échec');
-          return item.label + ' ' + result;
-        }).join(' · ');
-        state.className = 'small';
-      }
-    }
-  };
-  source.onerror = function () {
-    source.close();
-    if (state) { state.textContent = 'flux de test interrompu'; state.className = 'small bad'; }
-  };
-}
-
-document.querySelectorAll('[data-test]').forEach(function (button) {
-  button.addEventListener('click', function () { testEngines(button.getAttribute('data-test')); });
-});
 document.querySelectorAll('[data-restart]').forEach(function (button) {
   button.addEventListener('click', function () { restartEngine(button.getAttribute('data-restart')); });
 });
-if ($('test-all')) { $('test-all').addEventListener('click', function () { testEngines(null); }); }
 
 async function applyEngine(engine) {
   const state = $(engine + '-setup-state');
@@ -1153,9 +894,7 @@ def _engine_rows(
             "<td class='mono' id='latency-{name}'>{latency}</td>"
             "<td class='mono' id='count-{name}'>{count}</td>"
             "<td class='small{error_cls}' id='error-{name}'>{error}</td>"
-            "<td><div class='engine-actions'>"
-            "<button type='button' class='btn' data-test='{name}'>Tester</button>{restart}"
-            "</div></td></tr>".format(
+            "<td><div class='engine-actions'>{restart}</div></td></tr>".format(
                 name=name,
                 label=label,
                 url=html.escape(url),
@@ -1953,127 +1692,6 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/dowflow", response_class=HTMLResponse)
-    async def dowflow(request: Request) -> HTMLResponse:
-        items = load_items(settings.db_path)
-        groups = series_groups(items)
-        movies = [item for item in items if item.kind == "movie"]
-        engine_statuses = await request.app.state.engines.status_all()
-        comet = engine_statuses.get("comet", {})
-        online = bool(comet.get("online"))
-        enabled_engines = [
-            state for state in engine_statuses.values() if state.get("enabled")
-        ]
-        online_engines = [
-            state for state in enabled_engines if state.get("online")
-        ]
-        engines_state = ", ".join(
-            str(state.get("label") or state.get("id"))
-            for state in online_engines
-        ) or "aucun moteur en ligne"
-        delivery = await request.app.state.delivery.status()
-        configuration: ExtensionConfig = request.app.state.extension_config
-        profile = configuration.preferences.search_profile
-        profile = str(request.app.state.unified.resolved_profile().get("profile", profile))
-        profile_labels = {
-            "fast": "Rapide",
-            "balanced": "Équilibré",
-            "complete": "Complet",
-        }
-        resolved = request.app.state.unified.resolved_profile()
-        service_status: dict = {}
-        if configuration.preferences.monitoring_enabled:
-            try:
-                service_status = await asyncio.to_thread(
-                    request.app.state.service_manager.status
-                )
-            except Exception as exc:
-                service_status = {"error": str(exc)}
-        service_map = service_status.get("services") or {}
-        services_online = sum(1 for item in service_map.values() if item.get("running"))
-        services_owned = sum(1 for item in service_map.values() if item.get("owned"))
-        film_services = (service_status.get("film_service") or {}).get("services") or []
-        film_alive = sum(1 for item in film_services if item.get("alive"))
-        services_detail = (
-            f"{services_owned} géré(s) par DowFlow · {len(service_map)} suivis"
-            if service_map
-            else "surveillance désactivée"
-        )
-        if film_services:
-            services_detail += (
-                f" · film_service : {film_alive}/{len(film_services)} actif(s), lecture seule"
-            )
-        reliability = request.app.state.reliability.status()
-        reliability_engines = f"{len(reliability.get('engines', []))} moteur(s)"
-        reliability_detail = (
-            f"{reliability.get('stream_entries', 0)} flux observés · "
-            f"{sum(int(item.get('successes', 0)) for item in reliability.get('engines', []))} succès moteur"
-        )
-        modes = [
-            name
-            for name, enabled in delivery["enabled_modes"].items()
-            if enabled
-        ]
-        mediaflow = delivery["mediaflow"]
-        rows = []
-        for item in items:
-            kind = "Série" if item.kind == "series" else "Film"
-            item_id = (
-                f"dowflow:local:episode:{item.download_id}"
-                if item.kind == "series"
-                else f"dowflow:local:{item.download_id}"
-            )
-            rows.append(
-                "<tr>"
-                f"<td>{kind}</td>"
-                f"<td class='name'>{html.escape(item.title)}</td>"
-                f"<td class='mono'>{html.escape(item.filename)}</td>"
-                f"<td>{html.escape(format_size(item.size))}</td>"
-                f"<td class='mono'>{html.escape(item_id)}</td>"
-                "</tr>"
-            )
-        if not rows:
-            rows.append("<tr><td colspan='5'>Aucun fichier téléchargé pour l'instant.</td></tr>")
-
-        page = PAGE.safe_substitute(
-            version=html.escape(__version__),
-            manifest_url=html.escape(settings.manifest_url),
-            movies_url=html.escape(f"{settings.base_url}/catalog/movie/dowflow-local-movies.json"),
-            series_url=html.escape(f"{settings.base_url}/catalog/series/dowflow-local-series.json"),
-            config_url="/dowflow/config",
-            comet_url=html.escape(settings.comet_url),
-            comet_class="ok" if online else "bad",
-            comet_state="en ligne" if online else "hors ligne",
-            engines_online=len(online_engines),
-            engines_enabled=len(enabled_engines),
-            engines_state=html.escape(engines_state),
-            local_count=len(items),
-            local_size=html.escape(format_size(sum(item.size or 0 for item in items))),
-            movie_count=len(movies),
-            series_count=len(groups),
-            delivery_state=(
-                f"{delivery['connections']['active']}/{delivery['connections']['limit']} connexions"
-            ),
-            delivery_modes=html.escape(", ".join(modes) or "aucun mode actif"),
-            delivery_detail=html.escape(
-                f"MediaFlow : {mediaflow.get('message', 'non configuré')} · "
-                f"domaines autorisés : {len(delivery['allowed_domains'])}"
-            ),
-            profile_label=html.escape(profile_labels.get(profile, profile)),
-            profile_detail=html.escape(
-                f"grâce {float(resolved.get('first_result_grace', 0)):g}s · "
-                f"délai global {float(resolved.get('overall_timeout', 0)):g}s"
-            ),
-            services_online=services_online,
-            services_total=len(service_map),
-            services_detail=html.escape(services_detail),
-            reliability_engines=html.escape(reliability_engines),
-            reliability_detail=html.escape(reliability_detail),
-            db_path=html.escape(str(settings.db_path)),
-            rows="\n".join(rows),
-        )
-        return HTMLResponse(page)
-
     @app.get("/dowflow/config", response_class=HTMLResponse)
     async def dowflow_config(request: Request) -> HTMLResponse:
         configuration: ExtensionConfig = request.app.state.extension_config
@@ -2178,12 +1796,6 @@ def create_app(
         page = CONFIG_PAGE.safe_substitute(
             version=html.escape(__version__),
             addon_name=html.escape(ADDON_NAME),
-            manifest_url=html.escape(settings.manifest_url),
-            stremio_install_url=html.escape(
-                settings.manifest_url.replace("https://", "stremio://").replace(
-                    "http://", "stremio://"
-                )
-            ),
             load_error_html=load_error_html,
             direct_checked=_checked(delivery["direct_enabled"]),
             http_checked=_checked(delivery["http_enabled"]),
@@ -2328,7 +1940,7 @@ def create_app(
 
     @app.get("/")
     async def root() -> RedirectResponse:
-        return RedirectResponse(url="/dowflow")
+        return RedirectResponse(url="/configure")
 
     @app.get("/icon.png")
     @app.get("/favicon.ico")

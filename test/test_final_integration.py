@@ -121,7 +121,7 @@ def test_app_exposes_reliability_and_profile(tmp_path: Path) -> None:
     reliability = client.get("/reliability/status")
     assert reliability.status_code == 200
     assert "engines" in reliability.json()
-    page = client.get("/dowflow")
+    page = client.get("/configure")
     assert page.status_code == 200
     assert "Profil de recherche" in page.text
     assert "Fiabilité persistante" in page.text

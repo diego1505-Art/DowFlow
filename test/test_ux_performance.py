@@ -145,14 +145,19 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     page = client.get("/configure")
     assert page.status_code == 200
     html = page.text
-    assert "← Stremio" in html
     assert 'id="close-config"' in html
-    assert "Tableau de bord" in html
-    assert "Tester tous les moteurs" in html
+    assert "← Stremio" not in html
+    assert "Tableau de bord" not in html
+    assert "Addon local" not in html
+    assert "Tester tous les moteurs" not in html
     assert "Configuration WAStream" in html
     assert "Configuration LooStream" in html
     assert "engine-row-comet" in html
     assert "engine-row-wastream" in html
+    # Every block can be collapsed, including Engines and the search settings.
+    assert '<details class="card" id="engines-card" open>' in html
+    assert "<summary>Recherche et qualité</summary>" in html
+    assert "#/addons" in html
     assert "beforeunload" in html
     # No autosave: the page only posts from the explicit save button.
     assert "sessionStorage" in html

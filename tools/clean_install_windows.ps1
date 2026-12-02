@@ -75,4 +75,4 @@ if ($LASTEXITCODE -ne 0) { throw "installation des dépendances Python impossibl
 if ($LASTEXITCODE -ne 0) { throw "installation des moteurs impossible" }
 
 & $python -m dowflow_extension.installer doctor --json
-Write-Host "Installation terminée. Démarrez les moteurs avec .venv\Scripts\python.exe -m dowflow_extension.service_manager start puis ouvrez http://127.0.0.1:8090/dowflow" -ForegroundColor Green
+Write-Host "Installation terminée. Démarrez les moteurs avec .venv\Scripts\python.exe -m dowflow_extension.service_manager start puis ouvrez http://127.0.0.1:8090/configure" -ForegroundColor Green

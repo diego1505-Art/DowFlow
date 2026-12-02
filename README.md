@@ -1,27 +1,48 @@
-
 # DowFlow V16
 
-DowFlow is a Windows Flask application for downloading, organizing and playing videos and music locally.
+DowFlow is a Windows desktop application for downloading, organizing and playing videos and music locally. It also runs a complete local Stremio stack: a bundled Stremio Web build, the Comet torrent engine, and a single local addon named **DowFlow Ultimate** that merges four stream engines with the catalog of files DowFlow has downloaded.
 
 Use DowFlow only for personal purposes and with content you have the right to download, play and keep.
 
-## Features
+## What DowFlow does
 
-- Video and audio downloads with `yt-dlp`.
-- Native parallel fragment downloads through `yt-dlp`.
-- Adaptive quality, VTT subtitles and resumable downloads.
-- Music downloads and cover art for the DowFlow Music (Liner) app.
-- Browser-based extraction with Playwright for sites that are not supported directly.
-- SQLite history, asynchronous jobs and per-domain organization.
+- Downloads video and audio with `yt-dlp`, including VTT subtitles, adaptive quality and resumable transfers.
+- Falls back to a Playwright browser extractor for sites that do not expose a direct stream.
+- Keeps a SQLite history and exposes it to Stremio: downloaded movies and episodes appear in a **DowFlow downloads** catalog with direct playback.
+- Opens **Movies / Series** in the native window: the bundled Stremio Web fork, its Streaming Server, Comet and the DowFlow addon are started together.
+- Publishes one Stremio addon, **DowFlow Ultimate**, which aggregates Comet, WAStream, LooStream and Keyless local, deduplicates and ranks their streams, and remains usable when one engine is down.
+- Delivers streams through Direct, a local HTTP proxy (Range), a local HLS proxy, or an optional MediaFlow adapter.
+- Runs **DowFlow Music** (Liner) from the same menu.
+- Ships a Windows launcher and per-edition installers.
+
+## Local stack and ports
+
+Everything binds to loopback only. No DowFlow service is exposed on the LAN by default.
+
+| Service | Port | Started by | Role |
+|---|---:|---|---|
+| DowFlow (Flask + pywebview) | 5001 | `start.bat` / `launcher.py` | Main interface, downloads, catalog, native window |
+| Stremio Web (DowFlow fork) | 8080 | `film_service` | Movies / Series interface |
+| Stremio Streaming Server | 11470 | `film_service` | Torrent to HLS playback |
+| **DowFlow Ultimate addon** | 8090 | `film_service` or the service manager | Stremio manifest, catalogs, streams, configuration |
+| Keyless local core | 7010 | The addon, when enabled | Keyless public index, optional extra providers |
+| Comet | 8000 | `film_service` or the service manager | Main torrent engine (separate GPL process) |
+| WAStream (optional) | 7000 | The addon / service manager | External DDL engine |
+| LooStream (optional) | 7002 | The addon / service manager | External streaming engine (Node.js) |
+| MediaFlow (optional) | 8888 | The user | Optional delivery adapter |
+
+The Movies / Series stack needs the local `films/stremio-web` checkout and the Stremio Streaming Server folder. `films/` is ignored by Git; set `DOWFLOW_STREMIO_WEB_DIR` to use another checkout. Without them, the Movies window shows an explicit boot error instead of a black page.
 
 ## Requirements
 
 - Windows 10 or later.
-- Python 3.10 or later in the `PATH`.
-- Git for automatic updates when running a clone; ZIP updates use GitHub directly.
-- Internet connection.
+- Python 3.10 or later in `PATH`.
+- Microsoft Edge WebView2 Runtime for the native window (the installer ships it when missing).
+- Git for clone updates; ZIP installs use the GitHub API.
+- Node.js is only needed to run LooStream.
+- Internet connection for updates, metadata and the engines.
 
-`launcher.py` (started by `start.bat`) detects or installs Playwright Chromium and FFmpeg via WinGet when they are missing in source mode. A ZIP downloaded from GitHub has no `.git` folder, so the launcher checks GitHub's latest `main` commit through the API, compares the project files, and can replace only project files while preserving `.venv`, `downloads`, `config.json`, `dowflow.db`, and `logs`. Node.js LTS can provide more YouTube formats. yt-dlp handles fragment parallelism natively; no additional download accelerator is installed. DowFlow opens in a native `pywebview` window; on Windows, the Microsoft Edge WebView2 Runtime is required. The Edge browser application is not opened.
+`launcher.py` detects or installs Playwright Chromium and FFmpeg through WinGet when they are missing in source mode. A ZIP download has no `.git` folder, so the launcher checks the latest `main` commit through the GitHub API and can replace project files while preserving `.venv`, `downloads`, `config.json`, `dowflow.db` and `logs`.
 
 ## Getting started
 
@@ -31,19 +52,9 @@ From the project root:
 .\start.bat
 ```
 
-On startup, `launcher.py` runs everything in the `start.bat` console:
+The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:5001>. Closing the console (or Ctrl+C) stops DowFlow cleanly.
 
-1. Checks the latest `main` commit on [GitHub](https://github.com/diego1505-Art/DowFlow); clones use Git, while ZIPs use the GitHub API and archive.
-2. If a ZIP update is available, asks whether to install it and preserves runtime data and the virtual environment.
-3. If a clone update is available, temporarily stashes tracked local changes, applies a fast-forward update, and restores the changes.
-4. If declined, skips only the project-code update and continues startup.
-5. Creates `.venv` if needed and checks dependencies automatically; dependency updates do not require confirmation.
-6. Checks Playwright and FFmpeg.
-7. Starts the server and streams its logs in that same console window.
-
-The application opens in its native window and serves its local interface at <http://127.0.0.1:5001>. The console stays open while the server runs: closing it or pressing Ctrl+C stops DowFlow cleanly, and a server crash leaves the window open with a message.
-
-For a manual installation:
+Manual installation:
 
 ```powershell
 python -m venv .venv
@@ -53,13 +64,103 @@ python -m playwright install chromium
 python launcher.py
 ```
 
-Downloads default to `%USERPROFILE%\Downloads` and every file is written directly there, without a per-site, per-artist or per-album subfolder. The `+` folder control changes it and the choice is saved in `config.json`. Installed editions keep their configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by the menu and every submenu; a source checkout keeps them in the project.
+Downloads default to `%USERPROFILE%\Downloads`; the `+` folder control changes the destination and saves it in `config.json`. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
+
+## DowFlow Ultimate (Stremio addon)
+
+The addon is the only Stremio entry DowFlow needs. It is served at:
+
+```text
+http://127.0.0.1:8090/manifest.json
+```
+
+Stremio's Configure button opens the local page directly:
+
+```text
+http://127.0.0.1:8090/configure
+```
+
+There is no separate dashboard: `/configure` is the single administration page, and `/` redirects to it. It has collapsed sections for the Delivery Engine, Engines, search settings, performance, integrations and diagnostics. Engine rows show their real state, latency and result count; the action button restarts or starts the local service. **Fermer** returns to Stremio's addons page (`http://127.0.0.1:8080/#/addons`); a tab opened by Stremio is simply closed when the browser allows it.
+
+### Engines
+
+| Engine | Default | Requirements |
+|---|---|---|
+| **Comet** | Enabled | Local Comet on `127.0.0.1:8000`; DowFlow only relays its streams |
+| **WAStream** | Optional | Source domain, debrid API key and a TMDB token |
+| **LooStream** | Optional | Nickname; a TMDB key unlocks identifier-based sources |
+| **Keyless local** | Enabled | Nothing: public `apibay` index, no key and no Docker |
+
+Every engine is independent. A slow or stopped engine never blocks the others: responses are partial, ranked and deduplicated. The default result cap is 120 streams, with a global timeout, per-engine timeouts, a first-result grace period and a small TTL cache.
+
+**Keyless local** is implemented in Python's standard library (`keyless_core/`) and speaks the Stremio protocol, so it is also a normal engine on `127.0.0.1:7010`. It resolves titles through Cinemeta, filters the public index by title and `SxxEyy`, and can use optional local bricks when they are started:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `KEYLESS_APIBay_URL` | `https://apibay.org` | Public JSON index, no key |
+| `KEYLESS_PROWLARR_URL` / `KEYLESS_PROWLARR_API_KEY` | empty | Local Prowlarr |
+| `KEYLESS_TORRENTS_API_URL` | empty | Local `torrents-api` container |
+| `KEYLESS_BITMAGNET_URL` | empty | Local Bitmagnet |
+| `KEYLESS_PORT` / `KEYLESS_LIMIT` / `KEYLESS_CACHE_TTL` | `7010` / `120` / `600` | Bind, result cap, cache seconds |
+
+Start it directly with `python -m keyless_core`; diagnose it on `http://127.0.0.1:7010/health`.
+
+### Local catalog
+
+The addon reads the `downloads` table in `dowflow.db` and exposes only files that still exist. Movies and parsed episodes are listed in the **DowFlow downloads** catalogs; stream URLs use short signed tokens, support `HEAD` and `Range`/206, and never contain a filesystem path. Missing files are excluded. The catalog works even when every engine is stopped.
+
+### Delivery Engine
+
+- **Direct** lets the player read the original URL without relaying bytes.
+- **HTTP proxy** relays with `Range`, backpressure, connection limits and revalidated redirects.
+- **HLS proxy** rewrites master playlists, variants, segments, audio tracks and subtitles.
+- **MediaFlow** is optional and can be disabled without affecting the other modes.
+
+Delivery uses signed expiring tokens, a domain allowlist (a domain also authorizes its subdomains), blocked private destinations, verified TLS and per-stream metrics. Torrents are still played by the Stremio Streaming Server, not by the HTTP proxy.
+
+### Configuration and secrets
+
+The configuration lives in `data/dowflow-extension.json` (or `DOWFLOW_EXTENSION_CONFIG`). Saved secrets are never shown again in the page; leaving a password field empty keeps the current value. Each save writes a timestamped backup. The addon refuses mutations from a foreign origin and binds to `127.0.0.1` by default.
+
+Useful variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DOWFLOW_EXTENSION_HOST` / `DOWFLOW_EXTENSION_PORT` | `127.0.0.1` / `8090` | Addon bind address |
+| `DOWFLOW_EXTENSION_CONFIG` | `data/dowflow-extension.json` | Configuration file |
+| `DOWFLOW_EXTENSION_SECRET` / `DOWFLOW_EXTENSION_SECRET_FILE` | generated in `data/dowflow-extension.secret` | Local token secret |
+| `DOWFLOW_PROFILE` | `film-library.json` | Stremio profile used by the installer |
+| `DOWFLOW_COMET_URL` | `http://127.0.0.1:8000` | Comet base URL |
+| `DOWFLOW_DB` | `dowflow.db` | SQLite database used by the local catalog |
+| `DOWFLOW_TOKEN_TTL` / `DOWFLOW_MAX_STREAMS` | `43200` / `60` | Local URL lifetime / direct stream cap |
+| `DOWFLOW_LOCAL_ROOTS` | empty | Extra allowed roots for local files (`os.pathsep` separated) |
+
+### Service manager
+
+The addon and its optional engines can be driven from one console:
+
+```powershell
+.\.venv\Scripts\python.exe -m dowflow_extension.service_manager status
+.\.venv\Scripts\python.exe -m dowflow_extension.service_manager start
+.\.venv\Scripts\python.exe -m dowflow_extension.service_manager restart dowflow_extension keyless
+.\.venv\Scripts\python.exe -m dowflow_extension.service_manager stop loostream
+```
+
+The manager owns the processes it starts, refuses to stop an external process it did not start, applies health checks in parallel and writes logs to `logs/engines/`. The addon also auto-starts the engines that are enabled and configured.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **241 passed**. Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
 
 ## Windows build and installers
 
-DowFlow is built as a **one-directory** application (`DowFlow.exe` plus `_internal/`) and shipped through per-edition Inno Setup installers. Nothing is extracted to `%TEMP%` at launch, which is what made the old one-file executable slow and memory-hungry.
+DowFlow is built as a one-directory application (`DowFlow.exe` plus `_internal/`) and shipped through per-edition Inno Setup installers. Nothing is extracted to `%TEMP%` at launch.
 
-Prerequisites: Python 3.10+, PyInstaller (installed automatically by `build.bat`), and [Inno Setup 6](https://jrsoftware.org/isdl.php). `ISCC.exe` must be in the default install location or in `PATH`.
+Prerequisites: Python 3.10+, PyInstaller (installed by `build.bat`) and [Inno Setup 6](https://jrsoftware.org/isdl.php) (`ISCC.exe` in its default folder or in `PATH`).
 
 ```powershell
 python -m venv .venv
@@ -69,89 +170,55 @@ python -m pip install setuptools==42.0.1
 python -m build_export all DowFlow --installer
 ```
 
-Install the pinned `setuptools` version after the build requirements and before starting PyInstaller. This works around the `ModuleNotFoundError: No module named 'jaraco'` compatibility issue seen in some build environments. The build is windowed (`console=False`) and uses `pywebview` with WebView2 instead of launching a browser window. Tkinter is included for the native folder picker.
-
-`build.bat` keeps the five choices — Whole menu, Video, Music, Movies / Series and Anime — and no longer asks for a name: choosing an edition starts its setup build straight away. Every setup is written to `%USERPROFILE%\Downloads\<Edition>-Setup.exe`; `build/out/<Edition>/` holds the unpacked build and an explicit `--output-dir` overrides the destination:
+The windowed build uses `pywebview` and WebView2 instead of a browser window; Tkinter is included for the native folder picker. `build.bat` offers five choices:
 
 | Choice | Installer |
-| --- | --- |
+|---|---|
 | Whole menu | `DowFlow-Setup.exe` |
 | Video | `DowFlow-Video-Setup.exe` |
 | Music | `DowFlow-Music-Setup.exe` |
 | Movies / Series | `DowFlow-Films-Setup.exe` |
 | Anime | `DowFlow-Anime-Setup.exe` |
 
-A build only produces the edition you picked: the other installers in a folder come from earlier builds, not from the current one.
+A build only produces the edition you picked. Each installer copies its edition to `%LOCALAPPDATA%\DowFlow\menu\` or `submenus\<edition>\`, while `%LOCALAPPDATA%\DowFlow\data\` stays shared. The whole-menu setup also installs DowFlow Music (Liner). Build tools (FFmpeg, Node, Chromium) are cached in `build/tools/` and copied to `data\tools`.
 
-The installers are the release assets; a one-directory build cannot be distributed as a lone executable. Each installer copies its edition into `%LOCALAPPDATA%\DowFlow\menu\` or `%LOCALAPPDATA%\DowFlow\submenus\<edition>\`. The whole-menu setup also installs DowFlow Music (Liner) in `submenus\music`, so downloading the menu brings the Music app the Music card opens; the other editions stay separate downloads. Each edition keeps its own files, while `%LOCALAPPDATA%\DowFlow\data\` is shared by every edition and holds `config.json`, `dowflow.db`, `logs\` and `tools\` (FFmpeg, Node, Chromium, WebView2). Installing a single submenu is therefore enough: it brings the shared tools and data, and installing another edition later does not overwrite it.
-
-`python build_export.py` (or the menu's first build) downloads the native tools once into `build/tools/` and caches them across editions. The installers copy them to `data\tools`, so DowFlow never downloads FFmpeg, Node.js or Chromium at startup. WebView2 is required for the native window; the installer runs the bundled bootstrapper when the runtime is missing.
-
-Close DowFlow before building. Installer builds never embed the developer's `dowflow.db`, `config.json` or cookie exports. Deleting an edition keeps `data\` and the other editions intact.
-
-An installed edition can also update itself: it asks the `latest` GitHub release for the setup matching its edition, and **Install** downloads that setup, starts it silently and lets Inno Setup close and restart DowFlow. A source checkout keeps using the launcher's Git/ZIP update instead.
-
-## Tests
-
-```powershell
-python -m unittest discover -s test -t test -v
-```
-
-Each file also runs on its own (`python test\test_update.py`).
+Close DowFlow before building. Installer builds never embed the developer's `dowflow.db`, `config.json` or cookie exports. An installed edition updates itself from the matching GitHub release setup; a source checkout keeps using the launcher's Git/ZIP update.
 
 ## Cookies and local data
 
-Some sites may require a signed-in session. DowFlow can use Netscape-format cookie exports instead of reading Chrome's locked cookie database. Each download uses the cookie file matching its site, so sessions are not mixed.
-
-### Export site cookies
+Some sites require a signed-in session. DowFlow can use Netscape-format cookie exports instead of reading Chrome's locked cookie database, and each download uses the file matching its site.
 
 1. Sign in to the site in Chrome.
-2. Open the site and use a trusted cookie-export extension such as **Cookie Exporter** to export its cookies in **Netscape** format. Do not copy cookie values manually from Chrome DevTools.
-3. Save the export, then import it from **DowFlow Music → Paramètres → Cookies** (or drop it in the project root, next to `app.py`). Imported files are validated and copied to `%APPDATA%\DowFlow\cookies\` with the matching name:
-	- YouTube: `youtube_cookies.txt` or `youtube.com_cookies.txt`.
-	- Instagram: `instagram_cookies.txt` or `instagram.com_cookies.txt`.
-	- TikTok: `tiktok_cookies.txt` or `tiktok.com_cookies.txt`.
-	- Other sites: `{domain}_cookies.txt`, for example `vimeo.com_cookies.txt`.
-4. Start a new download. The log should say `retrying with <cookie filename>` when DowFlow uses the export.
+2. Export its cookies in **Netscape** format with a trusted extension.
+3. Import the file from **DowFlow Music → Settings → Cookies**, or drop it in the project root.
+4. Name it `youtube_cookies.txt`, `instagram_cookies.txt`, `tiktok_cookies.txt`, or `<domain>_cookies.txt`; a single `cookies.txt` can contain several sites.
 
-For a single export containing cookies for several sites, name it `cookies.txt`. A site-specific file takes priority over the generic export.
+Imported files are copied to `%APPDATA%\DowFlow\cookies\`; files in `%APPDATA%\DowFlow Music\cookies\` and the project root are also read. Set `DOWFLOW_COOKIES_DIR` to use another folder, or `DOWFLOW_YOUTUBE_COOKIES`, `DOWFLOW_INSTAGRAM_COOKIES`, `DOWFLOW_TIKTOK_COOKIES` and `DOWFLOW_COOKIES` to point at exact files.
 
-Exports imported from the Music settings are stored in `%APPDATA%\DowFlow\cookies\` and take priority. DowFlow also reads the same file names from `%APPDATA%\DowFlow Music\cookies\` (for example `youtube.com_cookies.txt` or `cookies.txt`), so an export used by the desktop music app works for video downloads too. Files in the project root are still read; set `DOWFLOW_COOKIES_DIR` to point at another folder. You can also set `DOWFLOW_YOUTUBE_COOKIES`, `DOWFLOW_INSTAGRAM_COOKIES`, `DOWFLOW_TIKTOK_COOKIES`, or `DOWFLOW_COOKIES` to a custom file path.
-
-Cookie files contain account credentials. Do not share them or commit them to Git; `*_cookies.txt` and `cookies.txt` are excluded by `.gitignore`. If you expose a cookie file or its contents, revoke the affected sessions and export a fresh file.
-
-If the log says `retrying with Chrome browser cookies` instead, DowFlow did not find a matching export. Check the filename and project-root location, or set the corresponding environment variable to the full path.
-
-On Windows, Chrome may lock its cookie database while running. This is the yt-dlp issue [#7271](https://github.com/yt-dlp/yt-dlp/issues/7271), not the `browser_profile/` folder used by DowFlow's Playwright extractors. The cookie export avoids that database lock.
-
-Downloads, logs, SQLite databases, browser profiles, Python caches and virtual environments are local and ignored by Git.
+Cookie files contain account credentials. They are ignored by Git (`*_cookies.txt`, `cookies.txt`); never commit or share them.
 
 ## Project structure
 
 | File or folder | Role |
-| --- | --- |
-| `app.py` | Flask server and HTTP routes |
-| `playlist.py` | Video and audio downloads |
-| `music.py` | Music downloads and cover art |
-| `music_dataset.py` | Local catalog interface (stub, always empty) |
-| `browser_extractor.py` | Browser-based extraction |
-| `url_expanders/` | URL and episode expansion |
-| `tools/fix_videos.py` | MP4 file remuxing |
-| `tools/extract_urls_from_txt.py` | URL extraction from a text file |
-| `templates/` and `static/` | Web interface |
+|---|---|
+| `launcher.py` | Single-console launcher, updates, native window |
+| `app.py` | Flask server, downloads, catalog and Movies page |
+| `film_service.py` | Stremio stack: Streaming Server, Comet, addon, Stremio Web |
+| `dowflow_extension/` | DowFlow Ultimate addon: API, catalog, delivery, engines, configuration |
+| `dowflow_extension/install.py` | Writes the addon into the Stremio profile |
+| `keyless_core/` | Keyless Stremio engine on port 7010 |
+| `templates/`, `static/` | Web interface |
 | `desktop/liner/` | DowFlow Music (Liner) desktop app |
-| `logs/` | Local logs |
+| `tools/` | Probes, benchmarks, audits, local stack |
+| `test/` | Pytest suite |
+| `docs/` | Audits and real engine measurements |
+| `data/` | Extension configuration and secret (ignored) |
+| `film-library.json` | Stremio profile (ignored) |
+| `dowflow.db` | Download history (ignored) |
+| `logs/` | Runtime logs and engine logs |
 
-## Configuration
-
-The main options are in `config.py`:
-
-- `DOWFLOW_BROWSER_VISIBLE` shows the Playwright browser.
-- `DOWFLOW_CONNECTIONS` forces the number of parallel connections.
-- `DOWFLOW_PROXY_AUTO` enables fetching public proxies (disabled by default).
-- `DOWFLOW_YOUTUBE_COOKIES` sets an alternative cookies file.
-
-Public proxies are intentionally disabled by default : they are unstable and can slow down or compromise downloads.
 ## License
 
 DowFlow is distributed under the Apache-2.0 license. See [LICENSE](LICENSE).
+
+Comet remains a separate GPL-3.0 process and is not copied into DowFlow. WAStream and LooStream are MIT projects used as optional engines. No content source, debrid account or API key is shipped with DowFlow.

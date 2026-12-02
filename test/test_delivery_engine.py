@@ -385,7 +385,7 @@ def test_optional_services_do_not_block_startup(tmp_path: Path, upstream: str) -
     assert health.json()["integrations"]["tmdb_enabled"] is False
     assert health.json()["integrations"]["aiostreams_enabled"] is False
     assert health.json()["integrations"]["trakt_enabled"] is False
-    assert client.get("/dowflow").status_code == 200
+    assert client.get("/configure").status_code == 200
     assert client.get("/dowflow/config").status_code == 200
 
 

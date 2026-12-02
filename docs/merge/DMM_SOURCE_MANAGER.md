@@ -102,8 +102,8 @@ l'interface est la voie normale. Aucun secret n'est journalisé.
 
 | Vérification | Résultat |
 |---|---|
-| `test/test_source_manager.py` | **10 passés** |
-| Suite Python complète | **255 passés, 1 warning, 6 subtests** |
+| `test/test_source_manager.py` | **11 passés, 1 warning, 5 subtests** |
+| Suite Python complète | **269 passés, 1 warning, 11 subtests** |
 | Parsing hex/base32, conservation `dn`/`tr`, doublons | Passé |
 | Déduplication SQLite, collections, suppression en cascade | Passé |
 | Real-Debrid simulé : add/select/info/unrestrict | Passé |

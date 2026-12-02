@@ -66,11 +66,11 @@ Ports :
 |---|---|
 | `test_mediafusion_is_an_independent_unified_source` | Passé : 3 flux, dont 1 MediaFusion, avec WAStream cassé |
 | Suite ciblée `test_engine_integration`, `test_ultimate_stability`, `test_ux_performance` | 30 passés |
-| Suite Python complète après MediaFusion + Source Manager | **255 passés, 1 warning, 6 subtests** |
+| Suite Python complète après MediaFusion + Source Manager | **269 passés, 1 warning, 11 subtests** |
 | Page `/configure` | 200, section MediaFusion rendue avec l'URL 8010 |
 | `/api/config` | `engines.mediafusion` présent, désactivé par défaut |
 | YAML Compose | Parsé : 4 services, port `127.0.0.1:8010:8000`, 2 volumes |
-| `scripts/check_mediafusion.py` | **Non exécuté** : Docker absent |
+| `scripts/check_mediafusion.py` | **Exécuté, échec attendu** : `WinError 10061`, connexion refusée sur 8010 (sidecar non démarré) |
 
 Le test d'intégration utilise un serveur Stremio local. Il vérifie le contrat,
 pas le comportement des scrapers ou des comptes Debrid de MediaFusion.
@@ -101,4 +101,5 @@ testée sur contrat**, pas validée sur flux réels.
 
 MediaFusion est MIT. DowFlow est AGPL-3.0-only. Le sidecar est un processus
 séparé ; la notice MIT et le copyright sont conservés. Voir
-`docs/THIRD_PARTY_LOCK.md` et `services/mediafusion/NOTICE`.
+`third_party/licenses/MediaFusion-MIT.txt`, `docs/THIRD_PARTY_LOCK.md` et
+`services/mediafusion/NOTICE`.

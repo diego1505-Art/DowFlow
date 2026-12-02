@@ -4,7 +4,7 @@
 
 | Élément | État au 2 décembre 2026 |
 |---|---|
-| DowFlow de référence | `f6af287`, puis 255 tests passés après MediaFusion et Source Manager |
+| DowFlow de référence | `f6af287`, puis 269 tests passés après MediaFusion, Source Manager et validation |
 | Audit des trois dépôts | Réalisé |
 | MediaFusion | `cargo check` API + worker : **succès** (10 min 37 s) |
 | Enhanced | TypeScript : **succès, 0 erreur** |
@@ -269,7 +269,7 @@ Décision M0 prise : DowFlow est AGPL-3.0-only. Le code DMM peut être réutilis
 
 | Vérification | Résultat | Preuve |
 |---|---|---|
-| DowFlow pytest | 240 passés, 1 échec (référence `f6af287`) | `test_engine_integration.py::test_broken_engine_does_not_block_other_engines` |
+| DowFlow pytest | **269 passés, 1 warning, 11 subtests** (référence `f6af287` : 240 passés, 1 échec) | `docs/merge/INTEGRATION_VALIDATION_REPORT.md` |
 | MediaFusion `cargo check` | **Succès** | `_logs/mediafusion-check.log` |
 | Enhanced `tsc` | **Succès, 0 erreur** | `_logs/enhanced-tsc.log` |
 | Enhanced `npm ci` | Échec natif `electron-libmpv` | `_logs/enhanced-npm.log` |

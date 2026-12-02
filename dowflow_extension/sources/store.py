@@ -1,7 +1,8 @@
 """SQLite store for DowFlow's native Source Manager.
 
-This is an additive database (``data/dowflow-sources.db`` by default), never the
-existing ``dowflow.db`` or the Stremio library.  Schema changes are additive and
+This is an additive database (``dowflow-sources.db`` by default, next to the
+configured ``dowflow.db``), never the existing database or the Stremio library.
+Schema changes are additive and
 the unique infohash gives deduplication at the database boundary, including for
 pasted hash lists.
 """

@@ -174,8 +174,12 @@ Validation exécutée le 2 décembre 2026 :
 - Vitest : **1 063 tests passés / 1 064**, l'unique échec est
   `electron/local-tracks/library.test.ts` qui ne peut pas créer de lien
   symbolique sous Windows (`EPERM`) ; il est indépendant de ce changement ;
-- lancement interactif d'Electron : **non effectué** ; le rendu visuel et le
-  comportement réel du réglage restent à vérifier sur une session graphique.
+- lancement interactif d'Electron : **effectué** le 2 décembre 2026 avec
+  `electron.exe . --remote-debugging-port=9223`. La fenêtre « DowFlow Music »
+  s'est ouverte ; `window.linerElectron.getAlwaysOnTop()` et
+  `setAlwaysOnTop()` ont répondu, et l'interrupteur de l'onglet Apparence a
+  bien changé la valeur. Une seule alerte console CSP préexistante, aucune
+  erreur renderer. Détail et limites dans le rapport de validation.
 
 ### Comparaison avec Enhanced
 

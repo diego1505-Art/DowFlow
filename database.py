@@ -122,10 +122,19 @@ def init_db() -> None:
                         """)
 
         columns = {row["name"] for row in c.execute("PRAGMA table_info(downloads)").fetchall()}
-        if "strategy" not in columns:
-            c.execute("ALTER TABLE downloads ADD COLUMN strategy TEXT")
-        if "is_fragmented" not in columns:
-            c.execute("ALTER TABLE downloads ADD COLUMN is_fragmented INTEGER")
+        for column, definition in (
+            ("strategy", "TEXT"),
+            ("is_fragmented", "INTEGER"),
+        ):
+            if column in columns:
+                continue
+            try:
+                c.execute(f"ALTER TABLE downloads ADD COLUMN {column} {definition}")
+            except sqlite3.OperationalError as error:
+                # Two DowFlow processes can import this module at the same
+                # time; the other one may have added the column in between.
+                if "duplicate column name" not in str(error).lower():
+                    raise
 
         c.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)",

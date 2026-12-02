@@ -1,0 +1,332 @@
+"""Tests for the DowFlow Local Server entry point."""
+
+from __future__ import annotations
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
+import asyncio
+import json
+import threading
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dowflow_extension.settings import Settings
+from dowflow_local_server.app import _streaming_path, create_local_server
+from dowflow_local_server.config import ENGINES
+from dowflow_local_server.services import ServiceRegistry
+
+
+class FakeRegistry:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.started: set[str] = set()
+
+    async def status(self) -> dict:
+        return {"services": {"local_server": {"running": True}}}
+
+    async def control(self, name: str, action: str) -> dict:
+        self.calls.append((name, action))
+        if action == "start":
+            self.started.add(name)
+        return {"ok": True, "service": name, "action": action}
+
+    async def ensure_for_request(self, name: str, path: str = "") -> None:
+        return None
+
+    def touch(self, name: str) -> None:
+        return None
+
+    async def prune_idle(self, idle_minutes: float = 30.0) -> dict:
+        return {"stopped": []}
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def resources(self) -> dict:
+        return {"available": False}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:  # noqa: D102 - test server
+        return
+
+    def _send(self, status: int, body: bytes, content_type: str, headers=None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server API
+        port = self.server.server_port
+        if self.path.startswith("/manifest.json"):
+            body = json.dumps(
+                {"id": "comet", "url": f"http://127.0.0.1:{port}/stream/x"}
+            ).encode()
+            self._send(200, body, "application/json")
+        elif self.path.startswith("/range"):
+            self._send(
+                206,
+                b"2345",
+                "video/mp4",
+                {
+                    "Content-Range": "bytes 2-5/10",
+                    "Accept-Ranges": "bytes",
+                },
+            )
+        elif self.path.startswith("/playlist.m3u8"):
+            body = (
+                b"#EXTM3U\n#EXTINF:1,\n/hlsv2/seg.ts\n"
+                + f"http://127.0.0.1:{port}/x.ts\n".encode()
+            )
+            self._send(200, body, "application/vnd.apple.mpegurl")
+        elif self.path.startswith("/hlsv2/master.m3u8"):
+            body = (
+                b"#EXTM3U\n#EXTINF:1,\n"
+                + f"http://127.0.0.1:{port}/hlsv2/seg.ts\n".encode()
+            )
+            self._send(200, body, "application/vnd.apple.mpegurl")
+        elif self.path.startswith("/settings"):
+            body = json.dumps(
+                {"url": f"http://127.0.0.1:{port}/hlsv2/x"}
+            ).encode()
+            self._send(200, body, "application/json")
+        elif self.path.startswith("/health"):
+            self._send(200, b'{"status":"ok"}', "application/json")
+        else:
+            self._send(404, b"not found", "text/plain")
+
+
+@pytest.fixture()
+def upstream():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def central():
+    return create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+    )
+
+
+def _client(server):
+    return TestClient(server)
+
+
+def test_flask_routes_keep_working(central) -> None:
+    with _client(central) as client:
+        status = client.get("/api/status")
+        assert status.status_code == 200
+        assert status.json()["service"] == "DowFlow"
+        assert client.get("/").status_code == 200
+        assert client.get("/video").status_code == 200
+
+
+def test_addon_manifest_and_pages_are_available(central) -> None:
+    with _client(central) as client:
+        manifest = client.get("/manifest.json")
+        assert manifest.status_code == 200
+        payload = manifest.json()
+        assert payload["id"] == "org.dowflow.extension"
+        assert payload["logo"] == "http://127.0.0.1:8765/addon/icon.png"
+        assert client.get("/addon/manifest.json").json()["id"] == payload["id"]
+        assert client.get("/configure").status_code == 200
+        assert client.get("/sources").status_code == 200
+        assert client.get("/health").status_code == 200
+
+
+def test_central_health_and_status(central) -> None:
+    with _client(central) as client:
+        health = client.get("/api/server/health")
+        assert health.status_code == 200
+        assert health.json()["public_url"] == "http://127.0.0.1:8765"
+        status = client.get("/api/server/status")
+        assert status.status_code == 200
+        payload = status.json()
+        assert payload["addon_manifest"] == "http://127.0.0.1:8765/addon/manifest.json"
+        assert payload["stremio"] == "http://127.0.0.1:8765/stremio/"
+        assert set(payload["engines"]) == {"comet", "wastream", "loostream", "keyless", "mediafusion"}
+        assert client.get("/api/server/services").status_code == 200
+
+
+def test_csrf_and_non_loopback_host_are_rejected(central) -> None:
+    with _client(central) as client:
+        foreign = client.post(
+            "/api/server/services/comet/start",
+            headers={"origin": "http://evil.example"},
+        )
+        assert foreign.status_code == 403
+        cross_site = client.post(
+            "/api/server/services/comet/start",
+            headers={"sec-fetch-site": "cross-site"},
+        )
+        assert cross_site.status_code == 403
+        good = client.post(
+            "/api/server/services/comet/start",
+            headers={"origin": "http://testserver"},
+        )
+        assert good.status_code == 200
+        bad_host = client.get("/api/status", headers={"host": "192.168.1.20:8765"})
+        assert bad_host.status_code == 403
+
+
+def test_proxy_rewrites_private_urls_and_keeps_range(upstream) -> None:
+    target = replace(
+        ENGINES["comet"],
+        upstream=f"http://127.0.0.1:{upstream.server_port}",
+        port=upstream.server_port,
+    )
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        engines={"comet": target},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+    )
+    with _client(server) as client:
+        manifest = client.get("/engines/comet/manifest.json")
+        assert manifest.status_code == 200
+        assert manifest.json()["url"] == "http://127.0.0.1:8765/engines/comet/stream/x"
+
+        ranged = client.get(
+            "/engines/comet/range",
+            headers={"range": "bytes=2-5"},
+        )
+        assert ranged.status_code == 206
+        assert ranged.content == b"2345"
+        assert ranged.headers["content-range"] == "bytes 2-5/10"
+        assert ranged.headers["accept-ranges"] == "bytes"
+
+        playlist = client.get("/engines/comet/playlist.m3u8")
+        assert playlist.status_code == 200
+        assert "http://127.0.0.1:8765/engines/comet/x.ts" in playlist.text
+        assert "/engines/comet/hlsv2/seg.ts" in playlist.text
+
+
+def test_streaming_root_paths_are_proxied_without_shadowing_flask(upstream) -> None:
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+    )
+    with _client(server) as client:
+        playlist = client.get("/hlsv2/master.m3u8")
+        assert playlist.status_code == 200
+        assert "http://127.0.0.1:8765/hlsv2/seg.ts" in playlist.text
+        settings = client.get("/streaming-server/settings")
+        assert settings.status_code == 200
+        assert settings.json()["url"] == "http://127.0.0.1:8765/hlsv2/x"
+        assert client.get("/api/status").json()["service"] == "DowFlow"
+
+
+def test_stremio_bundle_is_mounted(central) -> None:
+    with _client(central) as client:
+        index = client.get("/stremio/")
+        assert index.status_code == 200
+        assert "Stremio" in index.text
+
+
+def test_streaming_path_classification() -> None:
+    assert _streaming_path("/hlsv2/master.m3u8")
+    assert _streaming_path("/streaming-server/settings")
+    assert _streaming_path("/proxy/subtitles.vtt")
+    assert _streaming_path("/" + "a" * 40 + "/0")
+    assert not _streaming_path("/proxy/http/token")
+    assert not _streaming_path("/proxy/segment/token")
+    assert not _streaming_path("/proxy/hls/token")
+    assert not _streaming_path("/api/status")
+
+
+def test_extension_base_path_generates_central_urls() -> None:
+    settings = Settings(port=8765, base_path="/addon/")
+    assert settings.origin == "http://127.0.0.1:8765"
+    assert settings.base_url == "http://127.0.0.1:8765/addon"
+    assert settings.manifest_url == "http://127.0.0.1:8765/addon/manifest.json"
+
+
+def test_websocket_is_proxied(upstream) -> None:
+    import websockets
+
+    holder: dict = {}
+    ready = threading.Event()
+
+    def run() -> None:
+        async def handler(websocket) -> None:
+            async for message in websocket:
+                await websocket.send(f"echo:{message}")
+
+        async def main() -> None:
+            holder["loop"] = asyncio.get_running_loop()
+            holder["stop"] = asyncio.Event()
+            async with websockets.serve(handler, "127.0.0.1", 0) as server:
+                holder["port"] = server.sockets[0].getsockname()[1]
+                ready.set()
+                await holder["stop"].wait()
+
+        asyncio.run(main())
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert ready.wait(timeout=5)
+    try:
+        target = replace(
+            ENGINES["comet"],
+            upstream=f"http://127.0.0.1:{holder['port']}",
+            port=holder["port"],
+        )
+        server = create_local_server(
+            registry=FakeRegistry(),
+            allowed_hosts={"testserver"},
+            allowed_origins={"http://testserver"},
+            engines={"comet": target},
+        )
+        with _client(server) as client:
+            with client.websocket_connect("/engines/comet/ws") as websocket:
+                websocket.send_text("hello")
+                assert websocket.receive_text() == "echo:hello"
+    finally:
+        loop = holder.get("loop")
+        if loop is not None:
+            loop.call_soon_threadsafe(holder["stop"].set)
+        thread.join(timeout=5)
+
+
+def test_service_registry_uses_manager_for_engines() -> None:
+    class Manager:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, list[str]]] = []
+
+        def specs(self) -> dict:
+            return {"comet": object(), "wastream": object()}
+
+        def start(self, names):
+            self.calls.append(("start", list(names)))
+            return {"started": list(names), "skipped": [], "errors": []}
+
+        def stop(self, names):
+            self.calls.append(("stop", list(names)))
+            return {"stopped": list(names), "skipped": [], "errors": []}
+
+    manager = Manager()
+    registry = ServiceRegistry(manager=manager)
+    result = asyncio.run(registry.control("comet", "start"))
+    assert result["started"] == ["comet"]
+    assert manager.calls == [("start", ["comet"])]
+    assert "comet" in registry.started

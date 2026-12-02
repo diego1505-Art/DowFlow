@@ -21,6 +21,13 @@ MAX_FILES = 100
 MAX_ERROR_BODY = 300
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class DebridError(RuntimeError):
     """A provider refused or could not answer a request."""
 
@@ -202,13 +209,25 @@ class RealDebridProvider(DebridProvider):
             "POST",
             f"{self.base_url}/torrents/selectFiles/{torrent_id}",
             data={"files": "all"},
-            expected=(200, 201, 204),
+            # 202 means the files were already selected, which is normal when
+            # the same source is resolved a second time.
+            expected=(200, 201, 202, 204),
         )
         info = self._json(
             self._request("GET", f"{self.base_url}/torrents/info/{torrent_id}")
         )
         status = str(info.get("status") or "")
-        links = [str(link) for link in info.get("links") or [] if isinstance(link, str)]
+        raw_links = info.get("links")
+        if not isinstance(raw_links, list):
+            # A string here is an API/proxy failure, not a playable link.
+            # Never iterate its characters and manufacture provider requests.
+            raise DebridPending("Real-Debrid : liens indisponibles")
+        links = [
+            link
+            for link in raw_links
+            if isinstance(link, str)
+            and link.startswith(("http://", "https://"))
+        ]
         if not links:
             if status in {"magnet_error", "error", "virus", "dead"}:
                 raise DebridError(f"Real-Debrid : {status}")
@@ -218,9 +237,10 @@ class RealDebridProvider(DebridProvider):
                 else "Real-Debrid : liens indisponibles"
             )
 
+        raw_files = info.get("files")
         files = [
-            item for item in info.get("files") or [] if isinstance(item, dict)
-        ]
+            item for item in raw_files if isinstance(item, dict)
+        ] if isinstance(raw_files, list) else []
         selected = [
             item
             for item in files
@@ -254,7 +274,7 @@ class RealDebridProvider(DebridProvider):
                 or f"file-{position}"
             )
             file = self._video(
-                int(item.get("id", position)),
+                _safe_int(item.get("id"), position),
                 path,
                 unrestricted.get("filesize") or item.get("bytes") or item.get("size"),
                 download,

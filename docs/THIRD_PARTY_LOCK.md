@@ -15,7 +15,7 @@
 | Commit de référence | `f6af287d4f85fe6ee501502c6c54238f774aebae` |
 | Date | 2026-12-02 |
 | Licence | AGPL-3.0-only |
-| État | Audit uniquement, aucun code de fusion |
+| État | Audit et intégration partielle : sidecar MediaFusion, Source Manager DMM, always-on-top Electron ; voir `docs/merge/INTEGRATION_VALIDATION_REPORT.md` |
 
 ## 2. Composants verrouillés
 

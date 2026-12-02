@@ -1,0 +1,140 @@
+"""Configuration of the DowFlow local entry point.
+
+Only the loopback address is ever published.  Engines keep their existing
+processes and ports; the local server is the single HTTP surface in front of
+them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+DEFAULT_PUBLIC_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+
+ADDON_PREFIX = "/addon"
+STREMIO_PREFIX = "/stremio"
+STREMIO_BUILD_DIR = ROOT / "films" / "stremio-web" / "build"
+STREAMING_SERVER_URL = "http://127.0.0.1:11470"
+STREAMING_SERVER_WS = "ws://127.0.0.1:11470"
+
+
+def public_url(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> str:
+    return f"http://{host}:{port}"
+
+
+@dataclass(frozen=True)
+class EngineTarget:
+    """One external engine reached through a stable public prefix."""
+
+    name: str
+    label: str
+    upstream: str
+    port: int
+    prefix: str
+    health_path: str = "/manifest.json"
+    optional: bool = True
+    auto_start: bool = True
+
+
+# The order is the order shown by the central API and by the status page.
+ENGINES: dict[str, EngineTarget] = {
+    "comet": EngineTarget(
+        name="comet",
+        label="Comet",
+        upstream="http://127.0.0.1:8000",
+        port=8000,
+        prefix="/engines/comet",
+        health_path="/manifest.json",
+        optional=False,
+    ),
+    "wastream": EngineTarget(
+        name="wastream",
+        label="WAStream",
+        upstream="http://127.0.0.1:7000",
+        port=7000,
+        prefix="/engines/wastream",
+        health_path="/health",
+    ),
+    "loostream": EngineTarget(
+        name="loostream",
+        label="LooStream",
+        upstream="http://127.0.0.1:7002",
+        port=7002,
+        prefix="/engines/loostream",
+        health_path="/manifest.json",
+    ),
+    "keyless": EngineTarget(
+        name="keyless",
+        label="DowFlow Keyless",
+        upstream="http://127.0.0.1:7010",
+        port=7010,
+        prefix="/engines/keyless",
+        health_path="/health",
+    ),
+    # MediaFusion owns a Docker Compose stack (API + worker + PostgreSQL +
+    # Redis).  It is never started implicitly by a proxy request.
+    "mediafusion": EngineTarget(
+        name="mediafusion",
+        label="MediaFusion",
+        upstream="http://127.0.0.1:8010",
+        port=8010,
+        prefix="/engines/mediafusion",
+        health_path="/health",
+        auto_start=False,
+    ),
+}
+
+STREAMING_TARGET = EngineTarget(
+    name="streaming_server",
+    label="Stremio Streaming Server",
+    upstream=STREAMING_SERVER_URL,
+    port=11470,
+    prefix="/engines/streaming",
+    health_path="/settings",
+    optional=False,
+)
+
+# Stremio Web resolves its player calls against its own origin.  These root
+# paths therefore belong to the Streaming Server even when the web app is
+# served below /stremio.
+STREAMING_ROOT_PATHS = (
+    "/streaming-server",
+    "/hlsv2",
+    "/subtitles.vtt",
+    "/embedded-ass",
+    "/stats.json",
+)
+STREAMING_INFO_HASH = r"^/[a-f0-9]{40}(/|$)"
+
+# Stremio protocol and extension pages that keep their historical root paths.
+# They are rewritten to /addon/... before the router runs.
+ADDON_ROOT_ALIASES: tuple[str, ...] = (
+    "/manifest.json",
+    "/catalog/",
+    "/meta/",
+    "/stream/",
+    "/local/",
+    "/proxy/http/",
+    "/proxy/segment/",
+    "/proxy/hls/",
+    "/delivery/status",
+    "/health",
+    "/icon.png",
+    "/favicon.ico",
+    "/configure",
+    "/sources",
+    "/dowflow/",
+    "/unified/",
+    "/reliability/",
+    "/system/",
+    "/api/config",
+    "/api/sources",
+    "/api/collections",
+    "/api/engines",
+    "/api/addon",
+    "/api/services/restart",
+)

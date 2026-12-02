@@ -76,6 +76,9 @@ class Settings:
     secret: bytes = b""
     host: str = "127.0.0.1"
     port: int = 8090
+    # Public path prefix when the addon is mounted behind the DowFlow local
+    # server (for example ``/addon``). Empty keeps the standalone addon URLs.
+    base_path: str = ""
     comet_url: str = "http://127.0.0.1:8000"
     comet_timeout: float = 25.0
     token_ttl: int = 12 * 60 * 60
@@ -93,8 +96,14 @@ class Settings:
         return "127.0.0.1" if self.host in {"0.0.0.0", "::"} else self.host
 
     @property
-    def base_url(self) -> str:
+    def origin(self) -> str:
+        """Scheme and authority only; an Origin header never has a path."""
         return f"http://{self.public_host}:{self.port}"
+
+    @property
+    def base_url(self) -> str:
+        prefix = "/" + self.base_path.strip("/") if self.base_path.strip("/") else ""
+        return f"{self.origin}{prefix}"
 
     @property
     def manifest_url(self) -> str:
@@ -108,6 +117,7 @@ class Settings:
 def load_settings() -> Settings:
     host = os.environ.get("DOWFLOW_EXTENSION_HOST", "127.0.0.1").strip() or "127.0.0.1"
     port = int(os.environ.get("DOWFLOW_EXTENSION_PORT", "8090"))
+    base_path = os.environ.get("DOWFLOW_EXTENSION_BASE_PATH", "").strip()
     db_path = _env_path("DOWFLOW_DB", DEFAULT_DB_PATH)
     comet_url = os.environ.get("DOWFLOW_COMET_URL", "http://127.0.0.1:8000").rstrip("/")
     comet_timeout = float(os.environ.get("DOWFLOW_COMET_TIMEOUT", "25"))
@@ -123,6 +133,7 @@ def load_settings() -> Settings:
         secret=_load_secret(),
         host=host,
         port=port,
+        base_path=base_path,
         comet_url=comet_url,
         comet_timeout=comet_timeout,
         token_ttl=token_ttl,

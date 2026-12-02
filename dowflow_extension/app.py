@@ -1008,7 +1008,7 @@ def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
 
 def _allowed_origins(settings: Settings) -> set[str]:
     return {
-        settings.base_url.rstrip("/"),
+        settings.origin.rstrip("/"),
         f"http://127.0.0.1:{settings.port}",
         f"http://localhost:{settings.port}",
     }

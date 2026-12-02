@@ -1141,6 +1141,22 @@ def _start_parent_watchdog() -> None:
 
 
 def run_server() -> None:
+    if os.environ.get("DOWFLOW_LOCAL_SERVER", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        from dowflow_local_server import run as run_local_server
+
+        port = int(os.environ.get("DOWFLOW_LOCAL_SERVER_PORT", "8765"))
+        os.environ.setdefault("DOWFLOW_CENTRAL_MODE", "1")
+        os.environ.setdefault(
+            "DOWFLOW_STREMIO_PUBLIC_URL", f"http://127.0.0.1:{port}/stremio"
+        )
+        run_local_server(port=port)
+        return
+
     from logger import banner
     banner(log, "DowFlow — Multi-Site Media Downloader")
     # A previous launch that was killed cannot clean up after itself: drop the

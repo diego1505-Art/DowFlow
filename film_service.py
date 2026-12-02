@@ -41,6 +41,26 @@ STREMIO_WEB_PORT = 8080
 # frame would hit IPv6 and wait for nothing.
 STREMIO_WEB_URL = f"http://127.0.0.1:{STREMIO_WEB_PORT}"
 STREMIO_WEB_PROBE = STREMIO_WEB_URL
+# The address the UI opens.  In central mode it points at the local server's
+# /stremio mount; the standalone port remains the probe target above.
+STREMIO_PUBLIC_URL = os.environ.get(
+    "DOWFLOW_STREMIO_PUBLIC_URL", STREMIO_WEB_URL
+).rstrip("/")
+# In central mode the addon and Stremio Web run inside the local server, so
+# ensure_stack() must not start their standalone ports again.
+def _central_mode() -> bool:
+    return os.environ.get("DOWFLOW_CENTRAL_MODE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _stremio_public_url() -> str:
+    return os.environ.get("DOWFLOW_STREMIO_PUBLIC_URL", STREMIO_PUBLIC_URL).rstrip("/")
+
+
 # Serves films/stremio-web/build in about a second, where the dev server
 # recompiles the whole app for half a minute on every launch.
 FILM_WEB_SERVER = BASE_DIR / "film_web_server.py"
@@ -326,6 +346,42 @@ def _terminate(pid: int) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
+    return True
+
+
+_SERVICE_PROCESS_NAMES = {
+    "comet": "comet",
+    "streaming_server": "streaming-server",
+    "stremio_web": "stremio-web",
+    "dowflow_extension": "dowflow-extension",
+}
+
+
+def stop_service(name: str) -> bool:
+    """Stop one service recorded by this module, with the same identity proof."""
+    process_name = _SERVICE_PROCESS_NAMES.get(name, name)
+    with _STATE_LOCK:
+        entries = _read_state()
+    entry = next((item for item in entries if item.get("name") == process_name), None)
+    if entry is None:
+        process = _PROCESSES.get(process_name)
+        if process is None or process.poll() is not None:
+            return False
+        if not _terminate(process.pid):
+            return False
+        _PROCESSES.pop(process_name, None)
+        return True
+    pid = int(entry["pid"])
+    if not _state_identity_matches(entry, _process_identity(pid)):
+        log.warning("[film] Refusing to stop %s: process identity not proven", name)
+        return False
+    if not _terminate(pid):
+        return False
+    with _STATE_LOCK:
+        _write_state(
+            [item for item in _read_state() if item.get("name") != process_name]
+        )
+    _PROCESSES.pop(process_name, None)
     return True
 
 
@@ -1042,6 +1098,20 @@ def ensure_runtime(notify) -> list[str]:
 # ── Public API used by the Flask route ───────────────────────────────────────
 
 
+def ensure_service(name: str) -> str | None:
+    """Start one Movies / Series service by its public status name."""
+    starters = {
+        "streaming_server": _start_streaming_server,
+        "comet": _start_comet,
+        "stremio_web": _start_stremio_web,
+        "dowflow_extension": _start_extension,
+    }
+    starter = starters.get(name)
+    if starter is None:
+        return f"service inconnu: {name}"
+    return starter()
+
+
 def ensure_stack() -> list[str]:
     """Start every service of the Movies / Series app that is not up yet."""
     errors: list[str] = []
@@ -1049,12 +1119,17 @@ def ensure_stack() -> list[str]:
     # probed at once here and the result is handed to each starter instead of
     # each one waiting its turn on the same closed ports.
     streaming_running, comet_running, extension_running, stremio_running = _probe_all()
-    starters = (
+    starters = [
         (_start_streaming_server, streaming_running),
         (_start_comet, comet_running),
-        (_start_extension, extension_running),
-        (_start_stremio_web, stremio_running),
-    )
+    ]
+    if not _central_mode():
+        starters.extend(
+            (
+                (_start_extension, extension_running),
+                (_start_stremio_web, stremio_running),
+            )
+        )
     for starter, running in starters:
         try:
             error = starter(running)
@@ -1098,9 +1173,13 @@ def _probe_all() -> tuple[bool, bool, bool, bool]:
 def status() -> dict:
     """Report which part of the Movies / Series stack is answering."""
     streaming_running, comet_running, extension_running, stremio_running = _probe_all()
+    ready = streaming_running and comet_running
+    if not _central_mode():
+        ready = ready and extension_running and stremio_running
     return {
-        "ready": streaming_running and comet_running and extension_running and stremio_running,
-        "url": STREMIO_WEB_URL,
+        "ready": ready,
+        "url": _stremio_public_url(),
+        "central": _central_mode(),
         "services": {
             "streaming_server": {
                 "label": "Stremio Streaming Server",
@@ -1114,13 +1193,15 @@ def status() -> dict:
             },
             "dowflow_extension": {
                 "label": "DowFlow Extension (Stremio addon)",
-                "running": extension_running,
+                "running": extension_running or _central_mode(),
                 "available": (EXTENSION_ROOT / "dowflow_extension" / "__main__.py").is_file(),
+                "in_process": _central_mode(),
             },
             "stremio_web": {
                 "label": "Stremio (DowFlow fork)",
-                "running": stremio_running,
+                "running": stremio_running or _central_mode(),
                 "available": stremio_web_dir() is not None,
+                "in_process": _central_mode(),
             },
         },
     }

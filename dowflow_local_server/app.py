@@ -1,0 +1,430 @@
+"""The single DowFlow entry point.
+
+Everything a local client needs is served from this ASGI application:
+
+* Flask keeps every historical route at ``/``;
+* DowFlow Extension is mounted at ``/addon`` with its Stremio protocol paths
+  also available at the root for existing addon URLs;
+* Stremio Web is mounted at ``/stremio`` and its player endpoints are proxied
+  from the root;
+* Comet, WAStream, LooStream, Keyless and MediaFusion are reachable only
+  through ``/engines/<name>``;
+* ``/api/server`` exposes health and lifecycle without exposing a Debrid key.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import logging
+import re
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.responses import JSONResponse
+from starlette.middleware.wsgi import WSGIMiddleware
+from starlette.responses import Response
+
+from .config import (
+    ADDON_PREFIX,
+    ADDON_ROOT_ALIASES,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    ENGINES,
+    STREAMING_ROOT_PATHS,
+    STREAMING_SERVER_URL,
+    STREAMING_TARGET,
+    STREMIO_BUILD_DIR,
+    STREMIO_PREFIX,
+    public_url,
+)
+from .proxy import ProxyClient
+from .security import LocalOriginGuard
+from .services import ServiceRegistry
+from .stremio import create_stremio_app
+
+LOGGER = logging.getLogger("dowflow.local-server")
+LOCAL_SERVER_VERSION = "1.0"
+UNSAFE_ACTIONS = {"start", "stop", "restart"}
+
+
+def _streaming_path(path: str) -> bool:
+    if path.startswith(("/proxy/http/", "/proxy/segment/", "/proxy/hls/")):
+        return False
+    if path == "/proxy" or path.startswith("/proxy/"):
+        return True
+    for prefix in STREAMING_ROOT_PATHS:
+        if path == prefix or path.startswith(prefix + "/"):
+            return True
+    return bool(re.match(r"^/[a-f0-9]{40}(/|$)", path, re.IGNORECASE))
+
+
+class AddonAliasMiddleware:
+    """Keep the historical addon URLs working from the central origin."""
+
+    def __init__(self, app, aliases: tuple[str, ...] = ADDON_ROOT_ALIASES) -> None:
+        self.app = app
+        self.aliases = aliases
+
+    def _alias(self, path: str) -> str:
+        if path == ADDON_PREFIX or path.startswith(ADDON_PREFIX + "/"):
+            return path
+        for alias in self.aliases:
+            if alias.endswith("/"):
+                if path.startswith(alias):
+                    return ADDON_PREFIX + path
+            elif path == alias or path.startswith(alias + "/"):
+                return ADDON_PREFIX + path
+        return path
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] in {"http", "websocket"}:
+            path = str(scope.get("path") or "")
+            alias = self._alias(path)
+            if alias != path:
+                scope = dict(scope)
+                scope["path"] = alias
+                if "raw_path" in scope:
+                    scope["raw_path"] = alias.encode("utf-8")
+        await self.app(scope, receive, send)
+
+
+class StreamingPathDispatcher:
+    """Send the player's root paths to the Streaming Server."""
+
+    def __init__(
+        self,
+        app,
+        *,
+        proxy: ProxyClient,
+        upstream: str,
+        public_base: str,
+        ensure=None,
+    ) -> None:
+        self.app = app
+        self.proxy = proxy
+        self.upstream = upstream
+        self.public_base = public_base
+        self.ensure = ensure
+        self._last_ensure = 0.0
+        self._ensure_interval = 10.0
+        self.ws_upstream = upstream.replace("http://", "ws://", 1).replace(
+            "https://", "wss://", 1
+        )
+
+    async def _ensure_running(self) -> None:
+        if self.ensure is None:
+            return
+        now = time.monotonic()
+        if now - self._last_ensure < self._ensure_interval:
+            return
+        self._last_ensure = now
+        try:
+            await self.ensure()
+        except Exception as exc:
+            LOGGER.warning("On-demand Streaming Server start failed: %s", exc)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] in {"http", "websocket"} and _streaming_path(
+            str(scope.get("path") or "")
+        ):
+            await self._ensure_running()
+            path = str(scope.get("path") or "")
+            strip = (
+                "/streaming-server"
+                if path == "/streaming-server"
+                or path.startswith("/streaming-server/")
+                else ""
+            )
+            if scope["type"] == "http":
+                request = Request(scope, receive)
+                response = await self.proxy.forward(
+                    request,
+                    self.upstream,
+                    strip_prefix=strip,
+                    public_prefix="",
+                    public_base=self.public_base,
+                    service="streaming_server",
+                )
+                await response(scope, receive, send)
+            else:
+                websocket = WebSocket(scope, receive, send)
+                await self.proxy.forward_websocket(
+                    websocket,
+                    self.ws_upstream,
+                    service="streaming_server",
+                )
+            return
+        await self.app(scope, receive, send)
+
+
+def _default_flask_app():
+    return importlib.import_module("app").app
+
+
+def _default_extension_app(port: int):
+    from dataclasses import replace
+
+    from dowflow_extension.app import create_app
+    from dowflow_extension.settings import load_settings
+
+    settings = replace(
+        load_settings(),
+        host=DEFAULT_HOST,
+        port=port,
+        base_path=ADDON_PREFIX,
+    )
+    return create_app(settings)
+
+
+async def _forward_engine(request: Request, target, path: str):
+    state = request.app.state
+    state.registry.touch(target.name)
+    return await state.proxy.forward(
+        request,
+        target.upstream,
+        strip_prefix=target.prefix,
+        public_prefix=target.prefix,
+        public_base=state.public_base,
+        service=target.name,
+    )
+
+
+def create_local_server(
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    flask_app=None,
+    extension_app=None,
+    registry: ServiceRegistry | None = None,
+    proxy: ProxyClient | None = None,
+    stremio_build_dir: Path = STREMIO_BUILD_DIR,
+    allowed_hosts: set[str] | None = None,
+    allowed_origins: set[str] | None = None,
+    engines: dict[str, Any] | None = None,
+    streaming_upstream: str = STREAMING_SERVER_URL,
+) -> FastAPI:
+    targets = engines or ENGINES
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        host = DEFAULT_HOST
+    import os
+
+    os.environ.setdefault("DOWFLOW_CENTRAL_MODE", "1")
+    os.environ.setdefault(
+        "DOWFLOW_STREMIO_PUBLIC_URL", f"{public_url(host, port)}/stremio"
+    )
+    public_base = public_url(host, port)
+    if allowed_origins is None:
+        allowed_origins = {
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
+            f"http://[::1]:{port}",
+        }
+    flask_app = flask_app or _default_flask_app()
+    extension_app = extension_app or _default_extension_app(port)
+    registry = registry or ServiceRegistry()
+    proxy = proxy or ProxyClient()
+    started_at = time.monotonic()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            manager = getattr(registry, "manager", None)
+            if manager is not None:
+                await asyncio.to_thread(manager.cleanup_orphans)
+        except Exception as exc:
+            LOGGER.warning("Orphan cleanup failed: %s", exc)
+        try:
+            yield
+        finally:
+            try:
+                await registry.shutdown()
+            except Exception as exc:
+                LOGGER.warning("Service shutdown failed: %s", exc)
+            await proxy.aclose()
+
+    server = FastAPI(
+        title="DowFlow Local Server",
+        version=LOCAL_SERVER_VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    server.state.public_base = public_base
+    server.state.registry = registry
+    server.state.proxy = proxy
+    server.state.started_at = started_at
+    server.state.host = host
+    server.state.port = port
+    server.state.engines = targets
+    server.state.streaming_upstream = streaming_upstream
+
+    # ── central API ──────────────────────────────────────────────────────
+
+    @server.get("/api/server/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "DowFlow Local Server",
+            "version": LOCAL_SERVER_VERSION,
+            "public_url": public_base,
+            "uptime": round(time.monotonic() - started_at, 1),
+        }
+
+    @server.get("/api/server/status")
+    async def status() -> dict[str, Any]:
+        registry_status = await registry.status()
+        return {
+            "status": "ok",
+            "service": "DowFlow Local Server",
+            "version": LOCAL_SERVER_VERSION,
+            "public_url": public_base,
+            "host": host,
+            "port": port,
+            "uptime": round(time.monotonic() - started_at, 1),
+            "addon_manifest": f"{public_base}{ADDON_PREFIX}/manifest.json",
+            "addon_manifest_alias": f"{public_base}/manifest.json",
+            "stremio": f"{public_base}{STREMIO_PREFIX}/",
+            "engines": {
+                name: f"{public_base}{target.prefix}"
+                for name, target in targets.items()
+            },
+            "streaming_server": f"{public_base}{STREAMING_TARGET.prefix}",
+            "services": registry_status.get("services", registry_status),
+            "started_by_server": registry_status.get("started", []),
+        }
+
+    @server.get("/api/server/services")
+    async def services() -> dict[str, Any]:
+        registry_status = await registry.status()
+        return {
+            "services": registry_status.get("services", registry_status),
+            "started_by_server": registry_status.get("started", []),
+        }
+
+    @server.post("/api/server/services/prune")
+    async def prune(request: Request) -> dict[str, Any]:
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError):
+            payload = {}
+        idle = payload.get("idle_minutes", 30) if isinstance(payload, dict) else 30
+        try:
+            return await registry.prune_idle(float(idle))
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"error": "idle_minutes doit être un nombre"}, status_code=400
+            )
+
+    @server.post("/api/server/services/{name}/{action}")
+    async def control(name: str, action: str) -> Response:
+        if action not in UNSAFE_ACTIONS:
+            return JSONResponse(
+                {"error": f"action inconnue: {action}"}, status_code=400
+            )
+        try:
+            result = await registry.control(name, action)
+        except Exception as exc:
+            return JSONResponse(
+                {"error": str(exc), "service": name, "action": action},
+                status_code=409,
+            )
+        return JSONResponse(
+            {"ok": True, "service": name, "action": action, "result": result}
+        )
+
+    @server.get("/api/server/resources")
+    async def resources() -> dict[str, Any]:
+        return await registry.resources()
+
+    # ── Stremio protocol aliases ─────────────────────────────────────────
+
+    server.mount(ADDON_PREFIX, extension_app)
+
+    async def ensure_streaming() -> None:
+        try:
+            await registry.control("streaming_server", "start")
+        except Exception as exc:
+            LOGGER.warning("Streaming Server start failed: %s", exc)
+
+    server.mount(
+        STREMIO_PREFIX,
+        create_stremio_app(stremio_build_dir, ensure=ensure_streaming),
+    )
+
+    # ── engines ──────────────────────────────────────────────────────────
+
+    # The route factories below need the request's registry, so the actual
+    # ensure call lives in the endpoint body where app.state is available.
+    def exact_endpoint(target):
+        async def endpoint(request: Request):
+            await request.app.state.registry.ensure_for_request(target.name, "")
+            return await _forward_engine(request, target, "")
+
+        return endpoint
+
+    def path_endpoint(target):
+        async def endpoint(request: Request, path: str):
+            await request.app.state.registry.ensure_for_request(target.name, path)
+            return await _forward_engine(request, target, path)
+
+        return endpoint
+
+    for target in (*targets.values(), STREAMING_TARGET):
+        server.add_api_route(
+            target.prefix,
+            exact_endpoint(target),
+            methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            name=f"engine-{target.name}",
+        )
+        server.add_api_route(
+            target.prefix + "/{path:path}",
+            path_endpoint(target),
+            methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            name=f"engine-{target.name}-path",
+        )
+
+        def websocket_endpoint(target):
+            async def endpoint(websocket: WebSocket, path: str):
+                await registry.ensure_for_request(target.name, path)
+                registry.touch(target.name)
+                upstream = target.upstream.replace("http://", "ws://", 1)
+                await proxy.forward_websocket(
+                    websocket,
+                    upstream,
+                    strip_prefix=target.prefix,
+                    service=target.name,
+                )
+
+            return endpoint
+
+        server.add_api_websocket_route(
+            target.prefix + "/{path:path}",
+            websocket_endpoint(target),
+            name=f"engine-{target.name}-ws",
+        )
+
+    # ── historical Flask application ────────────────────────────────────
+
+    server.mount("/", WSGIMiddleware(flask_app))
+
+    # Middleware is added from the inside out: the last one added is the
+    # outermost, so the origin guard sees every request first.
+    server.add_middleware(
+        StreamingPathDispatcher,
+        proxy=proxy,
+        upstream=streaming_upstream,
+        public_base=public_base,
+        ensure=ensure_streaming,
+    )
+    server.add_middleware(AddonAliasMiddleware)
+    server.add_middleware(
+        LocalOriginGuard,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
+    return server

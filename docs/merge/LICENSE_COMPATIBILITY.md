@@ -100,7 +100,7 @@ Si ces identités correspondent toutes à Diego, le relicenciement est cohérent
 - [ ] La notice MIT d'Enhanced est présente si du code Enhanced est copié (aucun à ce stade).
 - [x] La notice DMM est présente avec le commit source.
 - [x] Les modifications de fichiers tiers sont documentées.
-- [ ] La licence Liner est clarifiée par autorisation écrite ou le shell est remplacé.
+- [ ] La licence Liner est clarifiée par autorisation écrite ou le shell est remplacé. **Décision du 2 décembre 2026 : distribution publique de l'édition Music suspendue, aucune autorisation écrite au registre ; voir `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §2.**
 - [ ] Les dépendances non compatibles ont été retirées.
 - [ ] Le code source correspondant est disponible.
 - [ ] Les scripts d'installation sont fournis.
@@ -119,3 +119,9 @@ Si ces identités correspondent toutes à Diego, le relicenciement est cohérent
 ## 9. Conclusion
 
 Le passage à l'AGPL-3.0 supprime le conflit avec DMM. Il ne supprime **pas** le conflit avec la licence Liner : `desktop/liner/LICENSE` est une licence source-available non commerciale qui interdit la redistribution publique sans autorisation. DowFlow doit donc obtenir cette autorisation ou remplacer le shell avant toute distribution. Il conserve aussi les obligations de source et de notices des composants MIT, Apache-2.0 et AGPL.
+
+Depuis le 2 décembre 2026, la distribution publique de l'édition Music est
+suspendue tant qu'aucune autorisation écrite n'est au registre. Le code Liner
+reste dans le dépôt pour le développement local mais ne doit plus être packagé
+dans un installateur publié. Voir `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §2
+pour l'inventaire, les clauses et les alternatives.

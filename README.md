@@ -4,6 +4,14 @@ DowFlow is a Windows desktop application for downloading, organizing and playing
 
 Use DowFlow only for personal purposes and with content you have the right to download, play and keep.
 
+> **Music edition distribution notice (2 December 2026):** DowFlow Music is
+> built on Liner, whose source-available licence forbids public redistribution
+> of modified binaries without written permission. The
+> `DowFlow-Music-Setup.exe` installer and the whole-menu installer that bundles
+> it are **not published** until that permission is granted or the shell is
+> replaced. The local build (`start.bat music`) remains available for personal,
+> non-commercial use. See `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §2.
+
 ## What DowFlow does
 
 - Downloads video and audio with `yt-dlp`, including VTT subtitles, adaptive quality and resumable transfers.
@@ -13,7 +21,7 @@ Use DowFlow only for personal purposes and with content you have the right to do
 - Publishes one Stremio addon, **DowFlow Ultimate**, which aggregates Comet, WAStream, LooStream, Keyless local and MediaFusion, deduplicates and ranks their streams, and remains usable when one engine is down.
 - Provides an optional native **Source Manager** (DMM-compatible concepts): magnet/hash import, infohash deduplication, collections and Debrid resolution through Real-Debrid, AllDebrid or TorBox.
 - Delivers streams through Direct, a local HTTP proxy (Range), a local HLS proxy, or an optional MediaFlow adapter.
-- Runs **DowFlow Music** (Liner) from the same menu.
+- Runs **DowFlow Music** (Liner) from the same menu; the installer is suspended until the Liner distribution permission is granted (see the notice above).
 - Ships a Windows launcher and per-edition installers.
 
 ## Local stack and ports
@@ -194,6 +202,10 @@ The windowed build uses `pywebview` and WebView2 instead of a browser window; Tk
 | Anime | `DowFlow-Anime-Setup.exe` |
 
 A build only produces the edition you picked. Each installer copies its edition to `%LOCALAPPDATA%\DowFlow\menu\` or `submenus\<edition>\`, while `%LOCALAPPDATA%\DowFlow\data\` stays shared. The whole-menu setup also installs DowFlow Music (Liner). Build tools (FFmpeg, Node, Chromium) are cached in `build/tools/` and copied to `data\tools`.
+
+**Release policy:** until the Liner permission is granted, do not publish the
+Music installer or the whole-menu installer that embeds it. The `music` and
+`all` build scopes still exist for local, non-commercial builds.
 
 Close DowFlow before building. Installer builds never embed the developer's `dowflow.db`, `config.json` or cookie exports. An installed edition updates itself from the matching GitHub release setup; a source checkout keeps using the launcher's Git/ZIP update.
 

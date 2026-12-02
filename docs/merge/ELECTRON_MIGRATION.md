@@ -171,9 +171,11 @@ Validation exécutée le 2 décembre 2026 :
 
 - `tsc -b` : succès ;
 - `vite build` (renderer, main, preload) : succès ;
-- Vitest : **1 063 tests passés / 1 064**, l'unique échec est
-  `electron/local-tracks/library.test.ts` qui ne peut pas créer de lien
-  symbolique sous Windows (`EPERM`) ; il est indépendant de ce changement ;
+- Vitest : **1 063 tests passés, 1 ignoré / 1 064**. Le test
+  `electron/local-tracks/library.test.ts` qui crée un lien symbolique est
+  maintenant ignoré explicitement sous Windows quand le système refuse
+  (`EPERM`) ; il n'est pas supprimé et s'exécute sur Linux/CI ou avec le mode
+  développeur. Diagnostic : `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §5.1 ;
 - lancement interactif d'Electron : **effectué** le 2 décembre 2026 avec
   `electron.exe . --remote-debugging-port=9223`. La fenêtre « DowFlow Music »
   s'est ouverte ; `window.linerElectron.getAlwaysOnTop()` et

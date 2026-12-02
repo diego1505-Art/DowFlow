@@ -101,6 +101,15 @@ autorisation écrite du titulaire des droits, un accord de licence distinct ou
 le remplacement du shell sont nécessaires avant toute publication. Ce point
 n'est pas résolu par la licence AGPL de DowFlow.
 
+**Décision du 2 décembre 2026 :** aucune autorisation écrite n'est présente au
+registre `docs/THIRD_PARTY_PERMISSIONS.md`. La distribution publique de
+l'édition Music (installateur `DowFlow-Music-Setup.exe` et portée `all` qui
+l'embarque) est **suspendue**. `desktop/liner` n'est pas supprimé : il reste
+utilisé localement pour le développement personnel, ce que la clause 2(b)
+autorise. Une demande écrite doit être envoyée à `dev@tryliner.fun` ; à défaut,
+le shell sera remplacé par une implémentation compatible. Détail, coût et
+alternatives : `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §2.
+
 ## 3. Composants DowFlow concernés
 
 | Composant | Fichier | Licence | Rôle |

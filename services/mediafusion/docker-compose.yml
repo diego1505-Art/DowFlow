@@ -34,8 +34,10 @@ services:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
       interval: 30s
       timeout: 5s
-      retries: 10
-      start_period: 60s
+      # The first start runs the sqlx migrations before the API listens. Keep
+      # the container healthy long enough for a slow local migration.
+      retries: 20
+      start_period: 300s
     logging:
       driver: json-file
       options:

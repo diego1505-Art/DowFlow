@@ -2,9 +2,13 @@ import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from app import app
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ELECTRON_ROOT = PROJECT_ROOT / "desktop" / "liner" / "electron"
 
 
 class ElectronDesktopTokenTests(unittest.TestCase):
@@ -37,6 +41,46 @@ class ElectronDesktopTokenTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["ready"])
+
+
+class ElectronShellSecurityTests(unittest.TestCase):
+    """Regression checks for the hardened desktop shell.
+
+    These are source-level checks: the Electron runtime is exercised separately
+    by the Liner test suite and build. They prevent a future change from
+    silently dropping the isolation flags or exposing the new window control
+    through an unguarded IPC channel.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.main_source = (ELECTRON_ROOT / "main.ts").read_text(encoding="utf-8")
+        cls.preload_source = (ELECTRON_ROOT / "preload.ts").read_text(
+            encoding="utf-8"
+        )
+
+    def test_main_window_keeps_isolation_and_web_security(self):
+        self.assertIn("nodeIntegration: false", self.main_source)
+        self.assertIn("contextIsolation: true", self.main_source)
+        self.assertIn("webSecurity: true", self.main_source)
+
+    def test_always_on_top_uses_a_guarded_channel_and_is_exposed(self):
+        self.assertIn(
+            'handleTrusted("window:get-always-on-top"', self.main_source
+        )
+        self.assertIn('"window:set-always-on-top"', self.main_source)
+        self.assertIn(
+            'ipcRenderer.invoke("window:get-always-on-top")',
+            self.preload_source,
+        )
+        self.assertIn(
+            'ipcRenderer.invoke("window:set-always-on-top", enabled)',
+            self.preload_source,
+        )
+
+    def test_preload_does_not_execute_untrusted_code(self):
+        for forbidden in ("eval(", "new Function(", "innerHTML"):
+            self.assertNotIn(forbidden, self.preload_source)
 
 
 if __name__ == "__main__":

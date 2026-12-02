@@ -12,7 +12,7 @@
 | Runtime MediaFusion | Préparé (Compose, port 8010), non démarré (Docker/PostgreSQL/Redis absents) |
 | Runtime DMM | Non testé (MySQL absent) |
 | Runtime Enhanced | Non testé (libmpv natif, Stremio Web) |
-| Intégration DowFlow | **MediaFusion** : moteur + sidecar ; Electron/DMM : à venir |
+| Intégration DowFlow | **MediaFusion** : moteur + sidecar ; **Electron** : shell Liner + réglage always-on-top ; DMM : à venir |
 
 Le Milestone 1 est un audit. Il ne produit pas de code de fusion.
 
@@ -90,7 +90,7 @@ Les durées sont des ordres de grandeur pour une personne, pas un engagement.
 
 ### Critères de sortie
 
-- [ ] `nodeIntegration:false`, `contextIsolation:true`, `webSecurity:true`.
+- [x] `nodeIntegration:false`, `contextIsolation:true`, `webSecurity:true` (vérifié par test source et build Liner).
 - [ ] Aucun processus orphelin après 20 fermetures.
 - [ ] Le mode musique Liner fonctionne toujours.
 - [ ] Retour arrière vers `start.bat` documenté.

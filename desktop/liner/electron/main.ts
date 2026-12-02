@@ -749,6 +749,19 @@ if (!gotTheLock) {
       return remember;
     });
 
+    handleTrusted("window:get-always-on-top", () =>
+      mainWindow?.isAlwaysOnTop() ?? false,
+    );
+
+    handleTrusted(
+      "window:set-always-on-top",
+      (_event, enabled: unknown) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return false;
+        mainWindow.setAlwaysOnTop(enabled === true);
+        return mainWindow.isAlwaysOnTop();
+      },
+    );
+
     handleTrusted("app:get-version", () => {
       return app.getVersion();
     });

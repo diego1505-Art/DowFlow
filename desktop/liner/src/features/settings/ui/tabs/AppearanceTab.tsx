@@ -12,6 +12,7 @@ export function AppearanceTab({ searchQuery }: { searchQuery?: string }) {
   const { theme, setTheme } = useTheme();
   const electron = typeof window !== "undefined" ? window.linerElectron : null;
   const [rememberWindowBounds, setRememberWindowBounds] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -25,6 +26,12 @@ export function AppearanceTab({ searchQuery }: { searchQuery?: string }) {
         if (!cancelled) setRememberWindowBounds(enabled);
       })
       .catch(() => {});
+    electron
+      ?.getAlwaysOnTop?.()
+      .then((enabled) => {
+        if (!cancelled) setAlwaysOnTop(enabled);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -36,6 +43,14 @@ export function AppearanceTab({ searchQuery }: { searchQuery?: string }) {
       ?.setRememberWindowBounds?.(enabled)
       .then(setRememberWindowBounds)
       .catch(() => setRememberWindowBounds(!enabled));
+  };
+
+  const changeAlwaysOnTop = (enabled: boolean) => {
+    setAlwaysOnTop(enabled);
+    electron
+      ?.setAlwaysOnTop?.(enabled)
+      .then(setAlwaysOnTop)
+      .catch(() => setAlwaysOnTop(!enabled));
   };
 
   return (
@@ -107,6 +122,22 @@ export function AppearanceTab({ searchQuery }: { searchQuery?: string }) {
             <ToggleSwitch
               checked={rememberWindowBounds}
               onChange={changeRememberWindowBounds}
+            />
+          }
+        />
+      ) : null}
+
+      {electron?.setAlwaysOnTop ? (
+        <SettingRow
+          title={t("settings.always_on_top.title")}
+          description={t("settings.always_on_top.description")}
+          titleKey="settings.always_on_top.title"
+          descKey="settings.always_on_top.description"
+          searchQuery={searchQuery}
+          control={
+            <ToggleSwitch
+              checked={alwaysOnTop}
+              onChange={changeAlwaysOnTop}
             />
           }
         />

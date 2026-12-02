@@ -808,6 +808,10 @@
       "title": "Remember window size and position",
       "description": "Reopen the window at the size and place you left it."
     },
+    "always_on_top": {
+      "title": "Keep window on top",
+      "description": "Keep DowFlow above other windows while you work."
+    },
     "autoplay_similar": {
       "title": "Autoplay similar tracks",
       "description": "Automatically add similar songs when your queue ends."

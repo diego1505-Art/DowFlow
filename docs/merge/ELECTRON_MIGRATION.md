@@ -144,6 +144,39 @@ Le shell Liner actuel utilise `sandbox:false` pour ses fonctions natives (libmpv
 - Pas de `eval`, `innerHTML` de contenu non fiable, ni de scripts distants.
 - Isolation des plugins dans un contexte sans accès Node.
 
+### État du shell Liner (2 décembre 2026)
+
+Le shell existant `desktop/liner` est conservé comme base, sans migration
+big-bang. Le premier apport desktop est le réglage **« Toujours au premier
+plan »** :
+
+- canal `window:get-always-on-top` / `window:set-always-on-top` enregistré
+  avec `handleTrusted` (validation de l'émetteur) ;
+- méthodes typées `getAlwaysOnTop` / `setAlwaysOnTop` dans le preload, sans
+  accès Node générique ;
+- interrupteur dans l'onglet Apparence, avec retour à l'état précédent si
+  l'appel IPC échoue ;
+- traductions EN/FR.
+
+Les réglages de sécurité existants sont inchangés : `nodeIntegration: false`,
+`contextIsolation: true`, `webSecurity: true`. Le shell conserve `sandbox:
+false` pour ses intégrations natives existantes ; ce point reste à traiter dans
+la migration E1, il n'est pas présenté comme résolu.
+
+Aucun plugin Enhanced, aucun `eval` et aucune page distante privilégiée ne sont
+repris. Le test Python `test_electron_shell.py` vérifie les drapeaux de sécurité
+et l'exposition du nouveau canal ; la suite Liner vérifie le garde IPC.
+
+Validation exécutée le 2 décembre 2026 :
+
+- `tsc -b` : succès ;
+- `vite build` (renderer, main, preload) : succès ;
+- Vitest : **1 063 tests passés / 1 064**, l'unique échec est
+  `electron/local-tracks/library.test.ts` qui ne peut pas créer de lien
+  symbolique sous Windows (`EPERM`) ; il est indépendant de ce changement ;
+- lancement interactif d'Electron : **non effectué** ; le rendu visuel et le
+  comportement réel du réglage restent à vérifier sur une session graphique.
+
 ### Comparaison avec Enhanced
 
 | Mesure | Enhanced | Cible DowFlow |

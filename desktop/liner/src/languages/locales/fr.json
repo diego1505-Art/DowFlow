@@ -728,6 +728,10 @@
       "title": "Mémoriser la taille et la position de la fenêtre",
       "description": "Rouvrir la fenêtre à la taille et à l'endroit où vous l'avez laissée."
     },
+    "always_on_top": {
+      "title": "Garder la fenêtre au premier plan",
+      "description": "Garder DowFlow au-dessus des autres fenêtres pendant que vous travaillez."
+    },
     "autoplay_similar": {
       "title": "Lecture automatique de titres similaires",
       "description": "Ajoute automatiquement des titres similaires quand la file d'attente se termine."

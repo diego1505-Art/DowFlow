@@ -64,9 +64,9 @@ DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La réutilisation du code 
 
 | Composant | Chemin source | Licence | Mode | Destination DowFlow | Phase | Statut |
 |---|---|---|---|---|---|---|
-| Cycle de vie Electron | `src/main.ts` | MIT | **Référence** | `desktop/liner` existant | 2 | Audité |
-| Gestion de fenêtres | `src/main.ts` | MIT | **Référence** | `desktop/liner/electron` | 2 | Audité |
-| Preload / IPC | `src/preload/` | MIT | **Rejeter le modèle large** | Preload Liner + allowlist | 2 | Audité |
+| Cycle de vie Electron | `src/main.ts` | MIT | **Référence** | `desktop/liner` existant | 2 | Existant conservé |
+| Gestion de fenêtres | `src/main.ts` | MIT | **Référence** | `desktop/liner/electron` | 2 | Étendu : always-on-top |
+| Preload / IPC | `src/preload/` | MIT | **Rejeter le modèle large** | Preload Liner + allowlist | 2 | Allowlist conservée, canal ajouté |
 | Plugins | `src/preload/ui/mod/modController.ts` | MIT | **Rejeter l'exécution** | `desktop/electron/plugins` isolé | 5 | Audité |
 | Marketplace | `src/core/ModManager.ts` | MIT | **Adapter le concept** | Registre signé | 5 | Audité |
 | Thèmes CSS | `src/preload/api/applyTheme.ts` | MIT | **Adapter avec sanitisation** | `desktop/renderer/themes` | 5 | Audité |
@@ -75,6 +75,10 @@ DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La réutilisation du code 
 | Lecteurs externes | `src/main.ts` | MIT | **Adapter** | Service desktop | 5 | Audité |
 | Updater | `src/core/Updater.ts` | MIT | **Référence** | `electron-updater` Liner | 2 | Audité |
 | `_eval` | `src/utils/Helpers.ts` | MIT | **Rejeter** | Aucun équivalent | — | Audité |
+
+État au 2 décembre 2026 : le shell Liner est conservé ; le seul apport desktop
+est le réglage « toujours au premier plan », via IPC gardé et preload typé.
+Aucun code Enhanced n'est copié ; les plugins et `_eval` restent rejetés.
 
 ## 4. DowFlow existant
 

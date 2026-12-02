@@ -158,6 +158,10 @@ def _app(tmp_path: Path, upstream: str, *, broken: bool = False, slow: bool = Fa
             "priority": 50,
             "timeout": 2,
         },
+        # Keep this test on the two engines it controls.  The default keyless
+        # engine points at port 7010 and would make the result depend on a
+        # developer's local service.
+        "keyless": {"enabled": False},
     }
     config_path.write_text(
         json.dumps(

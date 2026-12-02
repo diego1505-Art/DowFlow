@@ -66,6 +66,7 @@ Ports :
 |---|---|
 | `test_mediafusion_is_an_independent_unified_source` | Passé : 3 flux, dont 1 MediaFusion, avec WAStream cassé |
 | Suite ciblée `test_engine_integration`, `test_ultimate_stability`, `test_ux_performance` | 30 passés |
+| Suite Python complète après MediaFusion + Source Manager | **255 passés, 1 warning, 6 subtests** |
 | Page `/configure` | 200, section MediaFusion rendue avec l'URL 8010 |
 | `/api/config` | `engines.mediafusion` présent, désactivé par défaut |
 | YAML Compose | Parsé : 4 services, port `127.0.0.1:8010:8000`, 2 volumes |

@@ -239,6 +239,7 @@ def test_service_manager_status_does_not_require_live_engines(tmp_path: Path) ->
         "loostream",
         "dowflow_extension",
         "keyless",
+        "mediafusion",
     }
     assert all("metrics" in service for service in result["services"].values())
     cleaned = manager.cleanup_orphans()

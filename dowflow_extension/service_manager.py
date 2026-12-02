@@ -226,6 +226,27 @@ class ServiceManager:
                 optional=True,
                 environment={"KEYLESS_PORT": "7010"},
             ),
+            # Heavy, opt-in sidecar: API + worker + PostgreSQL + Redis.
+            # Docker Compose owns the process group, so DowFlow only starts it
+            # when the user explicitly asks and never kills an external stack.
+            "mediafusion": ServiceSpec(
+                "mediafusion",
+                "MediaFusion",
+                8010,
+                self.root / "services" / "mediafusion",
+                (
+                    "docker",
+                    "compose",
+                    "-f",
+                    str(self.root / "services" / "mediafusion" / "docker-compose.yml"),
+                    "up",
+                    "--remove-orphans",
+                ),
+                "http://127.0.0.1:8010/health",
+                "mediafusion.log",
+                start_timeout=90.0,
+                optional=True,
+            ),
         }
 
     def _health(self, spec: ServiceSpec, timeout: float = HEALTH_TIMEOUT) -> bool:
@@ -446,7 +467,12 @@ class ServiceManager:
     def _spawn(self, spec: ServiceSpec) -> int:
         if not spec.cwd.is_dir():
             raise RuntimeError(f"dossier absent pour {spec.label}: {spec.cwd}")
-        if not Path(spec.command[0]).exists() and spec.command[0] not in {"node", "python"}:
+        if not Path(spec.command[0]).exists() and spec.command[0] not in {
+            "node",
+            "python",
+            "docker",
+            "docker-compose",
+        }:
             raise RuntimeError(f"exécutable absent pour {spec.label}: {spec.command[0]}")
         self.log_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.log_dir / spec.log_name

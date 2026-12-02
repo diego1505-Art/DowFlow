@@ -416,6 +416,17 @@ class EnginesConfig:
             max_results=120,
         )
     )
+    # MediaFusion is a full Rust addon (API + worker) with PostgreSQL and
+    # Redis.  It stays opt-in and is reached over its Stremio addon URL.
+    mediafusion: EngineConfig = field(
+        default_factory=lambda: EngineConfig(
+            enabled=False,
+            url="http://127.0.0.1:8010",
+            priority=80,
+            timeout=30.0,
+            max_results=120,
+        )
+    )
 
     @classmethod
     def from_mapping(
@@ -435,6 +446,9 @@ class EnginesConfig:
             keyless=EngineConfig.from_mapping(
                 data.get("keyless", {}), fallback=base.keyless
             ),
+            mediafusion=EngineConfig.from_mapping(
+                data.get("mediafusion", {}), fallback=base.mediafusion
+            ),
         )
 
     def public_dict(self) -> dict[str, Any]:
@@ -443,6 +457,7 @@ class EnginesConfig:
             "wastream": self.wastream.public_dict(),
             "loostream": self.loostream.public_dict(),
             "keyless": self.keyless.public_dict(),
+            "mediafusion": self.mediafusion.public_dict(),
         }
 
     def to_mapping(self) -> dict[str, Any]:
@@ -451,6 +466,7 @@ class EnginesConfig:
             "wastream": self.wastream.to_mapping(),
             "loostream": self.loostream.to_mapping(),
             "keyless": self.keyless.to_mapping(),
+            "mediafusion": self.mediafusion.to_mapping(),
         }
 
 

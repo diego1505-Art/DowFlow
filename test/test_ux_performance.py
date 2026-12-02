@@ -124,10 +124,10 @@ def test_service_probes_are_parallel_and_cached(monkeypatch, tmp_path: Path) -> 
     started = time.perf_counter()
     snapshot = manager.status(fresh=True)
     elapsed = time.perf_counter() - started
-    assert len(calls) == 5
-    assert len(snapshot["services"]) == 5
-    # Serial probing would need at least 0.75 s for five 0.15 s probes.
-    assert elapsed < 0.6
+    assert len(calls) == 6
+    assert len(snapshot["services"]) == 6
+    # Serial probing would need at least 0.90 s for six 0.15 s probes.
+    assert elapsed < 0.7
 
     calls.clear()
     started = time.perf_counter()
@@ -137,7 +137,7 @@ def test_service_probes_are_parallel_and_cached(monkeypatch, tmp_path: Path) -> 
 
     manager.invalidate()
     manager.status()
-    assert len(calls) == 5
+    assert len(calls) == 6
 
 
 def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> None:
@@ -151,6 +151,7 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "Addon local" not in html
     assert "Tester tous les moteurs" not in html
     assert "Configuration WAStream" in html
+    assert "Configuration MediaFusion" in html
     assert "Configuration LooStream" in html
     assert "engine-row-comet" in html
     assert "engine-row-wastream" in html
@@ -243,15 +244,17 @@ def test_engine_rows_offer_start_for_stopped_services() -> None:
         "wastream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7000"},
         "loostream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7002"},
         "keyless": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7010"},
+        "mediafusion": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:8010"},
     }
     services = {
         "comet": {"running": True, "owned": True},
         "wastream": {"running": False, "owned": False},
         "loostream": {"running": False, "owned": False},
         "keyless": {"running": False, "owned": False},
+        "mediafusion": {"running": False, "owned": False},
     }
     rows = _engine_rows(ExtensionConfig(), statuses, services, {})
-    assert rows.count("Démarrer</button>") == 3
+    assert rows.count("Démarrer</button>") == 4
     assert "disabled" not in rows
 
     services["comet"] = {"running": True, "owned": False}
@@ -269,6 +272,7 @@ def test_engines_api_and_origin_guard(tmp_path: Path) -> None:
         "wastream",
         "loostream",
         "keyless",
+        "mediafusion",
     }
     for engine in payload["engines"]:
         assert "last_error" in engine

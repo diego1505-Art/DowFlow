@@ -277,6 +277,15 @@ $load_error_html
     <p class="small">Keyless local agrège un index public sans clé, puis les briques locales si elles tournent (Prowlarr, torrents-api, Bitmagnet). Démarrage : <code>python -m keyless_core</code> · diagnostic : <code>/health</code>.</p>
   </details>
 
+  <details class="engine-config"><summary>Configuration MediaFusion — API + worker</summary>
+    <div class="row">
+      <div><label for="mediafusion_url">URL MediaFusion</label><input type="text" id="mediafusion_url" value="$mediafusion_url" placeholder="http://127.0.0.1:8010"></div>
+      <div><label for="mediafusion_priority">Priorité</label><input type="number" id="mediafusion_priority" min="0" max="1000" value="$mediafusion_priority"></div>
+      <div><label for="mediafusion_timeout">Timeout (s)</label><input type="number" id="mediafusion_timeout" min="1" max="120" value="$mediafusion_timeout"></div>
+    </div>
+    <p class="small">MediaFusion est un addon Rust indépendant (API + worker, PostgreSQL + Redis). Il écoute sur <code>8010</code> et n'est pas lancé par DowFlow. Pour un profil utilisateur, colle l'URL complète <code>http://127.0.0.1:8010/&lt;secret&gt;/manifest.json</code> ; DowFlow conserve le préfixe secret et ne stocke aucun compte MediaFusion.</p>
+  </details>
+
   <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
 </details>
 
@@ -420,7 +429,8 @@ document.getElementById('save-button').addEventListener('click', async function 
     comet: {enabled: checked('comet_enabled'), url: val('comet_url'), priority: Number(val('comet_priority')), timeout: Number(val('comet_timeout'))},
     wastream: {enabled: checked('wastream_enabled'), url: val('wastream_url'), priority: Number(val('wastream_priority')), timeout: Number(val('wastream_timeout'))},
     loostream: {enabled: checked('loostream_enabled'), url: val('loostream_url'), priority: Number(val('loostream_priority')), timeout: Number(val('loostream_timeout'))},
-    keyless: {enabled: checked('keyless_enabled'), url: val('keyless_url'), priority: Number(val('keyless_priority')), timeout: Number(val('keyless_timeout'))}
+    keyless: {enabled: checked('keyless_enabled'), url: val('keyless_url'), priority: Number(val('keyless_priority')), timeout: Number(val('keyless_timeout'))},
+    mediafusion: {enabled: checked('mediafusion_enabled'), url: val('mediafusion_url'), priority: Number(val('mediafusion_priority')), timeout: Number(val('mediafusion_timeout'))}
   };
   const preferences = {
     search_profile: val('search_profile'),
@@ -855,6 +865,7 @@ def _engine_rows(
         ("wastream", "WAStream"),
         ("loostream", "LooStream"),
         ("keyless", "Keyless local"),
+        ("mediafusion", "MediaFusion"),
     )
     rows: list[str] = []
     for name, label in labels:
@@ -1833,6 +1844,9 @@ def create_app(
             keyless_url=html.escape(engines["keyless"]["url"]),
             keyless_priority=engines["keyless"]["priority"],
             keyless_timeout=engines["keyless"]["timeout"],
+            mediafusion_url=html.escape(engines["mediafusion"]["url"]),
+            mediafusion_priority=engines["mediafusion"]["priority"],
+            mediafusion_timeout=engines["mediafusion"]["timeout"],
             engine_rows=_engine_rows(
                 configuration,
                 engine_statuses,

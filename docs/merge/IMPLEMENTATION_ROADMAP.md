@@ -4,15 +4,15 @@
 
 | Élément | État au 2 décembre 2026 |
 |---|---|
-| DowFlow de référence | `f6af287`, 240 tests passés / 1 échec |
+| DowFlow de référence | `f6af287`, 241 tests passés / 0 échec après isolation du test moteur |
 | Audit des trois dépôts | Réalisé |
 | MediaFusion | `cargo check` API + worker : **succès** (10 min 37 s) |
 | Enhanced | TypeScript : **succès, 0 erreur** |
 | DMM | `npm ci` : échec natif `node-datachannel` ; `npm ci --ignore-scripts` : 876 paquets ; tests Vitest non concluants |
-| Runtime MediaFusion | Non testé (PostgreSQL/Redis absents) |
+| Runtime MediaFusion | Préparé (Compose, port 8010), non démarré (Docker/PostgreSQL/Redis absents) |
 | Runtime DMM | Non testé (MySQL absent) |
 | Runtime Enhanced | Non testé (libmpv natif, Stremio Web) |
-| Intégration DowFlow | **Aucune** |
+| Intégration DowFlow | **MediaFusion** : moteur + sidecar ; Electron/DMM : à venir |
 
 Le Milestone 1 est un audit. Il ne produit pas de code de fusion.
 
@@ -97,6 +97,10 @@ Les durées sont des ordres de grandeur pour une personne, pas un engagement.
 
 ## 6. M3 — MediaFusion
 
+> Implémenté le 2 décembre 2026 : moteur `MediaFusionEngine`, configuration
+> `engines.mediafusion`, Compose PostgreSQL/Redis, sonde réelle et test de
+> contrat. Le runtime n'a pas été lancé car Docker est absent.
+
 ### Tâches
 
 - Ajouter `MediaFusionEngine(StremioEngine)`.
@@ -121,9 +125,9 @@ Les durées sont des ordres de grandeur pour une personne, pas un engagement.
 
 ### Critères de sortie
 
-- [ ] MediaFusion apparaît dans `/api/engines`.
+- [x] MediaFusion apparaît dans `/api/engines`.
 - [ ] Un flux réel est retourné et normalisé.
-- [ ] Le mode sans MediaFusion reste intact.
+- [x] Le mode sans MediaFusion reste intact.
 - [ ] Les migrations PostgreSQL sont reproductibles.
 
 ## 7. M4 — Sources Debrid

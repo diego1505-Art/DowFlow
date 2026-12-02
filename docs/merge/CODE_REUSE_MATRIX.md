@@ -1,7 +1,7 @@
 # Matrice de réutilisation du code
 
-> Statut : audit terminé, **aucune intégration commencée**.  
-> Les colonnes « Phase » indiquent l'ordre recommandé, pas un travail réalisé.
+> Statut : audit terminé, **intégration MediaFusion commencée**.
+> Les colonnes « Phase » indiquent l'ordre recommandé.
 
 ## Légende
 
@@ -17,14 +17,14 @@
 
 | Composant | Chemin source | Licence | Mode | Destination DowFlow | Phase | Statut |
 |---|---|---|---|---|---|---|
-| API Rust | `backend/src/main.rs`, `routes/` | MIT | **Natif** | `services/mediafusion/` | 3 | Audité |
-| Worker Rust | `backend/src/bin/worker.rs`, `jobs/` | MIT | **Natif** | `services/mediafusion/` | 3 | Audité |
-| Scrapers | `backend/src/scrapers/` | MIT | **Natif via API** | Aucun portage | 3 | Audité |
-| Parseurs / filtres / tri | `backend/src/parser/` | MIT | **Natif via API** | Aucun portage | 3 | Audité |
-| Providers torrent/usenet | `backend/src/providers/` | MIT | **Natif via API** | Aucun portage | 3 | Audité |
-| Schéma PostgreSQL | `backend/migrations/` | MIT | **Natif** | Base dédiée | 3 | Audité |
-| Cache Redis | `backend/src/cache/` | MIT | **Natif** | Redis dédié | 3 | Audité |
-| Manifest / catalog / meta / stream | `backend/src/routes/` | MIT | **Adapter** | `dowflow_extension/engines/mediafusion/` | 3 | À écrire |
+| API Rust | `backend/src/main.rs`, `routes/` | MIT | **Natif** | `services/mediafusion/` | 3 | **Image 6.2.0 intégrée** |
+| Worker Rust | `backend/src/bin/worker.rs`, `jobs/` | MIT | **Natif** | `services/mediafusion/` | 3 | **Image 6.2.0 intégrée** |
+| Scrapers | `backend/src/scrapers/` | MIT | **Natif via API** | Aucun portage | 3 | **Via sidecar** |
+| Parseurs / filtres / tri | `backend/src/parser/` | MIT | **Natif via API** | Aucun portage | 3 | **Via sidecar** |
+| Providers torrent/usenet | `backend/src/providers/` | MIT | **Natif via API** | Aucun portage | 3 | **Via sidecar** |
+| Schéma PostgreSQL | `backend/migrations/` | MIT | **Natif** | Base dédiée | 3 | **Compose préparé** |
+| Cache Redis | `backend/src/cache/` | MIT | **Natif** | Redis dédié | 3 | **Compose préparé** |
+| Manifest / catalog / meta / stream | `backend/src/routes/` | MIT | **Adapter** | `dowflow_extension/engines/adapters.py` | 3 | **Écrit et testé** |
 | Frontend React | `clients/frontend/` | MIT | **Rejeter au lot 1** | Interface autonome | 6 | Audité |
 | Routes admin | `backend/src/routes/admin*.rs` | MIT | **Rejeter de l'exposition réseau** | Loopback only | 3 | Audité |
 

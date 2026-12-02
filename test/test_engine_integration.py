@@ -89,6 +89,19 @@ class _Handler(BaseHTTPRequestHandler):
                     }
                 )
                 return
+            if prefix == "mediafusion":
+                self._json(
+                    {
+                        "streams": [
+                            _stream(
+                                "MediaFusion 2160p HDR",
+                                url="https://cdn.example/mediafusion-4k.mp4",
+                                behaviorHints={"videoSize": 12 * 1024**3},
+                            )
+                        ]
+                    }
+                )
+                return
             if prefix == "wastream":
                 time.sleep(0.05)
                 self._json(
@@ -131,7 +144,14 @@ def upstream() -> str:
         thread.join(timeout=2)
 
 
-def _app(tmp_path: Path, upstream: str, *, broken: bool = False, slow: bool = False):
+def _app(
+    tmp_path: Path,
+    upstream: str,
+    *,
+    broken: bool = False,
+    slow: bool = False,
+    mediafusion: bool = False,
+):
     config_path = tmp_path / "dowflow-extension.json"
     engines = {
         "comet": {
@@ -158,10 +178,18 @@ def _app(tmp_path: Path, upstream: str, *, broken: bool = False, slow: bool = Fa
             "priority": 50,
             "timeout": 2,
         },
-        # Keep this test on the two engines it controls.  The default keyless
+        # Keep this test on the engines it controls.  The default keyless
         # engine points at port 7010 and would make the result depend on a
         # developer's local service.
         "keyless": {"enabled": False},
+        "mediafusion": {
+            "enabled": mediafusion,
+            # A user manifest carries an opaque prefix that DowFlow must keep
+            # when it builds /stream calls.
+            "url": upstream + "/mediafusion/secret/manifest.json",
+            "priority": 80,
+            "timeout": 2,
+        },
     }
     config_path.write_text(
         json.dumps(
@@ -227,6 +255,26 @@ def test_broken_engine_does_not_block_other_engines(tmp_path: Path, upstream: st
     assert health.status_code == 200
     assert health.json()["engines"]["wastream"]["online"] is False
     assert health.json()["engines"]["comet"]["online"] is True
+
+
+def test_mediafusion_is_an_independent_unified_source(
+    tmp_path: Path, upstream: str
+) -> None:
+    app, _settings = _app(tmp_path, upstream, broken=True, mediafusion=True)
+    client = TestClient(app)
+
+    response = client.get("/stream/movie/tt1.json")
+    assert response.status_code == 200
+    streams = response.json()["streams"]
+    assert len(streams) == 3
+    mediafusion_streams = [
+        stream
+        for stream in streams
+        if "mediafusion"
+        in stream.get("behaviorHints", {}).get("dowflowEngines", [])
+    ]
+    assert len(mediafusion_streams) == 1
+    assert "MediaFusion" in mediafusion_streams[0]["name"]
 
 
 def test_engine_timeout_returns_partial_streams(tmp_path: Path, upstream: str) -> None:

@@ -69,9 +69,22 @@ class KeylessEngine(StremioEngine):
     label = "Keyless local"
 
 
+class MediaFusionEngine(StremioEngine):
+    """MediaFusion's Rust API and worker, exposed as an independent addon.
+
+    A user-specific MediaFusion manifest may contain an encrypted ``/secret``
+    prefix; keeping the full URL is therefore required.  The engine never
+    runs MediaFusion in-process and never sends it a DowFlow account.
+    """
+
+    engine_id = "mediafusion"
+    label = "MediaFusion"
+
+
 ENGINE_CLASSES = {
     "comet": CometEngine,
     "wastream": WAStreamEngine,
     "loostream": LooStreamEngine,
     "keyless": KeylessEngine,
+    "mediafusion": MediaFusionEngine,
 }

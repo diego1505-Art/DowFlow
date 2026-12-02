@@ -32,11 +32,11 @@
 | Lockfile Rust | `backend/Cargo.lock` (681 paquets) |
 | Lockfile frontend | `clients/frontend/pnpm-lock.yaml` |
 | Migrations | 45 paires dans `backend/migrations/` |
-| Port par défaut | 8000 (`STREAM_RS_PORT`) |
-| Composants prévus | API, worker, schéma PostgreSQL, contrat Stremio |
-| Modifications DowFlow | Aucune |
-| Tests réalisés | `cargo check` API + worker : succès |
-| Tests non réalisés | Runtime, migrations, scraping, flux réel |
+| Port DowFlow | **8010** (conteneur 8000) |
+| Composants utilisés | API, worker, PostgreSQL, Redis via image 6.2.0 |
+| Modifications DowFlow | `services/mediafusion/`, adaptateur `MediaFusionEngine`, port 8010 |
+| Tests réalisés | `cargo check` API + worker : succès ; contrat Stremio : test passé |
+| Tests non réalisés | Runtime Docker, migrations, scraping, flux réel (Docker absent) |
 
 **Obligations :** conserver le texte MIT et le copyright dans les notices de distribution. Documenter toute modification des fichiers source.
 

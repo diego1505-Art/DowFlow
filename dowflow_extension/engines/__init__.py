@@ -5,7 +5,13 @@ reached over its own HTTP endpoint; this package only normalizes and
 orchestrates their Stremio streams.
 """
 
-from .adapters import CometEngine, KeylessEngine, LooStreamEngine, WAStreamEngine
+from .adapters import (
+    CometEngine,
+    KeylessEngine,
+    LooStreamEngine,
+    MediaFusionEngine,
+    WAStreamEngine,
+)
 from .base import EngineError
 from .normalize import normalize_stream, normalize_streams
 from .registry import EngineRegistry, build_registry
@@ -16,6 +22,7 @@ __all__ = [
     "EngineRegistry",
     "KeylessEngine",
     "LooStreamEngine",
+    "MediaFusionEngine",
     "WAStreamEngine",
     "build_registry",
     "normalize_stream",

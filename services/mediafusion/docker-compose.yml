@@ -1,0 +1,125 @@
+# MediaFusion sidecar for DowFlow.
+#
+# This file is a local, single-user adaptation of MediaFusion's minimal
+# deployment. MediaFusion itself is not copied into the DowFlow repository:
+# the pinned upstream image contains the Rust API and worker. See README.md
+# and NOTICE for the source, version and MIT attribution.
+name: dowflow-mediafusion
+
+x-mediafusion-environment: &mediafusion-environment
+  HOST_URL: ${MEDIAFUSION_HOST_URL:-http://127.0.0.1:8010}
+  POSTER_HOST_URL: ${MEDIAFUSION_POSTER_HOST_URL:-http://127.0.0.1:8010}
+  CONTACT_EMAIL: ${MEDIAFUSION_CONTACT_EMAIL:-dowflow@localhost}
+  SECRET_KEY: ${MEDIAFUSION_SECRET_KEY:?set MEDIAFUSION_SECRET_KEY in services/mediafusion/.env}
+  POSTGRES_URI: postgresql://mediafusion:mediafusion@postgres:5432/mediafusion
+  REDIS_URL: redis://redis:6379
+  STREAM_RS_PORT: "8000"
+  ENABLE_RATE_LIMIT: "false"
+  TASKIQ_SINGLE_WORKER_MODE: "true"
+
+services:
+  mediafusion-api:
+    image: mhdzumair/mediafusion:6.2.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8010:8000"
+    environment:
+      <<: *mediafusion-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - mediafusion
+
+  mediafusion-worker:
+    image: mhdzumair/mediafusion:6.2.0
+    command: ["/usr/local/bin/mediafusion-worker"]
+    restart: unless-stopped
+    environment:
+      <<: *mediafusion-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - mediafusion
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    shm_size: 256mb
+    environment:
+      POSTGRES_USER: mediafusion
+      POSTGRES_PASSWORD: mediafusion
+      POSTGRES_DB: mediafusion
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=100
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mediafusion -d mediafusion"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - mediafusion
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - mediafusion
+
+volumes:
+  postgres-data:
+  redis-data:
+
+networks:
+  mediafusion:
+    driver: bridge

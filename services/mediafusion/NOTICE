@@ -1,0 +1,20 @@
+MediaFusion
+===========
+
+Copyright (c) Mohamed Zumair and MediaFusion contributors.
+
+Licensed under the MIT License. The upstream project and its license are at:
+
+  https://github.com/mhdzumair/MediaFusion
+
+Pinned audit source:
+  commit f01aba8bfbfe0c31ead9463e05f0a361ddc651fc
+  version 6.2.0
+
+The Compose file in this directory is a local, reduced adaptation of
+MediaFusion's `deployment/docker-compose/docker-compose-minimal.yml` for
+DowFlow. The MediaFusion application is used through the pinned upstream image;
+its Rust API and worker source are not copied into this repository.
+
+DowFlow itself is distributed under AGPL-3.0-only. MediaFusion remains MIT and
+is combined as a separate process.

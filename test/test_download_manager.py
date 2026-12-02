@@ -64,6 +64,57 @@ class MusicIndexTests(unittest.TestCase):
         self.assertEqual(entries[0]["title"], "Track (remaster)")
         self.assertEqual(entries[0]["path"], str(second))
 
+    def test_a_transient_read_lock_does_not_erase_the_index(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            track = root / "Track.mp3"
+            track.write_bytes(b"audio")
+            download_manager.record_download(
+                "https://youtu.be/abc", "Track", "Artist", track, index_root=root
+            )
+
+            original = Path.read_text
+            attempts = {"count": 0}
+
+            def flaky_read(path, *args, **kwargs):
+                attempts["count"] += 1
+                if attempts["count"] < 3:
+                    raise PermissionError(13, "transient sharing violation")
+                return original(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", flaky_read):
+                entries = download_manager.load_index(index_root=root)
+
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["url"], "https://youtu.be/abc")
+
+    def test_a_transient_replace_lock_is_retried(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            track = root / "Track.mp3"
+            track.write_bytes(b"audio")
+            original = Path.replace
+            attempts = {"count": 0}
+
+            def flaky_replace(path, target):
+                attempts["count"] += 1
+                if attempts["count"] < 3:
+                    raise PermissionError(5, "transient access denied")
+                return original(path, target)
+
+            with patch.object(Path, "replace", flaky_replace):
+                download_manager.record_download(
+                    "https://youtu.be/abc", "Track", "Artist", track, index_root=root
+                )
+
+            payload = json.loads(
+                (root / "dowflow_music_index.json").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(len(payload), 1)
+
     def test_manual_deletion_marks_the_entry_deleted(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

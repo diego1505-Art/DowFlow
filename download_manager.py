@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,6 +22,11 @@ from config import DOWNLOAD_FOLDER, DOWFLOW_COOKIES_DIR, get_data_root, get_down
 INDEX_FILENAME = "dowflow_music_index.json"
 STATUS_PRESENT = "present"
 STATUS_DELETED = "deleted"
+# Windows can briefly refuse a read or replace while an indexer or antivirus
+# scans the file. A bounded retry keeps that transient lock from looking like a
+# missing index, which used to make the next write drop every other entry.
+_INDEX_RETRY_ATTEMPTS = 4
+_INDEX_RETRY_DELAY = 0.05
 
 _LOCK = threading.RLock()
 _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -115,9 +121,24 @@ def _normalize_entry(item: dict) -> dict | None:
 
 
 def _read_index(path: Path) -> list[dict]:
+    text: str | None = None
+    for attempt in range(_INDEX_RETRY_ATTEMPTS):
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return []
+        except PermissionError:
+            if attempt == _INDEX_RETRY_ATTEMPTS - 1:
+                raise
+            time.sleep(_INDEX_RETRY_DELAY * (attempt + 1))
+        except OSError:
+            return []
+    if text is None:
+        return []
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        payload = json.loads(text)
+    except ValueError:
         return []
     if isinstance(payload, dict):
         payload = payload.get("tracks") or []
@@ -139,7 +160,14 @@ def _write_index(path: Path, entries: list[dict]) -> None:
         json.dumps(entries, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    temporary.replace(path)
+    for attempt in range(_INDEX_RETRY_ATTEMPTS):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if attempt == _INDEX_RETRY_ATTEMPTS - 1:
+                raise
+            time.sleep(_INDEX_RETRY_DELAY * (attempt + 1))
 
 
 def load_index(index_root: Path | None = None) -> list[dict]:

@@ -19,6 +19,8 @@ from dowflow_extension.settings import Settings
 from dowflow_extension.sources import SourceManager, SourceStore
 from dowflow_extension.sources.providers import (
     AllDebridProvider,
+    DebridError,
+    DebridPending,
     RealDebridProvider,
     TorBoxProvider,
 )
@@ -338,6 +340,40 @@ class SourceApiTests(unittest.TestCase):
             # A new app instance must read the same additive database.
             reopened = TestClient(create_app(settings, config_path=root / "config.json"))
             self.assertEqual(len(reopened.get("/api/sources").json()["sources"]), 1)
+
+    def test_resolve_maps_provider_failures_without_blocking_other_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = create_app(
+                Settings(
+                    db_path=root / "dowflow.db",
+                    sources_db_path=root / "sources.db",
+                    secret=b"test-secret",
+                    config_path=root / "config.json",
+                ),
+                config_path=root / "config.json",
+            )
+            client = TestClient(app)
+            manager = client.app.state.sources
+
+            cases = [
+                (DebridError("clé refusée", kind="auth"), 403, None),
+                (DebridError("quota", kind="rate_limit", retry_after=7), 429, "7"),
+                (DebridError("réseau", kind="network"), 503, None),
+                (DebridError("amont", kind="upstream"), 502, None),
+                (DebridPending("préparation", retry_after=3), 409, "3"),
+            ]
+            for exc, expected, retry_after in cases:
+                with self.subTest(exc=type(exc).__name__, status=expected):
+                    with patch.object(manager, "resolve", side_effect=exc):
+                        response = client.post("/api/sources/1/resolve", json={})
+                    self.assertEqual(response.status_code, expected)
+                    self.assertNotIn("secret-token", response.text.lower())
+                    if retry_after:
+                        self.assertEqual(response.headers.get("Retry-After"), retry_after)
+
+            # The failure is local to the resolve request; health remains usable.
+            self.assertEqual(client.get("/health").status_code, 200)
 
 
 if __name__ == "__main__":

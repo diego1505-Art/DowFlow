@@ -1033,7 +1033,13 @@ def _show_native_error(message: str) -> None:
 
 def _run_console_session(root: Path, frozen: bool) -> int:
     host = os.environ.get("DOWFLOW_HOST", "127.0.0.1")
-    port = int(os.environ.get("DOWFLOW_PORT", "5001"))
+    local_server = os.environ.get("DOWFLOW_LOCAL_SERVER", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    port = int(os.environ.get("DOWFLOW_PORT", "8765" if local_server else "5001"))
     probe_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     url = f"http://{probe_host}:{port}"
 
@@ -1079,11 +1085,12 @@ def _run_console_session(root: Path, frozen: bool) -> int:
             _write(line)
 
     if not existing_server:
-        command = (
-            [sys.executable, "--server"]
-            if frozen
-            else [sys.executable, str(root / "app.py")]
-        )
+        if frozen:
+            command = [sys.executable, "--server"]
+        elif local_server:
+            command = [sys.executable, "-m", "dowflow_local_server"]
+        else:
+            command = [sys.executable, str(root / "app.py")]
         environment = os.environ.copy()
         environment.update(
             {
@@ -1092,6 +1099,9 @@ def _run_console_session(root: Path, frozen: bool) -> int:
                 "PYTHONIOENCODING": "utf-8",
             }
         )
+        if local_server:
+            environment["DOWFLOW_LOCAL_SERVER"] = "1"
+            environment["DOWFLOW_LOCAL_SERVER_PORT"] = str(port)
         _augment_path_with_ffmpeg(environment)
         try:
             process = subprocess.Popen(

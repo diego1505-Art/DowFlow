@@ -13,10 +13,15 @@ export async function findDowflowBackend(): Promise<string | null> {
   const configured = process.env.DOWFLOW_BACKEND_URL?.trim();
   const candidates = configured
     ? [configured.replace(/\/$/, "")]
-    : Array.from(
-        { length: 10 },
-        (_, index) => `http://127.0.0.1:${5001 + index}`,
-      );
+    : [
+        // The central entry point is preferred when it is already running;
+        // otherwise the packaged Music backend keeps its historical port.
+        "http://127.0.0.1:8765",
+        ...Array.from(
+          { length: 10 },
+          (_, index) => `http://127.0.0.1:${5001 + index}`,
+        ),
+      ];
   // Probe the port that answered last time first: on a machine where DowFlow
   // runs on 5002+ every sync tick used to wait through ten 700 ms timeouts.
   const ordered = lastGoodOrigin

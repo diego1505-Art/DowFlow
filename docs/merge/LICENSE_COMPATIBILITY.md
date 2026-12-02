@@ -97,7 +97,7 @@ Si ces identités correspondent toutes à Diego, le relicenciement est cohérent
 - [x] `LICENSE` contient l'AGPL-3.0 complète.
 - [x] Le README indique AGPL-3.0-only.
 - [x] Le texte MIT de MediaFusion est présent (`third_party/licenses/MediaFusion-MIT.txt`).
-- [ ] La notice MIT d'Enhanced est présente si du code Enhanced est copié (aucun à ce stade).
+- [x] La notice MIT d'Enhanced est présente dans `third_party/licenses/Stremio-Enhanced-MIT.txt` ; les thèmes et le lanceur M2 sont des réimplémentations DowFlow, sans fichier Enhanced copié.
 - [x] La notice DMM est présente avec le commit source.
 - [x] Les modifications de fichiers tiers sont documentées.
 - [ ] La licence Liner est clarifiée par autorisation écrite ou le shell est remplacé. **Décision du 2 décembre 2026 : distribution publique de l'édition Music suspendue, aucune autorisation écrite au registre ; voir `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §2.**

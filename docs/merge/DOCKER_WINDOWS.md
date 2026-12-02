@@ -3,7 +3,9 @@
 > État au 2 décembre 2026. **Le sidecar n'a toujours pas été démarré sur cette
 > machine** : WSL2 et Docker Desktop ne sont pas installés. Les faits marqués
 > « vérifié » ci-dessous viennent du registre Docker Hub et du dépôt upstream
-> épinglé, pas d'un runtime local.
+> épinglé, pas d'un runtime local. La tentative d'installation du 2 décembre
+> 2026 a été refusée à l'étape d'élévation administrateur ; voir
+> `M3_MEDIAFUSION_STATUS.md`.
 
 ## 1. Constat machine
 

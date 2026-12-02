@@ -1,0 +1,126 @@
+# Matrice de réutilisation du code
+
+> Statut : audit terminé, **aucune intégration commencée**.  
+> Les colonnes « Phase » indiquent l'ordre recommandé, pas un travail réalisé.
+
+## Légende
+
+| Mode | Signification |
+|---|---|
+| **Natif** | Binaire ou service repris tel quel, avec sa licence |
+| **Adapter** | Interface ou couche fine écrite pour DowFlow |
+| **Porter** | Réécriture ciblée dans la stack DowFlow |
+| **Référence** | Comportement étudié, code non copié |
+| **Rejeter** | Ne pas réutiliser |
+
+## 1. MediaFusion
+
+| Composant | Chemin source | Licence | Mode | Destination DowFlow | Phase | Statut |
+|---|---|---|---|---|---|---|
+| API Rust | `backend/src/main.rs`, `routes/` | MIT | **Natif** | `services/mediafusion/` | 3 | Audité |
+| Worker Rust | `backend/src/bin/worker.rs`, `jobs/` | MIT | **Natif** | `services/mediafusion/` | 3 | Audité |
+| Scrapers | `backend/src/scrapers/` | MIT | **Natif via API** | Aucun portage | 3 | Audité |
+| Parseurs / filtres / tri | `backend/src/parser/` | MIT | **Natif via API** | Aucun portage | 3 | Audité |
+| Providers torrent/usenet | `backend/src/providers/` | MIT | **Natif via API** | Aucun portage | 3 | Audité |
+| Schéma PostgreSQL | `backend/migrations/` | MIT | **Natif** | Base dédiée | 3 | Audité |
+| Cache Redis | `backend/src/cache/` | MIT | **Natif** | Redis dédié | 3 | Audité |
+| Manifest / catalog / meta / stream | `backend/src/routes/` | MIT | **Adapter** | `dowflow_extension/engines/mediafusion/` | 3 | À écrire |
+| Frontend React | `clients/frontend/` | MIT | **Rejeter au lot 1** | Interface autonome | 6 | Audité |
+| Routes admin | `backend/src/routes/admin*.rs` | MIT | **Rejeter de l'exposition réseau** | Loopback only | 3 | Audité |
+
+### Contrat d'adaptateur
+
+```python
+class SearchEngine:
+    async def search(self, media, profile): ...
+    async def health(self): ...
+    async def configure(self, config): ...
+```
+
+L'adaptateur MediaFusion doit produire des flux compatibles avec le modèle DowFlow existant, sans coupier les credentials ni le cache.
+
+## 2. Debrid Media Manager
+
+| Composant | Chemin source | Licence | Mode | Destination DowFlow | Phase | Statut |
+|---|---|---|---|---|---|---|
+| Client Real-Debrid | `src/services/realDebrid.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/real_debrid.py` | 4 | Audité |
+| Client AllDebrid | `src/services/allDebrid.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/alldebrid.py` | 4 | Audité |
+| Client TorBox | `src/services/torbox.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/torbox.py` | 4 | Audité |
+| Client Premiumize | `src/services/premiumize.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/premiumize.py` | 4 | Audité |
+| Modèle `Available` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `sources/models.py` | 4 | Audité |
+| Modèle `AvailableFile` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `sources/models.py` | 4 | Audité |
+| Règle anti-doublon | `@@unique([imdbId, userId, hash])` | AGPL | **Réutiliser / adapter** | Contrainte DowFlow | 4 | Audité |
+| Logique `addMagnet` | `src/utils/addMagnet.ts` | AGPL | **Réutiliser / adapter** | `sources/imports.py` | 4 | Audité |
+| Repository Prisma | `src/services/repository.ts` | AGPL | **Adapter ciblé** | Requêtes DowFlow | 4 | Audité |
+| Addons Cast | `src/pages/api/stremio*/` | AGPL | **Réutiliser / adapter** | `services/dmm/` | 5 | Audité |
+| UI Next.js | `src/pages/`, `src/components/` | AGPL | **Rejeter** | UI DowFlow | — | Audité |
+| Tests Vitest | `src/**/*.test.ts` | AGPL | **Référence de cas limites** | Tests DowFlow | 4 | Audité |
+
+### Décision de licence
+
+DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La réutilisation du code DMM est autorisée, avec conservation des notices, du source et des modifications. Voir `LICENSE_COMPATIBILITY.md`.
+
+## 3. Stremio Enhanced
+
+| Composant | Chemin source | Licence | Mode | Destination DowFlow | Phase | Statut |
+|---|---|---|---|---|---|---|
+| Cycle de vie Electron | `src/main.ts` | MIT | **Référence** | `desktop/liner` existant | 2 | Audité |
+| Gestion de fenêtres | `src/main.ts` | MIT | **Référence** | `desktop/liner/electron` | 2 | Audité |
+| Preload / IPC | `src/preload/` | MIT | **Rejeter le modèle large** | Preload Liner + allowlist | 2 | Audité |
+| Plugins | `src/preload/ui/mod/modController.ts` | MIT | **Rejeter l'exécution** | `desktop/electron/plugins` isolé | 5 | Audité |
+| Marketplace | `src/core/ModManager.ts` | MIT | **Adapter le concept** | Registre signé | 5 | Audité |
+| Thèmes CSS | `src/preload/api/applyTheme.ts` | MIT | **Adapter avec sanitisation** | `desktop/renderer/themes` | 5 | Audité |
+| Discord RPC | `src/core/DiscordPresence.ts` | MIT | **Adapter** | Processus principal | 5 | Audité |
+| Streaming Server | `src/utils/StreamingServer.ts` | MIT | **Rejeter le doublon** | ServiceManager DowFlow | — | Audité |
+| Lecteurs externes | `src/main.ts` | MIT | **Adapter** | Service desktop | 5 | Audité |
+| Updater | `src/core/Updater.ts` | MIT | **Référence** | `electron-updater` Liner | 2 | Audité |
+| `_eval` | `src/utils/Helpers.ts` | MIT | **Rejeter** | Aucun équivalent | — | Audité |
+
+## 4. DowFlow existant
+
+| Composant | Chemin | Rôle | Décision |
+|---|---|---|---|
+| Unified Search | `dowflow_extension/core/unified.py` | Recherche parallèle, timeouts, cache | **Conserver**, étendre |
+| Smart Ranking | `dowflow_extension/core/ranking.py` | Résolution, HDR, langues, taille, fiabilité | **Conserver**, comparer à MediaFusion |
+| Reliability | `dowflow_extension/core/reliability.py` | Statistiques persistantes | **Conserver** |
+| Delivery Engine | `dowflow_extension/delivery/` | Direct, HTTP, HLS, tokens signés | **Conserver** |
+| Engine Registry | `dowflow_extension/engines/registry.py` | Registre des moteurs | **Étendre** |
+| ServiceManager | `dowflow_extension/service_manager.py` | Ports, santé, processus | **Étendre** |
+| SQLite | `dowflow.db` | Téléchargements, stratégies, méta | **Conserver**, migrations additives |
+| Fiabilité SQLite | `dowflow-reliability.db` | Statistiques | **Conserver** |
+| Bibliothèque | `film-library.json` | Bibliothèque Stremio | **Conserver** |
+| Electron Liner | `desktop/liner/` | Shell desktop sécurisé | **Consolider** |
+| UI Flask | `app.py`, `templates/`, `static/` | Interface actuelle | **Conserver au lot 1** |
+
+## 5. Composants à ne pas fusionner
+
+| Composant | Raison |
+|---|---|
+| Modèle de plugins Enhanced | Exécution arbitraire dans une page distante privilégiée |
+| Double Streaming Server | Conflit de processus et de ports |
+| Schéma Prisma complet DMM | 100+ modèles, MySQL, dépendances produit |
+| Routes admin MediaFusion exposées | Surface d'attaque inutile en local |
+| UI Next.js DMM | Stack et couplage |
+| Ancien serveur Python MediaFusion | Remplacé par Rust, ne plus réintroduire |
+
+## 6. Ordre de fusion recommandé
+
+1. **MediaFusion** : sidecar + adaptateur, sans toucher au cœur.
+2. **Electron** : consolidation Liner, fenêtre principale et services.
+3. **Sources** : modèles et providers, décision AGPL prise.
+4. **Plugins/thèmes** : hôte isolé, Marketplace, RPC.
+5. **UI** : migration progressive des écrans, sans big-bang.
+
+## 7. Règle de traçabilité
+
+Chaque composant repris doit avoir une entrée dans `docs/THIRD_PARTY_LOCK.md` avec :
+
+- URL et SHA ;
+- licence ;
+- version ;
+- fichiers modifiés ;
+- dépendances ajoutées ;
+- origine du composant ;
+- test de non-régression associé.
+
+Un composant sans entrée de verrouillage ne doit pas être distribué.

@@ -219,6 +219,8 @@ Cookie files contain account credentials. They are ignored by Git (`*_cookies.tx
 
 ## License
 
-DowFlow is distributed under the Apache-2.0 license. See [LICENSE](LICENSE).
+DowFlow is distributed under the GNU Affero General Public License v3.0 (**AGPL-3.0-only**). See [LICENSE](LICENSE).
+
+This means that if you run a modified version of DowFlow as a network service, users interacting with it must be able to obtain the corresponding source code.
 
 Comet remains a separate GPL-3.0 process and is not copied into DowFlow. WAStream and LooStream are MIT projects used as optional engines. No content source, debrid account or API key is shipped with DowFlow.

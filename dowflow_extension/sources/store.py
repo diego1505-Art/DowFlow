@@ -125,6 +125,9 @@ class SourceStore:
 
     def _initialize(self) -> None:
         with self._connect() as connection:
+            # WAL lets the FastAPI threadpool read while a resolve writes the
+            # files and links of another source. The mode is persistent.
+            connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS source_schema (
@@ -190,6 +193,20 @@ class SourceStore:
                 "INSERT OR REPLACE INTO source_schema(key, value) VALUES('version', ?)",
                 (str(SCHEMA_VERSION),),
             )
+
+    @staticmethod
+    def _require_source(connection: sqlite3.Connection, source_id: int) -> None:
+        """Check existence inside the caller's write transaction.
+
+        ``get_source`` opens its own connection; using it before a write left a
+        window where a concurrent delete turned the insert into a raw foreign
+        key error instead of SourceNotFound.
+        """
+        row = connection.execute(
+            "SELECT id FROM sources WHERE id = ?", (int(source_id),)
+        ).fetchone()
+        if row is None:
+            raise SourceNotFound("source introuvable")
 
     @staticmethod
     def _record(row: sqlite3.Row) -> SourceRecord:
@@ -350,9 +367,9 @@ class SourceStore:
         return cursor.rowcount > 0
 
     def replace_files(self, source_id: int, files: Iterable[dict[str, Any]]) -> int:
-        self.require_source(source_id)
         saved = 0
         with self._connect() as connection:
+            self._require_source(connection, source_id)
             for file in files:
                 if not isinstance(file, dict):
                     continue
@@ -419,6 +436,7 @@ class SourceStore:
         saved = 0
         now = time.time()
         with self._connect() as connection:
+            self._require_source(connection, source_id)
             for link in links:
                 if not isinstance(link, dict):
                     continue

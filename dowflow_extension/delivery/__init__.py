@@ -15,6 +15,7 @@ from .config import (
     ExtensionConfig,
     IntegrationsConfig,
     PreferencesConfig,
+    SourcesConfig,
     load_extension_config,
     save_extension_config,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "IntegrationsConfig",
     "PreferencesConfig",
     "ProxyTarget",
+    "SourcesConfig",
     "TargetTokenError",
     "load_extension_config",
     "make_target_token",

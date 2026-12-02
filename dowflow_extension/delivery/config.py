@@ -297,6 +297,70 @@ class IntegrationsConfig:
 
 
 @dataclass(frozen=True)
+class SourcesConfig:
+    """Optional native Source Manager (DMM-compatible concepts).
+
+    Tokens are stored in the local configuration file exactly like the existing
+    WAStream/LooStream Debrid keys.  They are never returned by the public API.
+    """
+
+    enabled: bool = False
+    provider: str = "realdebrid"
+    realdebrid_token: str = ""
+    alldebrid_token: str = ""
+    torbox_token: str = ""
+    timeout: float = 30.0
+
+    @classmethod
+    def from_mapping(
+        cls, data: Mapping[str, Any], *, fallback: "SourcesConfig | None" = None
+    ) -> "SourcesConfig":
+        base = fallback or cls()
+        if not isinstance(data, Mapping):
+            return base
+
+        def secret(name: str) -> str:
+            if name not in data:
+                return getattr(base, name)
+            value = data.get(name)
+            return "" if value is None else str(value).strip()
+
+        provider = str(data.get("provider", base.provider) or "").strip().lower()
+        aliases = {
+            "real-debrid": "realdebrid",
+            "rd": "realdebrid",
+            "all-debrid": "alldebrid",
+            "ad": "alldebrid",
+            "tor-box": "torbox",
+            "tb": "torbox",
+        }
+        provider = aliases.get(provider, provider)
+        if provider not in {"realdebrid", "alldebrid", "torbox"}:
+            provider = base.provider
+        return cls(
+            enabled=_as_bool(data.get("enabled"), base.enabled),
+            provider=provider,
+            realdebrid_token=secret("realdebrid_token"),
+            alldebrid_token=secret("alldebrid_token"),
+            torbox_token=secret("torbox_token"),
+            timeout=_as_float(data.get("timeout"), base.timeout, 5.0, 120.0),
+        )
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "provider": self.provider,
+            "realdebrid_configured": bool(self.realdebrid_token),
+            "alldebrid_configured": bool(self.alldebrid_token),
+            "torbox_configured": bool(self.torbox_token),
+            "timeout": self.timeout,
+        }
+
+    def to_mapping(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class EngineConfig:
     """Connection settings for one independent Stremio engine.
 
@@ -605,6 +669,7 @@ class ExtensionConfig:
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
     engines: EnginesConfig = field(default_factory=EnginesConfig)
+    sources: SourcesConfig = field(default_factory=SourcesConfig)
     preferences: PreferencesConfig = field(default_factory=PreferencesConfig)
     load_error: str = ""
 
@@ -615,11 +680,13 @@ class ExtensionConfig:
         delivery_data = data.get("delivery", {})
         integrations_data = data.get("integrations", {})
         engines_data = data.get("engines", {})
+        sources_data = data.get("sources", {})
         preferences_data = data.get("preferences", {})
         return cls(
             delivery=DeliveryConfig.from_mapping(delivery_data),
             integrations=IntegrationsConfig.from_mapping(integrations_data),
             engines=EnginesConfig.from_mapping(engines_data),
+            sources=SourcesConfig.from_mapping(sources_data),
             preferences=PreferencesConfig.from_mapping(preferences_data),
         )
 
@@ -628,6 +695,7 @@ class ExtensionConfig:
             "delivery": self.delivery.public_dict(),
             "integrations": self.integrations.public_dict(),
             "engines": self.engines.public_dict(),
+            "sources": self.sources.public_dict(),
             "preferences": self.preferences.public_dict(),
         }
 
@@ -636,6 +704,7 @@ class ExtensionConfig:
             "delivery": self.delivery.to_mapping(),
             "integrations": self.integrations.to_mapping(),
             "engines": self.engines.to_mapping(),
+            "sources": self.sources.to_mapping(),
             "preferences": self.preferences.to_mapping(),
         }
 

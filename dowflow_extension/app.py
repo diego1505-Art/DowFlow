@@ -50,6 +50,7 @@ from .delivery import (
     ExtensionConfig,
     IntegrationsConfig,
     PreferencesConfig,
+    SourcesConfig,
     TargetTokenError,
     load_extension_config,
     save_extension_config,
@@ -70,6 +71,14 @@ from .engines.setup import (
 from .security import TokenError, make_token, parse_token
 from .service_manager import ServiceManager
 from .settings import Settings, load_settings
+from .sources import (
+    DebridError,
+    DebridPending,
+    SourceManager,
+    SourceNotFound,
+    SourceValidationError,
+)
+from .sources.page import SOURCES_PAGE
 
 LOGGER = logging.getLogger("dowflow_extension")
 ICON_PATH = Path(__file__).resolve().parent / "static" / "icon.png"
@@ -286,6 +295,20 @@ $load_error_html
     <p class="small">MediaFusion est un addon Rust indépendant (API + worker, PostgreSQL + Redis). Il écoute sur <code>8010</code> et n'est pas lancé par DowFlow. Pour un profil utilisateur, colle l'URL complète <code>http://127.0.0.1:8010/&lt;secret&gt;/manifest.json</code> ; DowFlow conserve le préfixe secret et ne stocke aucun compte MediaFusion.</p>
   </details>
 
+  <details class="engine-config"><summary>Source Manager DMM — magnets, collections, débridage</summary>
+    <div class="row">
+      <div><label for="sources_provider">Débrideur par défaut</label><select id="sources_provider" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">$sources_provider_options</select></div>
+      <div><label for="sources_timeout">Timeout Debrid (s)</label><input type="number" id="sources_timeout" min="5" max="120" value="$sources_timeout"></div>
+    </div>
+    <div class="row">
+      <div><label for="sources_realdebrid_token">Clé Real-Debrid</label><input type="password" id="sources_realdebrid_token" value="" autocomplete="new-password" placeholder="$sources_realdebrid_state"></div>
+      <div><label for="sources_alldebrid_token">Clé AllDebrid</label><input type="password" id="sources_alldebrid_token" value="" autocomplete="new-password" placeholder="$sources_alldebrid_state"></div>
+      <div><label for="sources_torbox_token">Clé TorBox</label><input type="password" id="sources_torbox_token" value="" autocomplete="new-password" placeholder="$sources_torbox_state"></div>
+    </div>
+    <div class="check"><input type="checkbox" id="sources_enabled" $sources_enabled_checked><label for="sources_enabled">Activer le Source Manager local</label></div>
+    <p class="small">Stockage SQLite séparé (<code>dowflow-sources.db</code>) : magnets, déduplication par infohash, fichiers, liens débridés et collections. Aucun compte DMM ni MySQL n'est requis. <a href="/sources">Ouvrir le Source Manager</a></p>
+  </details>
+
   <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
 </details>
 
@@ -432,6 +455,14 @@ document.getElementById('save-button').addEventListener('click', async function 
     keyless: {enabled: checked('keyless_enabled'), url: val('keyless_url'), priority: Number(val('keyless_priority')), timeout: Number(val('keyless_timeout'))},
     mediafusion: {enabled: checked('mediafusion_enabled'), url: val('mediafusion_url'), priority: Number(val('mediafusion_priority')), timeout: Number(val('mediafusion_timeout'))}
   };
+  const sources = {
+    enabled: checked('sources_enabled'),
+    provider: val('sources_provider'),
+    timeout: Number(val('sources_timeout'))
+  };
+  if (val('sources_realdebrid_token')) sources.realdebrid_token = val('sources_realdebrid_token');
+  if (val('sources_alldebrid_token')) sources.alldebrid_token = val('sources_alldebrid_token');
+  if (val('sources_torbox_token')) sources.torbox_token = val('sources_torbox_token');
   const preferences = {
     search_profile: val('search_profile'),
     preferred_quality: val('preferred_quality'),
@@ -462,6 +493,9 @@ document.getElementById('save-button').addEventListener('click', async function 
     integrations.tmdb_api_key = '';
     integrations.aiostreams_api_key = '';
     integrations.trakt_client_id = '';
+    sources.realdebrid_token = '';
+    sources.alldebrid_token = '';
+    sources.torbox_token = '';
   } else {
     if (val('mediaflow_api_password')) { delivery.mediaflow_api_password = val('mediaflow_api_password'); }
     if (val('tmdb_api_key')) { integrations.tmdb_api_key = val('tmdb_api_key'); }
@@ -474,7 +508,7 @@ document.getElementById('save-button').addEventListener('click', async function 
     const response = await fetch('/api/config', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({delivery: delivery, integrations: integrations, engines: engines, preferences: preferences})
+      body: JSON.stringify({delivery: delivery, integrations: integrations, engines: engines, sources: sources, preferences: preferences})
     });
     const data = await response.json();
     if (!response.ok) {
@@ -969,6 +1003,7 @@ def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
     )
     app.state.unified.update(app.state.engines, config.preferences)
     app.state.delivery.update_config(config.delivery)
+    app.state.sources.update_config(config.sources)
 
 
 def _allowed_origins(settings: Settings) -> set[str]:
@@ -993,6 +1028,31 @@ def _require_own_origin(request: Request, settings: Settings) -> None:
     origin = request.headers.get("origin")
     if origin and origin.rstrip("/") not in _allowed_origins(settings):
         raise HTTPException(status_code=403, detail="origine non autorisée")
+
+
+def _raise_source_error(exc: Exception) -> None:
+    if isinstance(exc, SourceNotFound):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, DebridPending):
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+            headers={"Retry-After": str(max(1, exc.retry_after))},
+        ) from exc
+    if isinstance(exc, DebridError):
+        if exc.kind == "auth":
+            status = 403
+        elif exc.kind == "rate_limit":
+            status = 429
+        elif exc.kind == "network":
+            status = 503
+        else:
+            status = 502
+        headers = {"Retry-After": str(max(1, exc.retry_after))} if exc.retry_after else None
+        raise HTTPException(status_code=status, detail=str(exc), headers=headers) from exc
+    if isinstance(exc, SourceValidationError):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise exc
 
 
 def _raise_proxy_error(exc: Exception) -> None:
@@ -1056,11 +1116,15 @@ def create_app(
         configuration.delivery,
         reliability=app.state.reliability,
     )
+    app.state.sources = SourceManager(
+        settings.resolved_sources_db_path,
+        configuration.sources,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
         allow_credentials=False,
-        allow_methods=["GET", "HEAD", "OPTIONS"],
+        allow_methods=["GET", "HEAD", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
         # Stremio Web (https://web.stremio.com) reaches the local addon over
         # HTTP; Chromium sends a Private Network Access preflight.
@@ -1317,6 +1381,7 @@ def create_app(
         delivery_payload = payload.get("delivery", {})
         integrations_payload = payload.get("integrations", {})
         engines_payload = payload.get("engines", {})
+        sources_payload = payload.get("sources", {})
         preferences_payload = payload.get("preferences", {})
         if not all(
             isinstance(section, dict)
@@ -1324,12 +1389,13 @@ def create_app(
                 delivery_payload,
                 integrations_payload,
                 engines_payload,
+                sources_payload,
                 preferences_payload,
             )
         ):
             raise HTTPException(
                 status_code=400,
-                detail="sections delivery/integrations/engines/preferences invalides",
+                detail="sections delivery/integrations/engines/sources/preferences invalides",
             )
 
         current: ExtensionConfig = request.app.state.extension_config
@@ -1343,6 +1409,9 @@ def create_app(
                 ),
                 engines=EnginesConfig.from_mapping(
                     engines_payload, fallback=current.engines
+                ),
+                sources=SourcesConfig.from_mapping(
+                    sources_payload, fallback=current.sources
                 ),
                 preferences=PreferencesConfig.from_mapping(
                     preferences_payload, fallback=current.preferences
@@ -1365,6 +1434,202 @@ def create_app(
                 "backup": str(backup) if backup else None,
             },
             headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/sources/status")
+    async def api_sources_status(request: Request):
+        manager: SourceManager = request.app.state.sources
+        return JSONResponse(
+            manager.status(),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/sources")
+    async def api_sources(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            sources = await asyncio.to_thread(
+                manager.list_sources,
+                query=request.query_params.get("q", ""),
+                collection_id=(
+                    int(request.query_params["collection_id"])
+                    if request.query_params.get("collection_id")
+                    else None
+                ),
+                limit=int(request.query_params.get("limit", "200")),
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"sources": sources, "stats": manager.store.stats()},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/sources")
+    async def api_sources_add(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request)
+        text = payload.get("text", payload.get("hashes", payload.get("magnet", "")))
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(status_code=400, detail="texte de sources requis")
+        if len(text) > 200_000:
+            raise HTTPException(status_code=400, detail="import trop volumineux")
+        provider = payload.get("provider", "")
+        try:
+            result = await asyncio.to_thread(
+                manager.add_text,
+                text,
+                provider=provider if isinstance(provider, str) else "",
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/sources/{source_id}")
+    async def api_source_detail(source_id: int, request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            source = await asyncio.to_thread(manager.get_source, source_id)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(source, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/sources/{source_id}")
+    async def api_source_delete(source_id: int, request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            deleted = await asyncio.to_thread(manager.delete_source, source_id)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="source introuvable")
+        return JSONResponse({"deleted": True}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/sources/{source_id}/links")
+    async def api_source_links(source_id: int, request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            links = await asyncio.to_thread(
+                manager.links,
+                source_id,
+                provider=request.query_params.get("provider", ""),
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"links": links},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/sources/{source_id}/resolve")
+    async def api_source_resolve(source_id: int, request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="objet JSON attendu")
+        provider = payload.get("provider", "")
+        try:
+            result = await asyncio.to_thread(
+                manager.resolve,
+                source_id,
+                provider=provider if isinstance(provider, str) else "",
+            )
+        except (DebridError, ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/collections")
+    async def api_collections(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            collections = await asyncio.to_thread(manager.collections)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"collections": collections},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/collections")
+    async def api_collection_create(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request)
+        name = payload.get("name", "")
+        description = payload.get("description", "")
+        if not isinstance(name, str):
+            raise HTTPException(status_code=400, detail="nom de collection invalide")
+        try:
+            collection, created = await asyncio.to_thread(
+                manager.create_collection,
+                name,
+                description if isinstance(description, str) else "",
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"collection": collection, "created": created},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.delete("/api/collections/{collection_id}")
+    async def api_collection_delete(collection_id: int, request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            deleted = await asyncio.to_thread(manager.delete_collection, collection_id)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="collection introuvable")
+        return JSONResponse({"deleted": True}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/collections/{collection_id}/sources")
+    async def api_collection_add(collection_id: int, request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request)
+        try:
+            source_id = int(payload.get("source_id"))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="source_id requis") from exc
+        try:
+            added = await asyncio.to_thread(
+                manager.add_to_collection, collection_id, source_id
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"collection_id": collection_id, "source_id": source_id, "added": added},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.delete("/api/collections/{collection_id}/sources/{source_id}")
+    async def api_collection_remove(
+        collection_id: int, source_id: int, request: Request
+    ):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            removed = await asyncio.to_thread(
+                manager.remove_from_collection, collection_id, source_id
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        if not removed:
+            raise HTTPException(status_code=404, detail="association introuvable")
+        return JSONResponse(
+            {"removed": True}, headers={"Cache-Control": "no-store"}
         )
 
     @app.get("/api/engines")
@@ -1710,6 +1975,7 @@ def create_app(
         delivery = public["delivery"]
         integrations = public["integrations"]
         engines = public["engines"]
+        sources = public["sources"]
         preferences = public["preferences"]
         async def _service_snapshot() -> dict:
             if not preferences["monitoring_enabled"]:
@@ -1847,6 +2113,27 @@ def create_app(
             mediafusion_url=html.escape(engines["mediafusion"]["url"]),
             mediafusion_priority=engines["mediafusion"]["priority"],
             mediafusion_timeout=engines["mediafusion"]["timeout"],
+            sources_enabled_checked=_checked(sources["enabled"]),
+            sources_provider_options=_option_rows(
+                ("realdebrid", "alldebrid", "torbox"),
+                str(sources.get("provider") or "realdebrid"),
+            ),
+            sources_timeout=sources["timeout"],
+            sources_realdebrid_state=(
+                "clé enregistrée"
+                if sources.get("realdebrid_configured")
+                else "clé non configurée"
+            ),
+            sources_alldebrid_state=(
+                "clé enregistrée"
+                if sources.get("alldebrid_configured")
+                else "clé non configurée"
+            ),
+            sources_torbox_state=(
+                "clé enregistrée"
+                if sources.get("torbox_configured")
+                else "clé non configurée"
+            ),
             engine_rows=_engine_rows(
                 configuration,
                 engine_statuses,
@@ -1945,6 +2232,13 @@ def create_app(
             diag_config_path=html.escape(str(request.app.state.config_path)),
         )
         return HTMLResponse(page)
+
+    @app.get("/sources", response_class=HTMLResponse)
+    async def sources_page() -> HTMLResponse:
+        return HTMLResponse(
+            SOURCES_PAGE.replace("$version", html.escape(__version__)),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/configure", response_class=HTMLResponse)
     async def configure(request: Request) -> HTMLResponse:

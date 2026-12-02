@@ -4,7 +4,7 @@
 
 | Élément | État au 2 décembre 2026 |
 |---|---|
-| DowFlow de référence | `f6af287`, 241 tests passés / 0 échec après isolation du test moteur |
+| DowFlow de référence | `f6af287`, puis 255 tests passés après MediaFusion et Source Manager |
 | Audit des trois dépôts | Réalisé |
 | MediaFusion | `cargo check` API + worker : **succès** (10 min 37 s) |
 | Enhanced | TypeScript : **succès, 0 erreur** |
@@ -12,7 +12,7 @@
 | Runtime MediaFusion | Préparé (Compose, port 8010), non démarré (Docker/PostgreSQL/Redis absents) |
 | Runtime DMM | Non testé (MySQL absent) |
 | Runtime Enhanced | Non testé (libmpv natif, Stremio Web) |
-| Intégration DowFlow | **MediaFusion** : moteur + sidecar ; **Electron** : shell Liner + réglage always-on-top ; DMM : à venir |
+| Intégration DowFlow | **MediaFusion** : moteur + sidecar ; **Electron** : shell Liner + réglage always-on-top ; **DMM** : Source Manager natif (providers simulés) |
 
 Le Milestone 1 est un audit. Il ne produit pas de code de fusion.
 
@@ -132,6 +132,11 @@ Les durées sont des ordres de grandeur pour une personne, pas un engagement.
 
 ## 7. M4 — Sources Debrid
 
+> Implémenté le 2 décembre 2026 : `dowflow_extension/sources/` (SQLite additif,
+> parsing magnets, Real-Debrid/AllDebrid/TorBox, collections, API et page
+> `/sources`). Les providers sont testés sur réponses simulées ; aucun compte
+> réel n'a été appelé. Voir `docs/merge/DMM_SOURCE_MANAGER.md`.
+
 ### Prérequis
 
 Décision M0 prise : DowFlow est AGPL-3.0-only. Le code DMM peut être réutilisé et adapté, avec notices, source et documentation des modifications.
@@ -162,10 +167,10 @@ Décision M0 prise : DowFlow est AGPL-3.0-only. Le code DMM peut être réutilis
 ### Critères de sortie
 
 - [ ] Un compte réel peut être connecté et testé.
-- [ ] Un magnet est ajouté, listé, résolu et supprimé.
-- [ ] Aucun doublon pour un même hash.
-- [ ] Les données survivent à un redémarrage.
-- [ ] La licence est conforme.
+- [x] Un magnet est ajouté, listé, résolu (provider simulé) et supprimé.
+- [x] Aucun doublon pour un même hash.
+- [x] Les données survivent à un redémarrage de l'application.
+- [x] La licence et les notices sont conformes (AGPL-3.0-only).
 
 ## 8. M5 — Plugins, thèmes, RPC
 

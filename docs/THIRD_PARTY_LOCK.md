@@ -55,12 +55,12 @@
 | Modèles Prisma | 100+ |
 | Fichiers de test | 964 |
 | Port documenté | 3000 |
-| Composants prévus | Réutilisation possible sous AGPL-3.0-only |
-| Modifications DowFlow | Aucune |
-| Tests réalisés | Aucun test unitaire complet |
-| Tests non réalisés | MySQL, comptes Debrid, addons Cast, runtime |
+| Composants utilisés | Parsing magnets, providers Real-Debrid/AllDebrid/TorBox, déduplication, collections |
+| Modifications DowFlow | `dowflow_extension/sources/`, API `/api/sources`, page `/sources` ; notice `sources/NOTICE` |
+| Tests réalisés | 10 tests Source Manager, providers simulés, API et persistance ; suite complète 255 passés |
+| Tests non réalisés | Appels réels aux comptes Debrid, MySQL DMM, addons Cast, runtime Next.js |
 
-**Obligations :** DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La copie ou l'adaptation de DMM est compatible ; conserver les notices, fournir le source et respecter la clause réseau. Voir `docs/merge/LICENSE_COMPATIBILITY.md`.
+**Obligations :** DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La copie ou l'adaptation de DMM est compatible ; conserver les notices, fournir le source et respecter la clause réseau. Le code adapté est documenté dans `docs/merge/DMM_SOURCE_MANAGER.md` et `dowflow_extension/sources/NOTICE`. Voir aussi `docs/merge/LICENSE_COMPATIBILITY.md`.
 
 ### 2.3 Stremio Enhanced
 

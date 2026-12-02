@@ -1,0 +1,34 @@
+DowFlow Source Manager
+======================
+
+This package adapts behaviour and small modules from Debrid Media Manager:
+
+  Project: Debrid Media Manager
+  Repository: https://github.com/debridmediamanager/debrid-media-manager
+  Commit: 8175e547adbc79b1915bbc26120213640ac78346
+  Version: 4.0.1
+  License: GNU Affero General Public License v3.0 only (AGPL-3.0-only)
+  Copyright: Debrid Media Manager contributors
+
+Adapted files and behaviour:
+
+  src/utils/extractHashes.ts
+    -> dowflow_extension/sources/torrents.py
+    Python translation of magnet/hash extraction, base32 BTIH normalization,
+    deduplication and magnet metadata preservation.
+
+  src/services/realDebrid.ts
+  src/services/allDebrid.ts
+  src/services/torbox.ts
+    -> dowflow_extension/sources/providers.py
+    Reduced server-side flows: add magnet, read files, unlock links.  The DMM
+    rate limiters, client observability, proxy and UI layers are not copied.
+
+DowFlow changes: new SQLite source/collection store, a local HTTP API, and
+optional provider tokens configured in DowFlow.  DowFlow as a whole is
+distributed under AGPL-3.0-only.  The DMM copyright notice above is preserved;
+no copyright notice from the upstream project was removed.
+
+The upstream LICENSE text is included in the DowFlow repository at LICENSE.
+DMM's own LICENSE file remains available in the audited checkout and upstream
+repository.

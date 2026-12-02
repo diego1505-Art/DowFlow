@@ -1,6 +1,6 @@
 # DowFlow V16
 
-DowFlow is a Windows desktop application for downloading, organizing and playing videos and music locally. It also runs a complete local Stremio stack: a bundled Stremio Web build, the Comet torrent engine, and a single local addon named **DowFlow Ultimate** that merges four stream engines with the catalog of files DowFlow has downloaded.
+DowFlow is a Windows desktop application for downloading, organizing and playing videos and music locally. It also runs a complete local Stremio stack: a bundled Stremio Web build, the Comet torrent engine, and a single local addon named **DowFlow Ultimate** that merges five stream engines with the catalog of files DowFlow has downloaded.
 
 Use DowFlow only for personal purposes and with content you have the right to download, play and keep.
 
@@ -10,7 +10,8 @@ Use DowFlow only for personal purposes and with content you have the right to do
 - Falls back to a Playwright browser extractor for sites that do not expose a direct stream.
 - Keeps a SQLite history and exposes it to Stremio: downloaded movies and episodes appear in a **DowFlow downloads** catalog with direct playback.
 - Opens **Movies / Series** in the native window: the bundled Stremio Web fork, its Streaming Server, Comet and the DowFlow addon are started together.
-- Publishes one Stremio addon, **DowFlow Ultimate**, which aggregates Comet, WAStream, LooStream and Keyless local, deduplicates and ranks their streams, and remains usable when one engine is down.
+- Publishes one Stremio addon, **DowFlow Ultimate**, which aggregates Comet, WAStream, LooStream, Keyless local and MediaFusion, deduplicates and ranks their streams, and remains usable when one engine is down.
+- Provides an optional native **Source Manager** (DMM-compatible concepts): magnet/hash import, infohash deduplication, collections and Debrid resolution through Real-Debrid, AllDebrid or TorBox.
 - Delivers streams through Direct, a local HTTP proxy (Range), a local HLS proxy, or an optional MediaFlow adapter.
 - Runs **DowFlow Music** (Liner) from the same menu.
 - Ships a Windows launcher and per-edition installers.
@@ -29,6 +30,7 @@ Everything binds to loopback only. No DowFlow service is exposed on the LAN by d
 | Comet | 8000 | `film_service` or the service manager | Main torrent engine (separate GPL process) |
 | WAStream (optional) | 7000 | The addon / service manager | External DDL engine |
 | LooStream (optional) | 7002 | The addon / service manager | External streaming engine (Node.js) |
+| MediaFusion (optional) | 8010 | The user / service manager | Rust API + worker, PostgreSQL + Redis sidecar |
 | MediaFlow (optional) | 8888 | The user | Optional delivery adapter |
 
 The Movies / Series stack needs the local `films/stremio-web` checkout and the Stremio Streaming Server folder. `films/` is ignored by Git; set `DOWFLOW_STREMIO_WEB_DIR` to use another checkout. Without them, the Movies window shows an explicit boot error instead of a black page.
@@ -90,6 +92,7 @@ There is no separate dashboard: `/configure` is the single administration page, 
 | **WAStream** | Optional | Source domain, debrid API key and a TMDB token |
 | **LooStream** | Optional | Nickname; a TMDB key unlocks identifier-based sources |
 | **Keyless local** | Enabled | Nothing: public `apibay` index, no key and no Docker |
+| **MediaFusion** | Optional | Local MediaFusion 6.2.0 on `127.0.0.1:8010`, PostgreSQL and Redis |
 
 Every engine is independent. A slow or stopped engine never blocks the others: responses are partial, ranked and deduplicated. The default result cap is 120 streams, with a global timeout, per-engine timeouts, a first-result grace period and a small TTL cache.
 
@@ -104,6 +107,16 @@ Every engine is independent. A slow or stopped engine never blocks the others: r
 | `KEYLESS_PORT` / `KEYLESS_LIMIT` / `KEYLESS_CACHE_TTL` | `7010` / `120` / `600` | Bind, result cap, cache seconds |
 
 Start it directly with `python -m keyless_core`; diagnose it on `http://127.0.0.1:7010/health`.
+
+### Source Manager (optional)
+
+The Source Manager is local and disabled by default. Enable it in
+`/configure`, choose a Debrid provider and add its key, then open
+`http://127.0.0.1:8090/sources` to paste magnets or SHA-1 hashes. Sources are
+deduplicated by infohash and stored in the separate
+`data/dowflow-sources.db`; `dowflow.db` and the Stremio library are never
+migrated. Collections, file lists and unlocked links are local. A `.torrent`
+file upload, Premiumize and the DMM Cast addons are not implemented yet.
 
 ### Local catalog
 

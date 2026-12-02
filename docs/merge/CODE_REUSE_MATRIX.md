@@ -1,7 +1,7 @@
 # Matrice de réutilisation du code
 
-> Statut : audit terminé, **intégration MediaFusion commencée**.
-> Les colonnes « Phase » indiquent l'ordre recommandé.
+> Statut : audit terminé, **MediaFusion, Electron et Source Manager DMM
+> intégrés ou commencés**. Les colonnes « Phase » indiquent l'ordre recommandé.
 
 ## Légende
 
@@ -43,18 +43,23 @@ L'adaptateur MediaFusion doit produire des flux compatibles avec le modèle DowF
 
 | Composant | Chemin source | Licence | Mode | Destination DowFlow | Phase | Statut |
 |---|---|---|---|---|---|---|
-| Client Real-Debrid | `src/services/realDebrid.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/real_debrid.py` | 4 | Audité |
-| Client AllDebrid | `src/services/allDebrid.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/alldebrid.py` | 4 | Audité |
-| Client TorBox | `src/services/torbox.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/torbox.py` | 4 | Audité |
-| Client Premiumize | `src/services/premiumize.ts` | AGPL | **Réutiliser / adapter** | `sources/providers/premiumize.py` | 4 | Audité |
-| Modèle `Available` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `sources/models.py` | 4 | Audité |
-| Modèle `AvailableFile` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `sources/models.py` | 4 | Audité |
-| Règle anti-doublon | `@@unique([imdbId, userId, hash])` | AGPL | **Réutiliser / adapter** | Contrainte DowFlow | 4 | Audité |
-| Logique `addMagnet` | `src/utils/addMagnet.ts` | AGPL | **Réutiliser / adapter** | `sources/imports.py` | 4 | Audité |
-| Repository Prisma | `src/services/repository.ts` | AGPL | **Adapter ciblé** | Requêtes DowFlow | 4 | Audité |
-| Addons Cast | `src/pages/api/stremio*/` | AGPL | **Réutiliser / adapter** | `services/dmm/` | 5 | Audité |
-| UI Next.js | `src/pages/`, `src/components/` | AGPL | **Rejeter** | UI DowFlow | — | Audité |
-| Tests Vitest | `src/**/*.test.ts` | AGPL | **Référence de cas limites** | Tests DowFlow | 4 | Audité |
+| Client Real-Debrid | `src/services/realDebrid.ts` | AGPL | **Réutiliser / adapter** | `dowflow_extension/sources/providers.py` | 4 | Intégré, test simulé |
+| Client AllDebrid | `src/services/allDebrid.ts` | AGPL | **Réutiliser / adapter** | `dowflow_extension/sources/providers.py` | 4 | Intégré, test simulé |
+| Client TorBox | `src/services/torbox.ts` | AGPL | **Réutiliser / adapter** | `dowflow_extension/sources/providers.py` | 4 | Intégré, test simulé |
+| Client Premiumize | `src/services/premiumize.ts` | AGPL | **Réutiliser / adapter** | Non intégré | 4 | Audité |
+| Modèle `Available` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `dowflow_extension/sources/store.py` | 4 | Adapté (schéma simplifié) |
+| Modèle `AvailableFile` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `source_files` SQLite | 4 | Adapté (schéma simplifié) |
+| Règle anti-doublon | `@@unique([imdbId, userId, hash])` | AGPL | **Réutiliser / adapter** | `sources.infohash UNIQUE` | 4 | Intégré et testé |
+| Logique `addMagnet` | `src/services/realDebrid.ts` | AGPL | **Réutiliser / adapter** | `manager.py` + `torrents.py` | 4 | Intégré, test simulé |
+| Repository Prisma | `src/services/repository.ts` | AGPL | **Adapter ciblé** | Requêtes SQLite DowFlow | 4 | Intégré |
+| Addons Cast | `src/pages/api/stremio*/` | AGPL | **Réutiliser / adapter** | Non intégré | 5 | Audité |
+| UI Next.js | `src/pages/`, `src/components/` | AGPL | **Rejeter** | UI DowFlow `/sources` | — | Audité |
+| Tests Vitest | `src/**/*.test.ts` | AGPL | **Référence de cas limites** | `test/test_source_manager.py` | 4 | Référence utilisée |
+
+État au 2 décembre 2026 : le Source Manager natif est dans
+`dowflow_extension/sources/` ; il ne copie ni l'UI Next.js ni le schéma MySQL.
+La notice `sources/NOTICE` conserve la provenance AGPL. Les appels réels aux
+providers restent à effectuer.
 
 ### Décision de licence
 

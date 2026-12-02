@@ -12,7 +12,7 @@
 
 DMM est publié sous **AGPL-3.0-only**. DowFlow est désormais sous **AGPL-3.0-only**. L'intégration du code DMM est donc possible sous la licence AGPL, sans relicenciement Apache-2.0. L'autorisation de relicenciement sous Apache-2.0 n'est plus nécessaire.
 
-Aucun code DMM n'a encore été copié dans DowFlow à la date de ce registre.
+Depuis le 2 décembre 2026, le Source Manager DowFlow adapte sous AGPL les modules de parsing et les flux Debrid de DMM. La provenance est consignée dans `docs/merge/DMM_SOURCE_MANAGER.md` et `dowflow_extension/sources/NOTICE`. Cette adaptation ne dépend pas du document de relicence Apache.
 
 ### Document reçu
 

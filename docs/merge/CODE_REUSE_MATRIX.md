@@ -50,6 +50,8 @@ L'adaptateur MediaFusion doit produire des flux compatibles avec le modèle DowF
 | Modèle `Available` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `dowflow_extension/sources/store.py` | 4 | Adapté (schéma simplifié) |
 | Modèle `AvailableFile` | `prisma/schema.prisma` | AGPL | **Réutiliser / adapter** | `source_files` SQLite | 4 | Adapté (schéma simplifié) |
 | Règle anti-doublon | `@@unique([imdbId, userId, hash])` | AGPL | **Réutiliser / adapter** | `sources.infohash UNIQUE` | 4 | Intégré et testé |
+| Import `.torrent` | `src/utils/extractHashes.ts` / upload DMM | AGPL | **Adapter** | `sources/torrents.py` (`parse_torrent_bytes`) | 4 | **Infohash v1 exact, testé ; pas d'upload binaire au provider** |
+| Recherche de fichiers | repository DMM | AGPL | **Adapter** | `sources/store.py` | 4 | **Chemins de fichiers inclus dans la recherche** |
 | Logique `addMagnet` | `src/services/realDebrid.ts` | AGPL | **Réutiliser / adapter** | `manager.py` + `torrents.py` | 4 | Intégré, test simulé |
 | Repository Prisma | `src/services/repository.ts` | AGPL | **Adapter ciblé** | Requêtes SQLite DowFlow | 4 | Intégré |
 | Addons Cast | `src/pages/api/stremio*/` | AGPL | **Réutiliser / adapter** | Non intégré | 5 | Audité |

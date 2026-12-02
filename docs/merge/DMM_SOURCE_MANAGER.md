@@ -72,6 +72,7 @@ Toutes les routes sont servies par l'addon loopback existant (8090).
 | GET | `/api/sources/status` | état, provider, statistiques |
 | GET | `/api/sources?q=&collection_id=` | liste filtrée |
 | POST | `/api/sources` | import `{"text": "...magnet/hash...", "provider": "..."}` |
+| POST | `/api/sources/torrent` | import binaire `.torrent` (`application/x-bittorrent`) |
 | GET | `/api/sources/{id}` | fichiers et liens |
 | DELETE | `/api/sources/{id}` | suppression en cascade |
 | POST | `/api/sources/{id}/resolve` | débridage, écrit fichiers et liens |
@@ -117,8 +118,8 @@ l'interface est la voie normale. Aucun secret n'est journalisé.
 
 ## 7. Limites et suite
 
-- Pas encore d'upload de fichier `.torrent` ; magnets et hashes SHA-1 sont pris
-  en charge.
+- Import `.torrent` v1 pris en charge : le fichier est parsé et converti en magnet ; aucun binaire n'est envoyé au provider.
+- Recherche dans les chemins de fichiers, pas seulement dans le nom de source.
 - Pas de Premiumize, Debrid-Link, Offcloud, Easynews, Put.io.
 - Pas de synchronisation de la bibliothèque DMM ni des addons Cast.
 - Pas de reprise automatique après `409` (le client peut réessayer ; l'API

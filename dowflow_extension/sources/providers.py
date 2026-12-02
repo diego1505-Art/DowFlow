@@ -107,6 +107,7 @@ class DebridProvider:
         url: str,
         *,
         data: Any = None,
+        files: Any = None,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         expected: tuple[int, ...] = (200, 201, 204),
@@ -119,6 +120,7 @@ class DebridProvider:
                 method,
                 url,
                 data=data,
+                files=files,
                 params=params,
                 headers=merged,
             )
@@ -389,7 +391,9 @@ class TorBoxProvider(DebridProvider):
                 self._request(
                     "POST",
                     f"{self.base_url}/torrents/createtorrent",
-                    data={"magnet": to_magnet_uri(magnet)},
+                    # TorBox documents multipart/form-data for this endpoint;
+                    # a urlencoded body is rejected as a missing magnet.
+                    files={"magnet": (None, to_magnet_uri(magnet))},
                 )
             )
         )

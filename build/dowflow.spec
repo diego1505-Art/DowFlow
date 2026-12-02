@@ -33,11 +33,37 @@ profile_file = PROJECT_ROOT / "build" / "app_scope.json"
 if profile_file.is_file():
     datas.append((str(profile_file), "portable_data"))
 binaries = []
-hiddenimports = ["tkinter", "tkinter.filedialog", "folder_picker", "webview"]
+hiddenimports = [
+    "tkinter",
+    "tkinter.filedialog",
+    "folder_picker",
+    "webview",
+    "dowflow_local_server",
+    "dowflow_local_server.app",
+    "dowflow_local_server.config",
+    "dowflow_local_server.proxy",
+    "dowflow_local_server.security",
+    "dowflow_local_server.services",
+    "dowflow_local_server.stremio",
+]
 if BUILD_SCOPE in {"all", "music"}:
     hiddenimports.append("music")
 
-for package in ("flask", "jinja2", "werkzeug", "waitress", "yt_dlp", "playwright", "requests", "rich", "webview"):
+for package in (
+    "flask",
+    "jinja2",
+    "werkzeug",
+    "waitress",
+    "yt_dlp",
+    "playwright",
+    "requests",
+    "rich",
+    "webview",
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "websockets",
+):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     if package == "playwright":
         # The bundled Node runtime is about 120 MB in the build environment.

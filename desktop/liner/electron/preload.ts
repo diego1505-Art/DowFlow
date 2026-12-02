@@ -8,6 +8,7 @@ import type { TvSession as YoutubeTvSession } from "./youtube/tv-session";
 import type { SolveResult as YoutubeSolveResult } from "./youtube/n-solver";
 import type { MainNetResult } from "./netdiag";
 import type { NetProbeResult } from "./netprobe/types";
+import type { LocalServerStatus } from "./local-server";
 import type {
   LocalImportResult,
   LocalLibraryUsage,
@@ -117,6 +118,11 @@ export interface LinerElectronApi {
   setRememberWindowBounds: (enabled: boolean) => Promise<boolean>;
   getAlwaysOnTop: () => Promise<boolean>;
   setAlwaysOnTop: (enabled: boolean) => Promise<boolean>;
+  localServerStatus: () => Promise<LocalServerStatus>;
+  retryLocalServer: () => Promise<LocalServerStatus>;
+  onLocalServerStatus: (
+    cb: (status: LocalServerStatus) => void,
+  ) => () => void;
   onWindowStateChange: (cb: (state: WindowState) => void) => () => void;
   onWindowRestored?: (cb: () => void) => () => void;
   onWindowMinimized?: (cb: () => void) => () => void;
@@ -302,6 +308,15 @@ const api: LinerElectronApi = {
   getAlwaysOnTop: () => ipcRenderer.invoke("window:get-always-on-top"),
   setAlwaysOnTop: (enabled) =>
     ipcRenderer.invoke("window:set-always-on-top", enabled),
+  localServerStatus: () => ipcRenderer.invoke("local-server:status"),
+  retryLocalServer: () => ipcRenderer.invoke("local-server:retry"),
+  onLocalServerStatus: (cb) => {
+    const listener = (_event: unknown, status: LocalServerStatus) => cb(status);
+    ipcRenderer.on("local-server:state", listener);
+    return () => {
+      ipcRenderer.removeListener("local-server:state", listener);
+    };
+  },
   onWindowStateChange: (cb) => {
     const listener = (_event: unknown, state: WindowState) => cb(state);
     ipcRenderer.on("window:state-changed", listener);

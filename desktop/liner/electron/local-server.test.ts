@@ -1,0 +1,79 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildLocalServerEnvironment,
+  createDesktopSessionToken,
+  LOCAL_SERVER_ORIGIN,
+  LocalServerManager,
+  resolveLocalServerCommand,
+} from "./local-server";
+
+function centralResponse(): Response {
+  return new Response(
+    JSON.stringify({ status: "ok", service: "DowFlow Local Server" }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+describe("local server lifecycle", () => {
+  it("creates an unpredictable per-launch desktop token", () => {
+    const first = createDesktopSessionToken();
+    const second = createDesktopSessionToken();
+    expect(first.length).toBeGreaterThanOrEqual(32);
+    expect(first).not.toBe(second);
+  });
+
+  it("passes the token only in the child environment", () => {
+    const environment = buildLocalServerEnvironment(
+      { PATH: "test-path" },
+      { token: "secret-token", dataRoot: "C:/temp/dowflow", parentPid: 42 },
+    );
+    expect(environment.DOWFLOW_DESKTOP_TOKEN).toBe("secret-token");
+    expect(environment.DOWFLOW_LOCAL_SERVER).toBe("1");
+    expect(environment.DOWFLOW_LOCAL_SERVER_HOST).toBe("127.0.0.1");
+    expect(environment.DOWFLOW_LOCAL_SERVER_PORT).toBe("8765");
+    expect(environment.DOWFLOW_DATA_ROOT).toBe("C:/temp/dowflow");
+    expect(environment.DOWFLOW_DESKTOP_SHELL).toBe("electron");
+    expect(environment.DOWFLOW_PARENT_PID).toBe("42");
+  });
+
+  it("starts the Python module in source mode", () => {
+    const command = resolveLocalServerCommand({
+      projectRoot: process.cwd(),
+      packaged: false,
+    });
+    expect(command.args).toEqual(["-m", "dowflow_local_server"]);
+    expect(command.cwd).toBe(process.cwd());
+  });
+
+  it("attaches to an existing central server instead of spawning a second one", async () => {
+    const fetchImpl = vi.fn(async () => centralResponse());
+    const manager = new LocalServerManager({
+      projectRoot: process.cwd(),
+      packaged: false,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const status = await manager.start();
+    expect(status.state).toBe("ready");
+    expect(status.owned).toBe(false);
+    expect(status.origin).toBe(LOCAL_SERVER_ORIGIN);
+    expect(status.pid).toBeNull();
+    await manager.stop();
+  });
+
+  it("does not shut down a server it did not start", async () => {
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        centralResponse(),
+    );
+    const manager = new LocalServerManager({
+      projectRoot: process.cwd(),
+      packaged: false,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await manager.start();
+    fetchImpl.mockClear();
+    await manager.stop();
+    const calls = fetchImpl.mock.calls.map(([url]) => String(url));
+    expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(false);
+  });
+});

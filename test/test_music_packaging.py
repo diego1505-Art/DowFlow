@@ -22,14 +22,24 @@ class MusicPackagingTests(unittest.TestCase):
         backend = (PROJECT_ROOT / "desktop" / "liner" / "electron" / "dowflow-backend.ts").read_text(
             encoding="utf-8"
         )
-        self.assertIn("export function startBundledDowflowBackend", backend)
-        self.assertIn('path.join(process.resourcesPath, "backend", "DowFlow-Music.exe")', backend)
-        self.assertIn("export function stopBundledDowflowBackend", backend)
+        self.assertIn("export async function findDowflowBackend", backend)
+        self.assertIn('const ORIGIN = "http://127.0.0.1:8765"', backend)
+        self.assertIn("X-DowFlow-Desktop", backend)
+        for legacy_port in range(5001, 5011):
+            self.assertNotIn(f"127.0.0.1:{legacy_port}", backend)
+        local_server = (
+            PROJECT_ROOT / "desktop" / "liner" / "electron" / "local-server.ts"
+        ).read_text(encoding="utf-8")
+        self.assertIn("export class LocalServerManager", local_server)
+        self.assertIn('"DowFlow-Music.exe"', local_server)
+        self.assertIn("export function buildLocalServerEnvironment", local_server)
         main = (PROJECT_ROOT / "desktop" / "liner" / "electron" / "main.ts").read_text(
             encoding="utf-8"
         )
-        self.assertIn("startBundledDowflowBackend();", main)
-        self.assertIn("stopBundledDowflowBackend();", main)
+        self.assertIn("new LocalServerManager", main)
+        self.assertIn("await localServerManager.start()", main)
+        self.assertIn("localServerManager.stop()", main)
+        self.assertNotIn("startBundledDowflowBackend();", main)
         package = json.loads(
             (PROJECT_ROOT / "desktop" / "liner" / "package.json").read_text(encoding="utf-8")
         )

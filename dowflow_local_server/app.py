@@ -42,7 +42,7 @@ from .config import (
     public_url,
 )
 from .proxy import ProxyClient
-from .security import LocalOriginGuard
+from .security import DesktopSessionGuard, LocalOriginGuard
 from .services import ServiceRegistry
 from .stremio import create_stremio_app
 
@@ -265,6 +265,18 @@ def create_local_server(
 
     # ── central API ──────────────────────────────────────────────────────
 
+    @server.post("/api/server/shutdown")
+    async def shutdown() -> Response:
+        """Ask this owned server to leave through its uvicorn lifespan."""
+        callback = getattr(server.state, "request_shutdown", None)
+        if not callable(callback):
+            return JSONResponse(
+                {"error": "arrêt non disponible pour ce serveur"},
+                status_code=409,
+            )
+        asyncio.get_running_loop().call_later(0.1, callback)
+        return JSONResponse({"ok": True, "shutting_down": True})
+
     @server.get("/api/server/health")
     async def health() -> dict[str, Any]:
         return {
@@ -422,6 +434,10 @@ def create_local_server(
         ensure=ensure_streaming,
     )
     server.add_middleware(AddonAliasMiddleware)
+    server.add_middleware(
+        DesktopSessionGuard,
+        token=os.environ.get("DOWFLOW_DESKTOP_TOKEN", ""),
+    )
     server.add_middleware(
         LocalOriginGuard,
         allowed_hosts=allowed_hosts,

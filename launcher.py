@@ -1426,8 +1426,19 @@ if __name__ == "__main__":
 
         raise SystemExit(folder_picker_main(sys.argv[2:]))
     if getattr(sys, "frozen", False) and "--server" in sys.argv:
-        from app import run_server
+        local_server = os.environ.get("DOWFLOW_LOCAL_SERVER", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        if local_server:
+            from dowflow_local_server.__main__ import run as run_local_server
 
-        run_server()
+            run_local_server()
+        else:
+            from app import run_server
+
+            run_server()
     else:
         raise SystemExit(main())

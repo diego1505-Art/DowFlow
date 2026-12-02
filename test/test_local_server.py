@@ -254,6 +254,26 @@ def test_streaming_path_classification() -> None:
     assert not _streaming_path("/api/status")
 
 
+def test_desktop_token_protects_lifecycle_but_not_health(monkeypatch) -> None:
+    monkeypatch.setenv("DOWFLOW_DESKTOP_TOKEN", "desktop-secret")
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+    )
+    with _client(server) as client:
+        assert client.get("/api/server/health").status_code == 200
+        assert client.get("/api/server/status").status_code == 403
+        assert client.get("/api/server/services").status_code == 403
+        allowed = {"X-DowFlow-Desktop": "desktop-secret"}
+        assert client.get("/api/server/status", headers=allowed).status_code == 200
+        assert client.get("/api/server/services", headers=allowed).status_code == 200
+        wrong = {"X-DowFlow-Desktop": "wrong"}
+        assert client.get("/api/server/status", headers=wrong).status_code == 403
+        # Without a uvicorn server object the route refuses instead of lying.
+        assert client.post("/api/server/shutdown", headers=allowed).status_code == 409
+
+
 def test_extension_base_path_generates_central_urls() -> None:
     settings = Settings(port=8765, base_path="/addon/")
     assert settings.origin == "http://127.0.0.1:8765"

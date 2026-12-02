@@ -42,6 +42,16 @@
     "sec": "sec"
   },
   "common": {
+    "local_server": {
+      "starting": "Local server starting…",
+      "ready": "Local server active",
+      "ready_external": "Local server active (external instance)",
+      "error": "Local server error",
+      "stopped": "Local server stopped",
+      "retry": "Retry",
+      "owned": "Started by DowFlow",
+      "external": "Already running"
+    },
     "app": {
       "name": "DowFlow Music",
       "description": "More of what you like",

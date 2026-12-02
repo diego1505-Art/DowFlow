@@ -133,6 +133,11 @@ def require_electron_desktop_token():
     expected = os.environ.get("DOWFLOW_DESKTOP_TOKEN")
     if not expected:
         return None
+    # In central mode the ASGI DesktopSessionGuard owns the lifecycle
+    # endpoints.  Keep the historical /api/status protection for Electron's
+    # bundled Music backend, but do not lock the pages and their own APIs.
+    if os.environ.get("DOWFLOW_CENTRAL_MODE") == "1" and request.path != "/api/status":
+        return None
     supplied = request.headers.get("X-DowFlow-Desktop", "")
     if not hmac.compare_digest(expected, supplied):
         abort(403)

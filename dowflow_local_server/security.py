@@ -9,12 +9,55 @@ reach the mounted applications.
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
 from typing import Iterable
 from urllib.parse import urlsplit
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+DESKTOP_TOKEN_HEADER = b"x-dowflow-desktop"
+HEALTH_PATH = "/api/server/health"
+SHUTDOWN_PATH = "/api/server/shutdown"
+
+
+def is_desktop_protected(path: str) -> bool:
+    """Lifecycle endpoints must not be callable from a random local page."""
+    if path == HEALTH_PATH:
+        return False
+    return path == "/api/server" or path.startswith("/api/server/")
+
+
+def desktop_token_from_environment() -> str:
+    return os.environ.get("DOWFLOW_DESKTOP_TOKEN", "").strip()
+
+
+class DesktopSessionGuard:
+    """Require the per-launch Electron secret on sensitive lifecycle routes.
+
+    The health probe stays open so Electron can wait for a server it has not
+    authenticated yet.  A server started without a token keeps the historical
+    standalone behaviour, which is useful for development and the web UI.
+    """
+
+    def __init__(self, app, token: str | None = None) -> None:
+        self.app = app
+        self.token = (token if token is not None else desktop_token_from_environment()).strip()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or not self.token:
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        if not is_desktop_protected(path):
+            await self.app(scope, receive, send)
+            return
+        supplied = _header(scope, DESKTOP_TOKEN_HEADER).strip()
+        if not hmac.compare_digest(self.token, supplied):
+            await _http_error(send, 403, "jeton desktop requis")
+            return
+        await self.app(scope, receive, send)
 
 
 def _hostname(value: str) -> str:

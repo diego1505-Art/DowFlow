@@ -89,10 +89,13 @@ import { PoTokenService } from "./youtube/potoken.js";
 import { confineToApp, handleTrusted, onTrusted } from "./ipc-guard.js";
 import { setupLocalTracks, syncLocalTracksNow } from "./local-tracks/ipc.js";
 import {
+  desktopHeaders,
   findDowflowBackend,
-  startBundledDowflowBackend,
-  stopBundledDowflowBackend,
 } from "./dowflow-backend.js";
+import {
+  LocalServerManager,
+  type LocalServerStatus,
+} from "./local-server.js";
 import {
   createSavedTrackLibrary,
   setupSavedTracks,
@@ -157,6 +160,14 @@ let bundleManager: BundleManager | null = null;
 let discordRpcManager: DiscordRpcManager | null = null;
 let poTokenService: PoTokenService | null = null;
 let windowStateStore: ReturnType<typeof createWindowStateStore> | null = null;
+let localServerManager: LocalServerManager | null = null;
+let localServerStatus: LocalServerStatus = {
+  state: "starting",
+  origin: "http://127.0.0.1:8765",
+  owned: false,
+  pid: null,
+  restarts: 0,
+};
 
 function getWindowStateStore() {
   windowStateStore ??= createWindowStateStore(
@@ -251,6 +262,9 @@ const shutdown = createShutdown({
     },
     () => windowStateStore?.flush(mainWindowSnapshot),
     () => {
+      void localServerManager?.stop();
+    },
+    () => {
       // destroy() skips close handlers, so a hidden or stuck window cannot veto the quit
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) win.destroy();
@@ -259,8 +273,10 @@ const shutdown = createShutdown({
   ],
   quit: () => app.quit(),
   forceExit: () => app.exit(0),
-  watchdogMs: 4000,
+  watchdogMs: 8000,
 });
+
+let localServerShutdownStarted = false;
 
 // liner:// deeplink support (share links bounce here from link.tryliner.fun)
 
@@ -283,6 +299,22 @@ function flushPendingDeeplink() {
     mainWindow.webContents.send("deeplink:open", pendingDeeplink);
     pendingDeeplink = null;
   }
+}
+
+function localServerDataRoot(): string | undefined {
+  const configured = process.env.DOWFLOW_DATA_ROOT?.trim();
+  if (configured) return configured;
+  if (!app.isPackaged) return undefined;
+  const backend = path.join(process.resourcesPath, "backend");
+  const shared = path.resolve(backend, "..", "..", "..", "..", "data");
+  return fs.existsSync(shared)
+    ? shared
+    : path.join(app.getPath("userData"), "data");
+}
+
+function broadcastLocalServerStatus(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("local-server:state", localServerStatus);
 }
 
 const DEFAULT_WINDOW_WIDTH = 1200;
@@ -518,8 +550,9 @@ function createWindow() {
   });
 
   // renderer ready, deliver any cold-start deeplink waiting in the queue
-  mainWindow.webContents.on("did-finish-load", () => {
+      mainWindow.webContents.on("did-finish-load", () => {
     flushPendingDeeplink();
+    broadcastLocalServerStatus();
   });
 
   mainWindow.on("closed", () => {
@@ -584,10 +617,7 @@ if (!gotTheLock) {
     deliverDeeplink(parseDeeplink(url));
   });
 
-  app.whenReady().then(() => {
-    // The Music edition ships DowFlow's download backend: start it so the
-    // "Télécharger" action works even when DowFlow itself is closed.
-    startBundledDowflowBackend();
+  app.whenReady().then(async () => {
     if (!app.isPackaged && process.env.LINER_DEV_SIGNING_SECRET) {
       setDevSigningSecret(process.env.LINER_DEV_SIGNING_SECRET);
       console.log(
@@ -1627,6 +1657,37 @@ if (!gotTheLock) {
       (listener) => authSessions.onChange(() => listener()),
     );
 
+    // One backend only: the central local server.  It is started before the
+    // window loads so the renderer never observes a half-ready API.
+    localServerManager = new LocalServerManager({
+      projectRoot: path.resolve(process.env.APP_ROOT!, "..", ".."),
+      resourcesPath: process.resourcesPath,
+      packaged: app.isPackaged,
+      dataRoot: localServerDataRoot(),
+      logFile: path.join(app.getPath("logs"), "local-server.log"),
+    });
+    localServerManager.onStatus((status) => {
+      localServerStatus = status;
+      broadcastLocalServerStatus();
+    });
+    handleTrusted("local-server:status", () => localServerStatus);
+    handleTrusted("local-server:retry", async () => {
+      if (!localServerManager) return localServerStatus;
+      return await localServerManager.retry();
+    });
+    try {
+      localServerStatus = await localServerManager.start();
+    } catch (error) {
+      localServerStatus = {
+        state: "error",
+        origin: "http://127.0.0.1:8765",
+        owned: false,
+        pid: null,
+        message: error instanceof Error ? error.message : String(error),
+        restarts: 0,
+      };
+    }
+
     createWindow();
 
     // offline-dump diagnostics: real dns + tcp from the user machine.
@@ -2092,7 +2153,7 @@ if (!gotTheLock) {
       try {
         const response = await fetch(`${backend}/api/music/download`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: desktopHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({
             url,
             title: typeof input.title === "string" ? input.title : undefined,
@@ -2191,6 +2252,7 @@ if (!gotTheLock) {
       }
       try {
         const response = await fetch(`${backend}/api/music/settings`, {
+          headers: desktopHeaders(),
           signal: AbortSignal.timeout(8_000),
         });
         const data = (await response.json().catch(() => ({}))) as {
@@ -2313,7 +2375,7 @@ if (!gotTheLock) {
       try {
         const response = await fetch(`${backend}/api/music/download-root`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: desktopHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ path: folder }),
           signal: AbortSignal.timeout(15_000),
         });
@@ -2345,6 +2407,7 @@ if (!gotTheLock) {
       }
       try {
         const response = await fetch(`${backend}/api/music/settings`, {
+          headers: desktopHeaders(),
           signal: AbortSignal.timeout(8_000),
         });
         const data = (await response.json().catch(() => ({}))) as {
@@ -2449,8 +2512,26 @@ app.on("window-all-closed", () => {
 });
 
 // covers every other way out: cmd+q, the updater's quitAndInstall, os shutdown
-app.on("before-quit", () => {
-  stopBundledDowflowBackend();
+app.on("before-quit", (event) => {
+  if (!localServerShutdownStarted) {
+    localServerShutdownStarted = true;
+    if (localServerManager?.ownsRunningChild()) {
+      // Let uvicorn run its lifespan and stop only the engines it owns before
+      // Electron exits.  The parent watchdog remains a second safety net.
+      event.preventDefault();
+      const deadline = setTimeout(() => {
+        shutdown.begin();
+        app.quit();
+      }, 6_000);
+      void localServerManager.stop().finally(() => {
+        clearTimeout(deadline);
+        shutdown.begin();
+        app.quit();
+      });
+      return;
+    }
+  }
+  void localServerManager?.stop();
   shutdown.begin();
 });
 app.on("will-quit", () => shutdown.begin());

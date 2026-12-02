@@ -71,7 +71,7 @@ def run(host: str | None = None, port: int | None = None) -> None:
 
     application = create_local_server(host=host, port=port)
     _watch_parent(application.state.registry)
-    uvicorn.run(
+    config = uvicorn.Config(
         application,
         host=host,
         port=port,
@@ -82,6 +82,12 @@ def run(host: str | None = None, port: int | None = None) -> None:
         proxy_headers=False,
         timeout_keep_alive=10,
     )
+    server = uvicorn.Server(config)
+    # The Electron-owned server is stopped through an authenticated request so
+    # uvicorn can run its lifespan shutdown and the ServiceRegistry can stop
+    # only the engines it started.
+    application.state.request_shutdown = lambda: setattr(server, "should_exit", True)
+    server.run()
 
 
 if __name__ == "__main__":

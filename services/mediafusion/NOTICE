@@ -1,11 +1,16 @@
 MediaFusion
 ===========
 
-Copyright (c) Mohamed Zumair and MediaFusion contributors.
+Copyright (c) 2023 TamilBlaster Stremio Add-on
 
-Licensed under the MIT License. The upstream project and its license are at:
+MediaFusion is maintained by Mohamed Zumair and contributors. It is licensed
+under the MIT License. The upstream project and license are at:
 
   https://github.com/mhdzumair/MediaFusion
+
+The full MIT text is included at:
+
+  third_party/licenses/MediaFusion-MIT.txt
 
 Pinned audit source:
   commit f01aba8bfbfe0c31ead9463e05f0a361ddc651fc

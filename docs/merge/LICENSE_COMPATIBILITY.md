@@ -25,7 +25,8 @@ Ce choix a été fait pour rendre DowFlow compatible avec l'intégration du code
 | MediaFusion | MIT | **Oui** | Copyright + texte MIT |
 | Stremio Enhanced | MIT | **Oui** | Copyright + texte MIT |
 | DMM | **AGPL-3.0-only** | **Oui** | Source, notices, clause réseau |
-| Electron | MIT | Oui | Notice |
+| Electron runtime | MIT | Oui | Notice |
+| Liner (shell `desktop/liner`) | **Source-Available Liner License 1.1** | **Non : redistribution et usage commercial interdits sans autorisation** | Autorisation écrite ou remplacement du shell |
 | React | MIT | Oui | Notice |
 | Rust crates | principalement MIT/Apache-2.0 | À vérifier par crate | Notices |
 | Comet | GPL-3.0 (projet séparé) | Oui si combiné conformément à la GPL/AGPL | Source, notices |
@@ -88,15 +89,18 @@ Si ces identités correspondent toutes à Diego, le relicenciement est cohérent
 | DowFlow + Enhanced | AGPL-3.0-only | Oui | Faible |
 | DowFlow + DMM copié/adapté | AGPL-3.0-only | Oui | Faible si notices |
 | DowFlow + DMM sidecar | AGPL-3.0-only | Oui | Faible |
+| DowFlow + Liner `desktop/liner` | Incompatible sans autorisation | — | **Élevé : redistribution interdite par la licence Liner** |
 | DowFlow + composant non libre | Incompatible | — | Élevé |
 
 ## 7. Checklist avant distribution
 
-- [ ] `LICENSE` contient l'AGPL-3.0 complète.
-- [ ] Le README indique AGPL-3.0-only.
-- [ ] Les notices MIT de MediaFusion et Enhanced sont présentes.
-- [ ] Les notices DMM sont présentes si du code est repris.
-- [ ] Les modifications de fichiers tiers sont documentées.
+- [x] `LICENSE` contient l'AGPL-3.0 complète.
+- [x] Le README indique AGPL-3.0-only.
+- [x] Le texte MIT de MediaFusion est présent (`third_party/licenses/MediaFusion-MIT.txt`).
+- [ ] La notice MIT d'Enhanced est présente si du code Enhanced est copié (aucun à ce stade).
+- [x] La notice DMM est présente avec le commit source.
+- [x] Les modifications de fichiers tiers sont documentées.
+- [ ] La licence Liner est clarifiée par autorisation écrite ou le shell est remplacé.
 - [ ] Les dépendances non compatibles ont été retirées.
 - [ ] Le code source correspondant est disponible.
 - [ ] Les scripts d'installation sont fournis.
@@ -114,4 +118,4 @@ Si ces identités correspondent toutes à Diego, le relicenciement est cohérent
 
 ## 9. Conclusion
 
-Le passage à l'AGPL-3.0 supprime le conflit avec DMM. Il ne supprime pas les obligations : DowFlow doit rester open source, fournir son source aux utilisateurs réseau, et conserver les notices des composants MIT, Apache-2.0 et AGPL.
+Le passage à l'AGPL-3.0 supprime le conflit avec DMM. Il ne supprime **pas** le conflit avec la licence Liner : `desktop/liner/LICENSE` est une licence source-available non commerciale qui interdit la redistribution publique sans autorisation. DowFlow doit donc obtenir cette autorisation ou remplacer le shell avant toute distribution. Il conserve aussi les obligations de source et de notices des composants MIT, Apache-2.0 et AGPL.

@@ -10,9 +10,11 @@ Stremio library.
   `mhdzumair/mediafusion:6.2.0` (Rust API + worker);
 - PostgreSQL 18 and Redis 7 with named volumes;
 - API bound to `127.0.0.1:8010`, leaving Comet on `8000` untouched;
-- a non-root, loopback-only Compose network.
+- a loopback-only API binding and an internal Compose network for PostgreSQL
+  and Redis;
 
-The upstream source is MIT-licensed. See `NOTICE` and
+The upstream source is MIT-licensed. See `NOTICE`,
+`third_party/licenses/MediaFusion-MIT.txt` and
 `docs/merge/MEDIAFUSION_AUDIT.md`.
 
 ## Start

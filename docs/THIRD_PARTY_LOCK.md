@@ -2,7 +2,10 @@
 
 > Fichier de verrouillage des composants tiers utilisés ou étudiés pour DowFlow Beta.  
 > Dernière mise à jour : 2 décembre 2026.  
-> Aucun composant tiers n'a été copié dans DowFlow à ce stade.
+> DowFlow utilise des composants tiers selon trois modes distincts : code adapté
+> (DMM), sidecar d'image upstream (MediaFusion) et shell existant (Liner).
+> Aucun de ces modes ne rend le composant tiers relicenciable sous AGPL par
+> simple inclusion ; voir le risque Liner ci-dessous.
 
 ## 1. Référence DowFlow
 
@@ -38,7 +41,7 @@
 | Tests réalisés | `cargo check` API + worker : succès ; contrat Stremio : test passé |
 | Tests non réalisés | Runtime Docker, migrations, scraping, flux réel (Docker absent) |
 
-**Obligations :** conserver le texte MIT et le copyright dans les notices de distribution. Documenter toute modification des fichiers source.
+**Obligations :** conserver le texte MIT et le copyright dans les notices de distribution. Documenter toute modification des fichiers source. Le texte complet est dans `third_party/licenses/MediaFusion-MIT.txt`.
 
 ### 2.2 Debrid Media Manager
 
@@ -57,7 +60,7 @@
 | Port documenté | 3000 |
 | Composants utilisés | Parsing magnets, providers Real-Debrid/AllDebrid/TorBox, déduplication, collections |
 | Modifications DowFlow | `dowflow_extension/sources/`, API `/api/sources`, page `/sources` ; notice `sources/NOTICE` |
-| Tests réalisés | 10 tests Source Manager, providers simulés, API et persistance ; suite complète 255 passés |
+| Tests réalisés | 11 tests Source Manager, providers simulés, API et persistance ; suite complète 269 passés, 11 subtests |
 | Tests non réalisés | Appels réels aux comptes Debrid, MySQL DMM, addons Cast, runtime Next.js |
 
 **Obligations :** DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La copie ou l'adaptation de DMM est compatible ; conserver les notices, fournir le source et respecter la clause réseau. Le code adapté est documenté dans `docs/merge/DMM_SOURCE_MANAGER.md` et `dowflow_extension/sources/NOTICE`. Voir aussi `docs/merge/LICENSE_COMPATIBILITY.md`.
@@ -82,6 +85,22 @@
 
 **Obligations :** conserver le texte MIT et le copyright. Ne pas reprendre le modèle d'exécution des plugins sans réécriture de sécurité.
 
+### 2.4 Liner — risque de distribution
+
+Le dossier `desktop/liner/` contient sa propre licence à
+`desktop/liner/LICENSE` : **Liner Source-Available & Non-Commercial
+Contribution License 1.1**. Elle autorise l'usage personnel et l'évaluation,
+mais interdit notamment la redistribution publique, les forks publics et
+l'exploitation commerciale sans autorisation écrite. Elle impose aussi que
+les versions modifiées fonctionnent avec les services officiels Liner.
+
+Cette licence n'est **pas** l'AGPL-3.0-only et n'est pas compatible avec la
+distribution de DowFlow tel quel sous AGPL. La présence du code Liner dans le
+dépôt et le build local ne vaut pas autorisation de le redistribuer. Une
+autorisation écrite du titulaire des droits, un accord de licence distinct ou
+le remplacement du shell sont nécessaires avant toute publication. Ce point
+n'est pas résolu par la licence AGPL de DowFlow.
+
 ## 3. Composants DowFlow concernés
 
 | Composant | Fichier | Licence | Rôle |
@@ -92,7 +111,7 @@
 | Delivery | `dowflow_extension/delivery/` | AGPL-3.0-only | Lecture et proxy |
 | Engine Registry | `dowflow_extension/engines/registry.py` | AGPL-3.0-only | Moteurs |
 | ServiceManager | `dowflow_extension/service_manager.py` | AGPL-3.0-only | Processus |
-| Electron Liner | `desktop/liner/` | AGPL-3.0-only | Shell desktop |
+| Electron Liner | `desktop/liner/` | **Liner Source-Available License 1.1** (non-commercial, no public redistribution) | Shell desktop — **non compatible avec une distribution AGPL sans autorisation écrite** |
 | UI Flask | `app.py`, `templates/` | AGPL-3.0-only | Interface |
 
 ## 4. Dépendances et lockfiles
@@ -116,7 +135,9 @@
 
 | Date | Composant | Fichier | Modification | Auteur |
 |---|---|---|---|---|
-| 2026-12-02 | — | — | Aucune copie de code tiers | Audit |
+| 2026-12-02 | DMM | `dowflow_extension/sources/` | Adaptation Python de parsing/providers ; notice AGPL | Audit |
+| 2026-12-02 | MediaFusion | `services/mediafusion/` | Sidecar d'image upstream ; texte MIT ajouté | Audit |
+| 2026-12-02 | Liner | `desktop/liner/LICENSE` | Licence existante auditée ; redistribution bloquée sans autorisation | Audit |
 
 ## 6. Origine des composants prévus
 
@@ -132,10 +153,11 @@
 
 ## 7. Notices à inclure dans la distribution
 
-- [ ] Texte MIT de MediaFusion.
-- [ ] Texte MIT de Stremio Enhanced.
-- [ ] Texte AGPL-3.0 de DowFlow.
-- [ ] Texte AGPL-3.0 si DMM est distribué.
+- [x] Texte MIT de MediaFusion (`third_party/licenses/MediaFusion-MIT.txt`).
+- [ ] Texte MIT de Stremio Enhanced (aucun code Enhanced copié à ce stade).
+- [x] Texte AGPL-3.0 de DowFlow (`LICENSE`).
+- [x] Notice DMM et source correspondante (`dowflow_extension/sources/NOTICE`).
+- [ ] Licence Liner clarifiée ou autorisation écrite obtenue.
 - [ ] Notices des dépendances Rust, npm et Python.
 - [ ] Liste des modifications des composants tiers.
 - [ ] Source correspondante si AGPL.

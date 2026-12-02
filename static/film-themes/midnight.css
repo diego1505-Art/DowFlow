@@ -1,0 +1,19 @@
+/* DowFlow built-in theme: deep navy surfaces and a cool accent. */
+:root {
+    --primary-background-color: #06101f;
+    --secondary-background-color: #0b1d35;
+    --modal-background-color: #0a1729;
+    --overlay-color: rgba(148, 197, 255, 0.08);
+    --primary-foreground-color: rgba(238, 247, 255, 0.94);
+    --secondary-foreground-color: #06101f;
+    --primary-accent-color: #62b6ff;
+    --secondary-accent-color: #4fd1c5;
+    --tertiary-accent-color: #f6c85f;
+    --quaternary-accent-color: #7c8cff;
+    --outer-glow: 0 0 15px rgba(98, 182, 255, 0.35);
+}
+
+html,
+body {
+    background-color: #06101f !important;
+}

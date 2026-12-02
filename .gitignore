@@ -68,6 +68,7 @@ film-library.json.dowflow-backup-*
 backups/
 # Shared Movies / Series library and profile (the user's own data)
 film-library.json
+film-ui.json
 *.db-wal
 *.db-shm
 dist/

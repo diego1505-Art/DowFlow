@@ -45,10 +45,54 @@
             border: 1px solid #3a4152; background: #232733; color: #f2f3f7; font-size: 13.5px;
         }
         #dowflowRetry:hover { background: #2b3040; }
+
+        /* Built-in appearance selector.  It changes only DowFlow's frame and
+           asks the local Stremio server to load one of its shipped themes. */
+        #dowflowAppearance {
+            position: fixed; right: 18px; bottom: 18px; z-index: 15;
+            width: 38px; height: 38px; border-radius: 50%; cursor: pointer;
+            border: 1px solid rgba(255, 255, 255, 0.24);
+            background: rgba(22, 24, 31, 0.82); color: #eef0f6;
+            font: 600 14px/1 "Segoe UI", sans-serif;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+            backdrop-filter: blur(10px);
+        }
+        #dowflowAppearance:hover { background: rgba(49, 54, 70, 0.92); }
+        #dowflowAppearanceDialog {
+            max-width: 420px; width: calc(100% - 32px); margin: auto;
+            border: 1px solid #343a4a; border-radius: 16px; padding: 22px;
+            color: #eef0f6; background: #171a22;
+        }
+        #dowflowAppearanceDialog::backdrop { background: rgba(0, 0, 0, 0.62); }
+        #dowflowAppearanceDialog h2 { font-size: 1.05rem; margin-bottom: 8px; }
+        #dowflowAppearanceDialog p { color: #aab0bd; font-size: 13px; line-height: 1.5; }
+        #dowflowAppearanceDialog select {
+            width: 100%; margin-top: 14px; padding: 10px; border-radius: 9px;
+            border: 1px solid #3a4152; background: #0f1117; color: #eef0f6; font: inherit;
+        }
+        .dowflow-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+        .dowflow-dialog-actions button {
+            padding: 8px 14px; border-radius: 8px; cursor: pointer; font: inherit;
+            border: 1px solid #3a4152; background: #232733; color: #eef0f6;
+        }
+        .dowflow-dialog-actions button.primary { background: #c96034; border-color: #c96034; }
+        body[data-theme="amoled"] { background: #000; }
+        body[data-theme="midnight"] { background: #06101f; }
+        body[data-theme="glass"] { background: #0a0e18; }
     </style>
 </head>
-<body>
+<body data-theme="{{ film_theme }}">
     <iframe id="stremioFrame" title="Stremio" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write"></iframe>
+    <button id="dowflowAppearance" type="button" title="Appearance" aria-label="Appearance">Aa</button>
+    <dialog id="dowflowAppearanceDialog" aria-labelledby="dowflowAppearanceTitle">
+        <h2 id="dowflowAppearanceTitle">Appearance</h2>
+        <p>Built-in Stremio themes shipped with DowFlow. No plugin or external stylesheet is loaded.</p>
+        <select id="dowflowThemeSelect" aria-label="Stremio theme"></select>
+        <div class="dowflow-dialog-actions">
+            <button id="dowflowThemeCancel" type="button">Cancel</button>
+            <button id="dowflowThemeSave" class="primary" type="button">Apply</button>
+        </div>
+    </dialog>
     <div id="dowflowNotice" role="status" aria-live="polite"></div>
     <div id="dowflowBoot" role="alert">
         <div class="dowflow-boot-card">
@@ -60,9 +104,57 @@
 
     <script>
         const STACK = {{ stack|tojson }};
+        const THEMES = {{ film_themes|tojson }};
         const frame = document.getElementById("stremioFrame");
         let loaded = false;
         let noticeTimer = null;
+
+        const themeSelect = document.getElementById("dowflowThemeSelect");
+        const appearanceDialog = document.getElementById("dowflowAppearanceDialog");
+        const appearanceButton = document.getElementById("dowflowAppearance");
+
+        function fillThemes(selected) {
+            themeSelect.textContent = "";
+            Object.keys(THEMES).forEach((id) => {
+                const option = document.createElement("option");
+                option.value = id;
+                option.textContent = THEMES[id];
+                option.selected = id === selected;
+                themeSelect.appendChild(option);
+            });
+        }
+        fillThemes(document.body.dataset.theme || "default");
+
+        appearanceButton.addEventListener("click", () => {
+            fetch("/api/film-ui")
+                .then((response) => response.json())
+                .then((data) => fillThemes(data.theme || document.body.dataset.theme || "default"))
+                .catch(() => {});
+            appearanceDialog.showModal();
+        });
+        document.getElementById("dowflowThemeCancel").addEventListener("click", () => {
+            appearanceDialog.close();
+        });
+        document.getElementById("dowflowThemeSave").addEventListener("click", async () => {
+            const theme = themeSelect.value;
+            try {
+                const response = await fetch("/api/film-ui", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ theme: theme }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "HTTP " + response.status);
+                }
+                document.body.dataset.theme = data.theme;
+                appearanceDialog.close();
+                try { frame.contentWindow.location.reload(); } catch (error) {}
+                notify("Theme applied: " + (THEMES[data.theme] || data.theme) + ".");
+            } catch (error) {
+                notify("Theme could not be saved: " + (error && error.message ? error.message : error), true);
+            }
+        });
 
         function notify(message, isError) {
             const box = document.getElementById("dowflowNotice");

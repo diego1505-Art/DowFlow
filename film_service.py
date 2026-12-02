@@ -975,6 +975,10 @@ def _start_stremio_web(running: bool | None = None) -> str | None:
                     str(bundle),
                     "--port",
                     str(STREMIO_WEB_PORT),
+                    "--theme-file",
+                    str(BASE_DIR / "film-ui.json"),
+                    "--themes-dir",
+                    str(SOURCE_DIR / "static" / "film-themes"),
                 ],
                 BASE_DIR,
             )

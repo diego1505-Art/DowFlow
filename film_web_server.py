@@ -27,6 +27,8 @@ import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import film_ui
+
 PROXY_PREFIX = "/streaming-server"
 # The paths the app resolves against its own origin; the first segment of a
 # torrent route is the info hash, which is what the dev server proxied too.
@@ -59,6 +61,8 @@ class Handler(SimpleHTTPRequestHandler):
     server_version = "DowFlowFilmWeb"
     root = Path(".")
     upstream = "http://127.0.0.1:11470"
+    themes_dir: Path | None = None
+    theme_file: Path | None = None
     _cache_control: str | None = None
     _etag: str | None = None
 
@@ -97,10 +101,57 @@ class Handler(SimpleHTTPRequestHandler):
         if method != "HEAD":
             self.wfile.write(SERVICE_WORKER_STUB)
 
+    def _theme(self) -> str:
+        return film_ui.read_theme(self.theme_file) if self.theme_file else film_ui.DEFAULT_THEME
+
+    def _theme_css(self) -> bytes | None:
+        if self.themes_dir is None:
+            return None
+        path = film_ui.theme_css_path(self._theme(), self.themes_dir)
+        if path is None:
+            return None
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
+    def _serve_theme(self, method: str) -> None:
+        stylesheet = self._theme_css()
+        if stylesheet is None:
+            self.send_error(404, "No DowFlow theme selected")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/css; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(stylesheet)))
+        self.end_headers()
+        if method != "HEAD":
+            self.wfile.write(stylesheet)
+
+    def _serve_index(self, method: str) -> None:
+        index = self.root / "index.html"
+        try:
+            html = index.read_text(encoding="utf-8")
+        except OSError:
+            self.send_error(404, "index.html not found")
+            return
+        html = film_ui.inject_theme(html, self._theme())
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if method != "HEAD":
+            self.wfile.write(body)
+
     def _handle(self, method: str) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/service-worker.js":
             self._service_worker(method)
+            return
+        if path == "/dowflow-theme.css":
+            self._serve_theme(method)
             return
         if self._is_proxy(path):
             self._proxy(method)
@@ -114,9 +165,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(304)
             self.end_headers()
             return
-        if not self._static_file(path) and "." not in path.rsplit("/", 1)[-1]:
-            # Hash routing: an unknown route is the app itself.
-            self.path = "/index.html"
+        if path in {"/", "/index.html"} or (
+            not self._static_file(path) and "." not in path.rsplit("/", 1)[-1]
+        ):
+            # The application entry point is generated so the selected theme is
+            # injected.  Hash routes use the same document.
+            self._serve_index(method)
+            return
         if method == "HEAD":
             stream = self.send_head()
             if stream is not None:
@@ -220,6 +275,16 @@ def main() -> int:
     parser.add_argument("--root", required=True, help="folder of the built bundle")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--upstream", default="http://127.0.0.1:11470")
+    parser.add_argument(
+        "--theme-file",
+        default="",
+        help="JSON file holding the selected DowFlow theme",
+    )
+    parser.add_argument(
+        "--themes-dir",
+        default="",
+        help="folder containing DowFlow's built-in theme CSS files",
+    )
     arguments = parser.parse_args()
 
     root = Path(arguments.root)
@@ -229,6 +294,8 @@ def main() -> int:
 
     Handler.root = root
     Handler.upstream = arguments.upstream
+    Handler.theme_file = Path(arguments.theme_file) if arguments.theme_file else None
+    Handler.themes_dir = Path(arguments.themes_dir) if arguments.themes_dir else None
     server = ThreadingHTTPServer(("127.0.0.1", arguments.port), Handler)
     server.daemon_threads = True
     print(f"[film-web] serving {root} on http://127.0.0.1:{arguments.port}", flush=True)

@@ -90,6 +90,15 @@ code { color:#b7d7ff; }
     <textarea id="import-text" placeholder="magnet:?xt=urn:btih:…&#10;0123456789abcdef0123456789abcdef01234567"></textarea>
     <div class="row">
       <div>
+        <label for="import-file">Fichier .torrent</label>
+        <input type="file" id="import-file" accept=".torrent,application/x-bittorrent">
+      </div>
+      <div style="align-self:end">
+        <button id="import-file-button" class="secondary" type="button">Importer le fichier</button>
+      </div>
+    </div>
+    <div class="row">
+      <div>
         <label for="import-provider">Débrideur associé (optionnel)</label>
         <select id="import-provider">
           <option value="">Défaut de la configuration</option>
@@ -320,6 +329,29 @@ async function refresh() {
 
 document.getElementById('refresh-button').addEventListener('click', refresh);
 document.getElementById('source-filter').addEventListener('change', refresh);
+
+document.getElementById('import-file-button').addEventListener('click', async function () {
+  var input = document.getElementById('import-file');
+  var file = input.files && input.files[0];
+  if (!file) { text('import-message', 'Choisis un fichier .torrent.', 'bad'); return; }
+  text('import-message', 'Lecture du torrent…');
+  try {
+    var buffer = await file.arrayBuffer();
+    var response = await fetch('/api/sources/torrent', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-bittorrent'},
+      body: buffer
+    });
+    var data = {};
+    try { data = await response.json(); } catch (error) { data = {}; }
+    if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
+    text('import-message', data.created ? 'Torrent importé.' : 'Torrent déjà présent (dédupliqué).', '');
+    input.value = '';
+    await refresh();
+  } catch (error) {
+    text('import-message', error.message, 'bad');
+  }
+});
 
 document.getElementById('import-button').addEventListener('click', async function () {
   var textarea = document.getElementById('import-text');

@@ -13,9 +13,10 @@ the local store.  No copyright or attribution notice was removed.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
-from urllib.parse import parse_qs, unquote_plus
+from urllib.parse import parse_qs, unquote_plus, urlencode
 
 SHA1_REGEX = re.compile(r"^[a-fA-F0-9]{40}$")
 MAGNET_REGEX = re.compile(r"magnet:\?[^\s\"'<>]*", re.IGNORECASE)
@@ -174,6 +175,112 @@ def magnet_from_hash(infohash: str) -> str:
     return f"magnet:?xt=urn:btih:{normalized}"
 
 
+class TorrentParseError(ValueError):
+    """A .torrent file is malformed or has no v1 info dictionary."""
+
+
+def _bdecode(data: bytes, position: int = 0, *, top: bool = False, info_span=None):
+    """Decode one bencoded value and return ``(value, next_position)``.
+
+    Only the top-level ``info`` value needs its original byte span because the
+    v1 infohash is SHA-1 over exactly those bytes, not over a re-encoding.
+    """
+    if position >= len(data):
+        raise TorrentParseError("fichier torrent tronqué")
+    marker = data[position : position + 1]
+    if marker == b"i":
+        end = data.find(b"e", position + 1)
+        if end < 0:
+            raise TorrentParseError("entier bencode incomplet")
+        raw = data[position + 1 : end]
+        if not re.fullmatch(rb"-?(0|[1-9][0-9]*)", raw):
+            raise TorrentParseError("entier bencode invalide")
+        return int(raw), end + 1
+    if marker in {b"l", b"d"}:
+        position += 1
+        items: list = []
+        result: dict = {}
+        while position < len(data) and data[position : position + 1] != b"e":
+            if marker == b"l":
+                value, position = _bdecode(data, position)
+                items.append(value)
+                continue
+            key, position = _bdecode(data, position)
+            if not isinstance(key, bytes):
+                raise TorrentParseError("clé bencode non textuelle")
+            value_start = position
+            if top and key == b"info" and info_span is not None:
+                value, position = _bdecode(data, position)
+                info_span.append((value_start, position))
+            else:
+                value, position = _bdecode(data, position)
+            result[key] = value
+        if position >= len(data):
+            raise TorrentParseError("dictionnaire bencode incomplet")
+        return (items if marker == b"l" else result), position + 1
+    if marker == b"e":
+        raise TorrentParseError("fin bencode inattendue")
+    colon = data.find(b":", position)
+    if colon < 0:
+        raise TorrentParseError("chaîne bencode invalide")
+    try:
+        length = int(data[position:colon])
+    except ValueError as exc:
+        raise TorrentParseError("longueur bencode invalide") from exc
+    if length < 0 or colon + 1 + length > len(data):
+        raise TorrentParseError("chaîne bencode tronquée")
+    return data[colon + 1 : colon + 1 + length], colon + 1 + length
+
+
+def parse_torrent_bytes(data: bytes) -> TorrentInput:
+    """Extract the v1 infohash, name and trackers from a .torrent file."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise TorrentParseError("fichier torrent vide")
+    if len(data) > 5 * 1024 * 1024:
+        raise TorrentParseError("fichier torrent trop volumineux")
+    raw = bytes(data)
+    span: list[tuple[int, int]] = []
+    try:
+        decoded, _ = _bdecode(raw, 0, top=True, info_span=span)
+    except (IndexError, RecursionError) as exc:
+        raise TorrentParseError("fichier torrent illisible") from exc
+    if not isinstance(decoded, dict):
+        raise TorrentParseError("racine torrent invalide")
+    info = decoded.get(b"info")
+    if not isinstance(info, dict):
+        raise TorrentParseError("dictionnaire info absent")
+    if len(span) != 1:
+        raise TorrentParseError("span info torrent invalide")
+    infohash = hashlib.sha1(raw[span[0][0] : span[0][1]]).hexdigest()
+    name = info.get(b"name")
+    display_name = (
+        name.decode("utf-8", "replace").strip()[:500]
+        if isinstance(name, bytes)
+        else ""
+    )
+    trackers: list[str] = []
+    candidates = [decoded.get(b"announce")]
+    announce_list = decoded.get(b"announce-list")
+    if isinstance(announce_list, list):
+        for tier in announce_list:
+            if isinstance(tier, list):
+                candidates.extend(tier)
+    for candidate in candidates:
+        if not isinstance(candidate, bytes):
+            continue
+        tracker = candidate.decode("utf-8", "replace").strip()
+        if tracker.startswith(("http://", "https://", "udp://")) and tracker not in trackers:
+            trackers.append(tracker[:2000])
+    parameters = []
+    if display_name:
+        parameters.append(("dn", display_name))
+    parameters.extend(("tr", tracker) for tracker in trackers)
+    magnet = f"magnet:?xt=urn:btih:{infohash}"
+    if parameters:
+        magnet += "&" + urlencode(parameters)
+    return TorrentInput("magnet", magnet, infohash)
+
+
 def is_video_path(path: str) -> bool:
     lowered = (path or "").lower()
     return lowered.endswith(
@@ -196,6 +303,7 @@ def is_video_path(path: str) -> bool:
 __all__ = [
     "SHA1_REGEX",
     "TorrentInput",
+    "TorrentParseError",
     "display_name_from_magnet",
     "extract_hashes",
     "extract_torrent_inputs",
@@ -203,6 +311,7 @@ __all__ = [
     "is_video_path",
     "magnet_from_hash",
     "normalize_btih",
+    "parse_torrent_bytes",
     "normalize_hash",
     "to_magnet_uri",
 ]

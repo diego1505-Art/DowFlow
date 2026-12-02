@@ -324,8 +324,12 @@ class SourceStore:
         parameters: list[Any] = []
         term = _safe_text(query, 200)
         if term:
-            clauses.append("(s.display_name LIKE ? OR s.infohash LIKE ?)")
-            parameters.extend([f"%{term}%", f"%{term}%"])
+            clauses.append(
+                "(s.display_name LIKE ? OR s.infohash LIKE ? OR EXISTS ("
+                "SELECT 1 FROM source_files f WHERE f.source_id = s.id "
+                "AND f.path LIKE ?))"
+            )
+            parameters.extend([f"%{term}%", f"%{term}%", f"%{term}%"])
         if collection_id is not None:
             clauses.append(
                 "EXISTS (SELECT 1 FROM collection_sources cs "

@@ -8,7 +8,7 @@ from typing import Any
 from ..delivery.config import SourcesConfig
 from .providers import DebridError, DebridPending, build_provider
 from .store import SourceError, SourceNotFound, SourceStore, SourceValidationError
-from .torrents import extract_torrent_inputs, to_magnet_uri
+from .torrents import extract_torrent_inputs, parse_torrent_bytes, to_magnet_uri
 
 
 class SourceManager:
@@ -108,6 +108,23 @@ class SourceManager:
             "parsed": len(parsed),
             "duplicates": duplicates,
         }
+
+    def add_torrent(self, data: bytes, *, provider: str = "") -> dict[str, Any]:
+        """Import a .torrent file, deduplicating it by its v1 infohash."""
+        self.require_enabled()
+        item = parse_torrent_bytes(data)
+        provider_name = (provider or self.config.provider or "").strip().lower()
+        record, created = self.store.add_source(
+            item.hash,
+            to_magnet_uri(item.source),
+            display_name=item.display_name,
+            provider=provider_name,
+            metadata={
+                "trackers": list(item.trackers),
+                "input_kind": "torrent",
+            },
+        )
+        return {**record.public(), "created": created}
 
     def list_sources(
         self, *, query: str = "", collection_id: int | None = None, limit: int = 200

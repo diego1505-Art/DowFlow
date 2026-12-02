@@ -1492,6 +1492,21 @@ def create_app(
             _raise_source_error(exc)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/sources/torrent")
+    async def api_source_torrent(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        body = await request.body()
+        if not body:
+            raise HTTPException(status_code=400, detail="fichier torrent vide")
+        if len(body) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="fichier torrent trop volumineux")
+        try:
+            result = await asyncio.to_thread(manager.add_torrent, body)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/sources/{source_id}")
     async def api_source_detail(source_id: int, request: Request):
         _require_own_origin(request, settings)

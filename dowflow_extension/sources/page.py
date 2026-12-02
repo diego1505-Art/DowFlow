@@ -49,8 +49,15 @@ code { color:#b7d7ff; }
 .pill.bad { color:var(--bad); border-color:#5c1e2a; background:#241014; }
 .message { margin-top:10px; min-height:20px; color:var(--muted); }
 .message.bad { color:var(--bad); }
-.links { margin-top:10px; white-space:pre-wrap; word-break:break-all;
+.links { margin-top:10px; word-break:break-all;
          font:12px/1.6 ui-monospace,Consolas,monospace; color:#b7d7ff; }
+.link-row { border-top:1px solid var(--line); padding:10px 0; display:grid;
+            grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:start; }
+.link-path { color:var(--text); font-family:system-ui,"Segoe UI",sans-serif;
+             font-size:13px; overflow-wrap:anywhere; }
+.link-url { color:#8fb8e8; margin-top:3px; overflow-wrap:anywhere; }
+.link-actions { display:flex; flex-wrap:wrap; gap:5px; justify-content:flex-end; }
+.link-actions button { padding:5px 9px; font-size:12px; }
 .actions { display:flex; flex-wrap:wrap; gap:6px; }
 .small { font-size:12px; color:var(--muted); }
 .topbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }
@@ -153,7 +160,7 @@ async function api(path, options) {
   }
   return data;
 }
-var state = { status: null, sources: [], collections: [] };
+var state = { status: null, sources: [], collections: [], players: {} };
 
 function renderStatus(data) {
   state.status = data;
@@ -164,6 +171,65 @@ function renderStatus(data) {
     'Débrideur : ' + data.provider +
     ' · configurés : ' + ((data.configured_providers || []).join(', ') || 'aucun') +
     ' · ' + (data.stats ? data.stats.sources + ' source(s), ' + data.stats.collections + ' collection(s)' : '');
+}
+
+function renderLinks(files) {
+  var box = document.getElementById('links-output');
+  box.textContent = '';
+  if (!files || !files.length) {
+    box.textContent = 'Aucun lien vidéo débridé pour cette source.';
+    return;
+  }
+  for (var i = 0; i < files.length; i += 1) {
+    let file = files[i] || {};
+    if (!file.url) continue;
+    var row = document.createElement('div');
+    row.className = 'link-row';
+    var info = document.createElement('div');
+    var path = document.createElement('div');
+    path.className = 'link-path';
+    path.textContent = file.path || ('Fichier ' + (i + 1));
+    var url = document.createElement('div');
+    url.className = 'link-url';
+    url.textContent = file.url;
+    info.appendChild(path);
+    info.appendChild(url);
+    var actions = document.createElement('div');
+    actions.className = 'link-actions';
+    ['vlc', 'mpv'].forEach(function (player) {
+      var availability = state.players[player] || {};
+      if (!availability.available) return;
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary';
+      button.textContent = player.toUpperCase();
+      button.title = 'Ouvrir ce lien dans ' + player.toUpperCase();
+      button.addEventListener('click', function () {
+        openExternal(player, file.url);
+      });
+      actions.appendChild(button);
+    });
+    row.appendChild(info);
+    row.appendChild(actions);
+    box.appendChild(row);
+  }
+  if (!box.childNodes.length) {
+    box.textContent = 'Installe VLC ou MPV pour ouvrir les liens débridés dans un lecteur externe.';
+  }
+}
+
+async function openExternal(player, url) {
+  text('sources-message', 'Ouverture dans ' + player.toUpperCase() + '…');
+  try {
+    await api('/api/player/launch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({player: player, url: url})
+    });
+    text('sources-message', 'Lien ouvert dans ' + player.toUpperCase() + '.');
+  } catch (error) {
+    text('sources-message', error.message, 'bad');
+  }
 }
 
 function collectionOptions(selected) {
@@ -240,8 +306,10 @@ async function refresh() {
     var query = filter ? '?collection_id=' + encodeURIComponent(filter) : '';
     var results = await Promise.all([
       api('/api/sources' + query),
-      api('/api/collections')
+      api('/api/collections'),
+      api('/api/player/status')
     ]);
+    state.players = results[2].players || {};
     renderCollections(results[1].collections || []);
     renderSources(results[0].sources || []);
     text('sources-message', '');
@@ -305,11 +373,7 @@ document.getElementById('sources-body').addEventListener('click', async function
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({})
       });
-      var lines = [];
-      for (var i = 0; i < (result.files || []).length; i += 1) {
-        lines.push(result.files[i].path + '\\n' + result.files[i].url);
-      }
-      document.getElementById('links-output').textContent = lines.join('\\n\\n');
+      renderLinks(result.files || []);
       text('sources-message', (result.files || []).length + ' lien(s) vidéo débloqué(s).');
       button.disabled = false;
       await refresh();

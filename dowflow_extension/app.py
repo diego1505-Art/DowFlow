@@ -68,6 +68,11 @@ from .engines.setup import (
     parse_wastream_url,
     wastream_env_status,
 )
+from .external_players import (
+    ExternalPlayerError,
+    available_players,
+    launch_external_player,
+)
 from .security import TokenError, make_token, parse_token
 from .service_manager import ServiceManager
 from .settings import Settings, load_settings
@@ -1545,6 +1550,28 @@ def create_app(
             )
         except (DebridError, ValueError, SourceValidationError) as exc:
             _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/player/status")
+    async def api_player_status(request: Request):
+        _require_own_origin(request, settings)
+        return JSONResponse(
+            {"success": True, "players": available_players()},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/player/launch")
+    async def api_player_launch(request: Request):
+        _require_own_origin(request, settings)
+        payload = await _read_json(request)
+        try:
+            result = await asyncio.to_thread(
+                launch_external_player,
+                payload.get("player", ""),
+                payload.get("url", ""),
+            )
+        except ExternalPlayerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/collections")

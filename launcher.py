@@ -1031,15 +1031,22 @@ def _show_native_error(message: str) -> None:
         return
 
 
+def _local_server_enabled() -> bool:
+    """The central server is the default; ``0`` keeps the legacy rollback."""
+    raw = os.environ.get("DOWFLOW_LOCAL_SERVER", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def _run_console_session(root: Path, frozen: bool) -> int:
     host = os.environ.get("DOWFLOW_HOST", "127.0.0.1")
-    local_server = os.environ.get("DOWFLOW_LOCAL_SERVER", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    port = int(os.environ.get("DOWFLOW_PORT", "8765" if local_server else "5001"))
+    local_server = _local_server_enabled()
+    # Central mode has one address.  DOWFLOW_PORT belongs to the historical
+    # Flask server; only the explicit local-server variable can move 8765.
+    port = int(
+        os.environ.get("DOWFLOW_LOCAL_SERVER_PORT", "8765")
+        if local_server
+        else os.environ.get("DOWFLOW_PORT", "5001")
+    )
     probe_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     url = f"http://{probe_host}:{port}"
 
@@ -1065,6 +1072,14 @@ def _run_console_session(root: Path, frozen: bool) -> int:
                 _stop_server_pid(server.get("pid") or _listening_pid(port))
                 _wait_for_closed_port(probe_host, port)
             if _port_is_open(probe_host, port):
+                # The central server has one public address.  Moving it to
+                # 8766 would make Electron (which only knows 8765) miss it.
+                if local_server:
+                    _log(
+                        f"[ERROR] Port {port} is already used by another service. "
+                        "DowFlow did not stop it; close it and retry."
+                    )
+                    return 1
                 available_port = _next_available_port(probe_host, port)
                 if available_port is None:
                     _log(
@@ -1426,13 +1441,7 @@ if __name__ == "__main__":
 
         raise SystemExit(folder_picker_main(sys.argv[2:]))
     if getattr(sys, "frozen", False) and "--server" in sys.argv:
-        local_server = os.environ.get("DOWFLOW_LOCAL_SERVER", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
-        if local_server:
+        if _local_server_enabled():
             from dowflow_local_server.__main__ import run as run_local_server
 
             run_local_server()

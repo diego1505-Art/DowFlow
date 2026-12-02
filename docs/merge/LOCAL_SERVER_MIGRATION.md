@@ -17,15 +17,16 @@ Le serveur central est **additif** :
 - les anciens lancements restent disponibles comme retour arrière ;
 - aucune base ni donnée utilisateur n'est migrée.
 
-Le mode central est activé par :
+Le mode central est le défaut depuis P2.2 :
 
 ```bash
-DOWFLOW_LOCAL_SERVER=1
-DOWFLOW_LOCAL_SERVER_PORT=8765
+DOWFLOW_LOCAL_SERVER=1          # défaut
+DOWFLOW_LOCAL_SERVER_PORT=8765  # défaut
 ```
 
-Sans cette variable, `launcher.py` et `app.py` conservent le comportement
-historique sur `5001`.
+`DOWFLOW_LOCAL_SERVER=0` conserve volontairement le retour arrière historique
+sur `5001`. `DOWFLOW_PORT` n'est plus lu par le mode central : il appartient au
+serveur Flask historique.
 
 ## 2. Ce qui est déjà implémenté
 
@@ -42,10 +43,10 @@ historique sur `5001`.
 | API de cycle de vie | fait | `/api/server/services/...` |
 | Sécurité loopback/CSRF | fait | `LocalOriginGuard` |
 | Arrêt propre | fait | `shutdown`, watchdog parent |
-| Lancement opt-in | fait | `DOWFLOW_LOCAL_SERVER=1`, découverte `8765` côté Music |
-| Backend embarqué Music | **non basculé** | découvre `8765` mais démarre encore l'ancien backend si absent |
-| Cutover par défaut | **non fait** | `5001` reste le défaut |
-| Suppression des anciens ports | **non fait** | volontaire, après validation |
+| Lancement central par défaut | fait (P2.2) | `launcher.py` démarre `dowflow_local_server` sur `8765` |
+| Backend embarqué Music | fait | découvre et démarre le serveur `8765` |
+| Cutover par défaut | fait (P2.2) | `DOWFLOW_LOCAL_SERVER=0` est le seul retour arrière |
+| Suppression des anciens ports | non fait, volontaire | ils restent des cibles internes ou des secours explicites |
 
 ## 3. Phases de migration
 
@@ -104,7 +105,7 @@ Critère de sortie : lecture réelle complète via `8765`, sans appel direct à
 
 ### Phase 5 — Lancement et packaging
 
-1. Faire de `DOWFLOW_LOCAL_SERVER=1` le défaut du launcher après validation.
+1. Fait en P2.2 : `DOWFLOW_LOCAL_SERVER=1` est le défaut du launcher.
 2. Vérifier le lancement gelé (`--server`) et le mode source.
 3. Vérifier que `desktop/liner/electron/dowflow-backend.ts` trouve `8765`.
 4. Ajouter `dowflow_local_server`, `fastapi`, `uvicorn`, `httpx` et

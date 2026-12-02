@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
 from logger import get_logger
@@ -61,10 +62,25 @@ def _stremio_public_url() -> str:
     return os.environ.get("DOWFLOW_STREMIO_PUBLIC_URL", STREMIO_PUBLIC_URL).rstrip("/")
 
 
+def _streaming_public_url() -> str:
+    """Streaming Server URL exposed to the Stremio player.
+
+    In central mode the player must use the central origin, so its HLS and
+    WebSocket calls stay on 8765.  The standalone stack keeps the historical
+    direct URL as an explicit rollback.
+    """
+    if _central_mode():
+        parsed = urlsplit(_stremio_public_url())
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}/streaming-server/"
+    return "http://127.0.0.1:11470/"
+
+
 # Serves films/stremio-web/build in about a second, where the dev server
 # recompiles the whole app for half a minute on every launch.
 FILM_WEB_SERVER = BASE_DIR / "film_web_server.py"
-STREAMING_SERVER_SETTINGS = "http://127.0.0.1:11470/settings"
+STREAMING_SERVER_URL = "http://127.0.0.1:11470"
+STREAMING_SERVER_SETTINGS = f"{STREAMING_SERVER_URL}/settings"
 COMET_MANIFEST = "http://127.0.0.1:8000/manifest.json"
 # DowFlow Extension is the single Stremio addon entry. Comet remains the
 # torrent engine behind it, in its own GPL process.
@@ -383,6 +399,23 @@ def stop_service(name: str) -> bool:
         )
     _PROCESSES.pop(process_name, None)
     return True
+
+
+def stop_owned_services() -> list[str]:
+    """Stop only the film processes started by this process.
+
+    The central server uses this at shutdown: a process recorded by an older
+    launch stays untouched, while the Streaming Server and Comet it started
+    itself are closed.
+    """
+    stopped: list[str] = []
+    for name, process in list(_PROCESSES.items()):
+        if process.poll() is None and _terminate(process.pid):
+            stopped.append(name)
+        _PROCESSES.pop(name, None)
+    if stopped:
+        log.info("[film] Stopped owned services: %s", ", ".join(stopped))
+    return stopped
 
 
 def stop_services() -> list[str]:
@@ -1157,12 +1190,17 @@ def _probe_all() -> tuple[bool, bool, bool, bool]:
         # service costs the whole timeout; a live one answers in milliseconds.
         results[index] = responds(url, insecure=insecure, timeout=0.6)
 
-    jobs = (
+    jobs = [
         (0, STREAMING_SERVER_SETTINGS, False),
         (1, COMET_MANIFEST, False),
-        (2, EXTENSION_MANIFEST, False),
-        (3, STREMIO_WEB_PROBE, True),
-    )
+    ]
+    if not _central_mode():
+        jobs.extend(
+            [
+                (2, EXTENSION_MANIFEST, False),
+                (3, STREMIO_WEB_PROBE, True),
+            ]
+        )
     threads = [
         threading.Thread(target=probe, args=job, daemon=True)
         for job in jobs
@@ -1183,6 +1221,7 @@ def status() -> dict:
     return {
         "ready": ready,
         "url": _stremio_public_url(),
+        "streaming_server_url": _streaming_public_url(),
         "central": _central_mode(),
         "services": {
             "streaming_server": {

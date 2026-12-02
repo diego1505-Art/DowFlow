@@ -119,8 +119,11 @@ class ServiceSpec:
 
 
 class ServiceManager:
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, *, central_mode: bool = False):
         self.root = (root or ROOT).resolve()
+        # Central mode mounts the addon in-process.  This is explicit so a
+        # standalone manager (and its tests) still sees the 8090 spec.
+        self.central_mode = bool(central_mode)
         self.log_dir = self.root / "logs" / "engines"
         self.state_path = self.root / "logs" / "dowflow-engines.json"
         self.lock_path = self.root / "logs" / ".dowflow-engines.lock"
@@ -168,7 +171,7 @@ class ServiceManager:
         if loo_env.get("USE_LOCAL_PROXY"):
             loo_environment["USE_LOCAL_PROXY"] = loo_env["USE_LOCAL_PROXY"]
         loo_environment["NODE_ENV"] = "production"
-        return {
+        specs = {
             "comet": ServiceSpec(
                 "comet",
                 "Comet",
@@ -248,6 +251,12 @@ class ServiceManager:
                 optional=True,
             ),
         }
+        # The central server mounts the addon in-process at /addon.  Starting
+        # the standalone 8090 copy as well would duplicate its database writer
+        # and make the UI depend on an old public port.
+        if self.central_mode:
+            specs.pop("dowflow_extension", None)
+        return specs
 
     def _health(self, spec: ServiceSpec, timeout: float = HEALTH_TIMEOUT) -> bool:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

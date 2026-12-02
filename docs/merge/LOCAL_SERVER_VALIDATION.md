@@ -179,10 +179,11 @@ propre ; le démarrage automatique est volontairement désactivé.
 
 - `WSGIMiddleware` est déprécié ; le remplacer par `a2wsgi` avant le retrait
   annoncé par Starlette.
-- Le mode central est opt-in ; `5001` reste le port par défaut du launcher.
+- Le mode central est le défaut depuis P2.2 ; `DOWFLOW_LOCAL_SERVER=0` est le
+  retour arrière explicite sur `5001`.
 - Les anciens ports `7000`, `7002`, `7010`, `8000`, `8010`, `8080`, `8090` et
-  `5001` restent des cibles internes tant que la validation réelle n'est pas
-  terminée.
+  `5001` restent des cibles internes ou des secours explicites. Aucun lien
+  d'interface ne les utilise en mode central.
 - Les tests de proxy utilisent des serveurs HTTP/WebSocket locaux simulés ;
   ils valident le contrat de transport, pas un moteur Debrid.
 - Aucun test Vitest complet n'a été lancé pour ce changement ; seul

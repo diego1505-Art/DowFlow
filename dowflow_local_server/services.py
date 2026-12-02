@@ -33,7 +33,7 @@ class ServiceError(RuntimeError):
 class ServiceRegistry:
     def __init__(self, root: Path | None = None, manager: ServiceManager | None = None) -> None:
         self.root = (root or ROOT).resolve()
-        self.manager = manager or ServiceManager(self.root)
+        self.manager = manager or ServiceManager(self.root, central_mode=True)
         self.last_used: dict[str, float] = {}
         self.started: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -120,10 +120,13 @@ class ServiceRegistry:
             return await self._control_group(action)
         if name in ENGINES:
             return await self._control_engine(name, action)
-        if name in self._engine_names():
-            return await self._control_engine(name, action)
+        # The addon and Stremio Web are in-process in central mode.  Check them
+        # before the manager so a control call can never spawn the old 8090
+        # process beside the mounted /addon.
         if name in self._stremio_names():
             return await self._control_film(name, action)
+        if name in self._engine_names():
+            return await self._control_engine(name, action)
         raise ServiceError(f"service inconnu: {name}")
 
     async def _control_group(self, action: str) -> dict[str, Any]:

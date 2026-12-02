@@ -1,0 +1,136 @@
+"""Regression tests for the single central entry point (P2.2)."""
+
+from __future__ import annotations
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+import film_service
+import launcher
+from dowflow_extension.app import create_app
+from dowflow_extension.service_manager import ServiceManager
+from dowflow_extension.settings import Settings
+from dowflow_local_server.services import ServiceRegistry
+
+
+def test_launcher_defaults_to_the_central_server(monkeypatch) -> None:
+    monkeypatch.delenv("DOWFLOW_LOCAL_SERVER", raising=False)
+    assert launcher._local_server_enabled() is True
+    monkeypatch.setenv("DOWFLOW_LOCAL_SERVER", "0")
+    assert launcher._local_server_enabled() is False
+    monkeypatch.setenv("DOWFLOW_LOCAL_SERVER", "1")
+    assert launcher._local_server_enabled() is True
+
+
+def test_film_player_uses_the_central_streaming_url(monkeypatch) -> None:
+    monkeypatch.setenv("DOWFLOW_CENTRAL_MODE", "1")
+    monkeypatch.setenv(
+        "DOWFLOW_STREMIO_PUBLIC_URL", "http://127.0.0.1:8765/stremio"
+    )
+    assert (
+        film_service._streaming_public_url()
+        == "http://127.0.0.1:8765/streaming-server/"
+    )
+
+    monkeypatch.setenv("DOWFLOW_CENTRAL_MODE", "0")
+    assert film_service._streaming_public_url() == "http://127.0.0.1:11470/"
+
+
+def test_film_page_renders_the_central_streaming_url(monkeypatch) -> None:
+    from app import app as flask_app
+
+    stack = {
+        "ready": True,
+        "url": "http://127.0.0.1:8765/stremio",
+        "streaming_server_url": "http://127.0.0.1:8765/streaming-server/",
+        "central": True,
+        "services": {},
+    }
+    monkeypatch.setattr(film_service, "status", lambda: stack)
+    response = flask_app.test_client().get("/film")
+    assert response.status_code == 200
+    assert "http://127.0.0.1:8765/streaming-server/" in response.text
+
+
+def test_addon_close_button_uses_central_stremio(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(
+        "DOWFLOW_STREMIO_PUBLIC_URL", "http://127.0.0.1:8765/stremio"
+    )
+    settings = Settings(
+        db_path=tmp_path / "dowflow.db",
+        secret=b"test-secret",
+        port=8765,
+        base_path="/addon",
+        comet_url="http://127.0.0.1:9",
+        comet_timeout=0.2,
+    )
+    client = TestClient(create_app(settings))
+    page = client.get("/configure")
+    assert page.status_code == 200
+    assert "http://127.0.0.1:8765/stremio/#/addons" in page.text
+    assert "http://127.0.0.1:8080" not in page.text
+
+
+def test_central_manager_does_not_own_the_standalone_addon_port(
+    tmp_path: Path,
+) -> None:
+    central = ServiceManager(tmp_path, central_mode=True)
+    assert "dowflow_extension" not in central.specs()
+
+    standalone = ServiceManager(tmp_path)
+    assert standalone.specs()["dowflow_extension"].port == 8090
+
+
+def test_registry_stops_and_restarts_a_managed_engine() -> None:
+    class Manager:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, list[str]]] = []
+
+        def specs(self) -> dict:
+            return {"wastream": object()}
+
+        def start(self, names):
+            self.calls.append(("start", list(names)))
+            return {"started": list(names), "errors": []}
+
+        def stop(self, names):
+            self.calls.append(("stop", list(names)))
+            return {"stopped": list(names), "errors": []}
+
+    manager = Manager()
+    registry = ServiceRegistry(manager=manager)
+
+    import asyncio
+
+    asyncio.run(registry.control("wastream", "start"))
+    asyncio.run(registry.control("wastream", "stop"))
+    asyncio.run(registry.control("wastream", "restart"))
+
+    assert manager.calls == [
+        ("start", ["wastream"]),
+        ("stop", ["wastream"]),
+        ("stop", ["wastream"]),
+        ("start", ["wastream"]),
+    ]
+    assert "wastream" in registry.started
+
+
+def test_registry_restarts_the_addon_in_process() -> None:
+    class Manager:
+        def specs(self) -> dict:
+            return {"dowflow_extension": object(), "comet": object()}
+
+        def start(self, names):
+            raise AssertionError("the standalone addon must not be started")
+
+        def stop(self, names):
+            raise AssertionError("the standalone addon must not be stopped")
+
+    registry = ServiceRegistry(manager=Manager())
+    result = __import__("asyncio").run(
+        registry.control("dowflow_extension", "start")
+    )
+    assert result["in_process"] is True
+    assert result["started"] == ["dowflow_extension"]

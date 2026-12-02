@@ -62,7 +62,7 @@ From the project root:
 .\start.bat
 ```
 
-The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:5001>. Closing the console (or Ctrl+C) stops DowFlow cleanly.
+The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the central local server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:8765>. Closing the console (or Ctrl+C) stops DowFlow cleanly. `DOWFLOW_LOCAL_SERVER=0` is the explicit legacy rollback on port 5001.
 
 Manual installation:
 
@@ -78,19 +78,20 @@ Downloads default to `%USERPROFILE%\Downloads`; the `+` folder control changes t
 
 ## DowFlow Ultimate (Stremio addon)
 
-The addon is the only Stremio entry DowFlow needs. It is served at:
+The addon is the only Stremio entry DowFlow needs. It is served by the central server at:
 
 ```text
-http://127.0.0.1:8090/manifest.json
+http://127.0.0.1:8765/manifest.json
+http://127.0.0.1:8765/addon/manifest.json
 ```
 
 Stremio's Configure button opens the local page directly:
 
 ```text
-http://127.0.0.1:8090/configure
+http://127.0.0.1:8765/configure
 ```
 
-There is no separate dashboard: `/configure` is the single administration page, and `/` redirects to it. It has collapsed sections for the Delivery Engine, Engines, search settings, performance, integrations and diagnostics. Engine rows show their real state, latency and result count; the action button restarts or starts the local service. **Fermer** returns to Stremio's addons page (`http://127.0.0.1:8080/#/addons`); a tab opened by Stremio is simply closed when the browser allows it.
+There is no separate dashboard: `/configure` is the single administration page, and `/` redirects to it. It has collapsed sections for the Delivery Engine, Engines, search settings, performance, integrations and diagnostics. Engine rows show their real state, latency and result count; the action button restarts or starts the local service. **Fermer** returns to Stremio's addons page (`http://127.0.0.1:8765/stremio/#/addons`); a tab opened by Stremio is simply closed when the browser allows it.
 
 ### Engines
 
@@ -120,7 +121,7 @@ Start it directly with `python -m keyless_core`; diagnose it on `http://127.0.0.
 
 The Source Manager is local and disabled by default. Enable it in
 `/configure`, choose a Debrid provider and add its key, then open
-`http://127.0.0.1:8090/sources` to paste magnets or SHA-1 hashes. Sources are
+`http://127.0.0.1:8765/sources` to paste magnets or SHA-1 hashes. Sources are
 deduplicated by infohash and stored in the separate
 `dowflow-sources.db` (next to `dowflow.db`); `dowflow.db` and the Stremio library are never
 migrated. Collections, file lists and unlocked links are local. A `.torrent`
@@ -147,7 +148,7 @@ Useful variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DOWFLOW_EXTENSION_HOST` / `DOWFLOW_EXTENSION_PORT` | `127.0.0.1` / `8090` | Addon bind address |
+| `DOWFLOW_EXTENSION_HOST` / `DOWFLOW_EXTENSION_PORT` | `127.0.0.1` / `8090` | Standalone addon bind (central uses `/addon` on `8765`) |
 | `DOWFLOW_EXTENSION_CONFIG` | `data/dowflow-extension.json` | Configuration file |
 | `DOWFLOW_EXTENSION_SECRET` / `DOWFLOW_EXTENSION_SECRET_FILE` | generated in `data/dowflow-extension.secret` | Local token secret |
 | `DOWFLOW_PROFILE` | `film-library.json` | Stremio profile used by the installer |

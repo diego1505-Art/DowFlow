@@ -244,6 +244,15 @@ def create_local_server(
                 await registry.shutdown()
             except Exception as exc:
                 LOGGER.warning("Service shutdown failed: %s", exc)
+            try:
+                # A Films page starts the Streaming Server and Comet through
+                # film_service, outside the engine registry.  Close only the
+                # children this process spawned; previous launches stay.
+                from film_service import stop_owned_services
+
+                await asyncio.to_thread(stop_owned_services)
+            except Exception as exc:
+                LOGGER.warning("Owned film service shutdown failed: %s", exc)
             await proxy.aclose()
 
     server = FastAPI(

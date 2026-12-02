@@ -8,6 +8,7 @@ import html
 import json
 import logging
 import mimetypes
+import os
 from dataclasses import replace
 from pathlib import Path
 from string import Template
@@ -626,8 +627,8 @@ function nativeCloseApi() {
   return api && typeof api.close_window === 'function' ? api : null;
 }
 
-// Stremio sert sa page des addons sur le port 8080 de cet ordinateur.
-const STREMIO_ADDONS_URL = 'http://127.0.0.1:8080/#/addons';
+// En mode central, Stremio Web est servi sous /stremio sur le serveur local.
+const STREMIO_ADDONS_URL = '$stremio_addons_url';
 
 function stremioAddonsUrl() {
   try {
@@ -813,6 +814,21 @@ window.setInterval(refreshEngines, 15000);
 
 def _clean_json_id(value: str) -> str:
     return value[:-5] if value.endswith(".json") else value
+
+
+def _stremio_addons_url(settings: Settings) -> str:
+    """Where the addon's Close button sends the user back.
+
+    Central mode serves Stremio Web at /stremio on the same origin, so no
+    interface link exposes 8080.  The standalone addon keeps its historical
+    Stremio page as an explicit rollback.
+    """
+    public = os.environ.get("DOWFLOW_STREMIO_PUBLIC_URL", "").strip().rstrip("/")
+    if not public and settings.base_path:
+        public = f"{settings.origin}/stremio"
+    if public:
+        return f"{public}/#/addons"
+    return "http://127.0.0.1:8080/#/addons"
 
 
 def _manifest(settings: Settings) -> dict:
@@ -1094,7 +1110,10 @@ def create_app(
     )
     app.state.settings = settings
     app.state.config_path = config_path or settings.config_path
-    app.state.service_manager = ServiceManager(Path(__file__).resolve().parent.parent)
+    app.state.service_manager = ServiceManager(
+        Path(__file__).resolve().parent.parent,
+        central_mode=bool(settings.base_path),
+    )
     app.state.extension_config = configuration
     app.state.engines = build_registry(
         configuration.engines,
@@ -2115,6 +2134,7 @@ def create_app(
         page = CONFIG_PAGE.safe_substitute(
             version=html.escape(__version__),
             addon_name=html.escape(ADDON_NAME),
+            stremio_addons_url=html.escape(_stremio_addons_url(settings), quote=True),
             load_error_html=load_error_html,
             direct_checked=_checked(delivery["direct_enabled"]),
             http_checked=_checked(delivery["http_enabled"]),

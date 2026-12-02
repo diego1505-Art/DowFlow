@@ -271,7 +271,7 @@
         // streaming server, which cannot use the app's HTTPS proxy (self-signed
         // certificate), and the player then fails with "Error occurred when
         // downloading".
-        const STREAMING_SERVER = "http://127.0.0.1:11470/";
+        const STREAMING_SERVER = STACK.streaming_server_url || "http://127.0.0.1:11470/";
 
         // The library is shared through DowFlow's server: Stremio is told where
         // that endpoint lives, and whether this window is the app (which seeds

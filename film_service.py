@@ -72,7 +72,10 @@ def _streaming_public_url() -> str:
     if _central_mode():
         parsed = urlsplit(_stremio_public_url())
         if parsed.scheme and parsed.netloc:
-            return f"{parsed.scheme}://{parsed.netloc}/streaming-server/"
+            # The player appends "/<infoHash>/<fileIdx>" to this value, so a
+            # trailing slash produces "streaming-server//<hash>" and the
+            # request never reaches the server.
+            return f"{parsed.scheme}://{parsed.netloc}/streaming-server"
     return "http://127.0.0.1:11470/"
 
 

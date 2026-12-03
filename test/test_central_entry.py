@@ -29,9 +29,10 @@ def test_film_player_uses_the_central_streaming_url(monkeypatch) -> None:
     monkeypatch.setenv(
         "DOWFLOW_STREMIO_PUBLIC_URL", "http://127.0.0.1:8765/stremio"
     )
+    # No trailing slash: the player appends "/<hash>/<fileIdx>" itself.
     assert (
         film_service._streaming_public_url()
-        == "http://127.0.0.1:8765/streaming-server/"
+        == "http://127.0.0.1:8765/streaming-server"
     )
 
     monkeypatch.setenv("DOWFLOW_CENTRAL_MODE", "0")
@@ -44,14 +45,14 @@ def test_film_page_renders_the_central_streaming_url(monkeypatch) -> None:
     stack = {
         "ready": True,
         "url": "http://127.0.0.1:8765/stremio",
-        "streaming_server_url": "http://127.0.0.1:8765/streaming-server/",
+        "streaming_server_url": "http://127.0.0.1:8765/streaming-server",
         "central": True,
         "services": {},
     }
     monkeypatch.setattr(film_service, "status", lambda: stack)
     response = flask_app.test_client().get("/film")
     assert response.status_code == 200
-    assert "http://127.0.0.1:8765/streaming-server/" in response.text
+    assert "http://127.0.0.1:8765/streaming-server" in response.text
 
 
 def test_stremio_url_without_trailing_slash_reaches_the_player(

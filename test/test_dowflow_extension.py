@@ -130,6 +130,13 @@ def test_local_range_delivery(tmp_path: Path) -> None:
     assert manifest.status_code == 200
     assert manifest.json()["id"] == "org.dowflow.extension"
     assert manifest.json()["logo"] == "http://127.0.0.1:8090/icon.png"
+    # Stremio decodes the manifest itself: the charset must be explicit, as an
+    # ASGI mount used to send a bare application/json and latin-1 fallbacks
+    # displayed "TÃ©lÃ©chargements".
+    assert manifest.headers["content-type"] == "application/json; charset=utf-8"
+    assert "Téléchargements DowFlow" in [
+        catalog["name"] for catalog in manifest.json()["catalogs"]
+    ]
 
     icon = client.get("/icon.png")
     assert icon.status_code == 200
@@ -177,3 +184,37 @@ def test_comet_streams_are_deduplicated_and_prefixed() -> None:
     assert normalized[0]["name"].startswith("DowFlow · ")
     assert normalized[0]["title"] == "one"
     assert normalized[0]["behaviorHints"]["bingeGroup"]
+
+
+def test_catalog_search_extra_segment(tmp_path: Path) -> None:
+    """Stremio appends the search extra to the path, not the query string."""
+    wanted = tmp_path / "Big.Buck.Bunny.2008.mp4"
+    wanted.write_bytes(b"a" * 10)
+    other = tmp_path / "Another.Show.2020.mp4"
+    other.write_bytes(b"b" * 10)
+    db = _db(tmp_path / "dowflow.db", [{"path": wanted}, {"path": other}])
+    client = TestClient(create_app(_settings(db)))
+
+    response = client.get("/catalog/movie/dowflow-local-movies/search=big%20buck.json")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+    metas = response.json()["metas"]
+    assert len(metas) == 1
+    assert "Big Buck Bunny" in metas[0]["name"]
+
+    skipped = client.get(
+        "/catalog/movie/dowflow-local-movies/search=big%20buck&skip=0.json"
+    )
+    assert skipped.status_code == 200
+    assert skipped.json()["metas"] == metas
+
+    empty = client.get("/catalog/movie/dowflow-local-movies/search=absent.json")
+    assert empty.status_code == 200
+    assert empty.json() == {"metas": []}
+
+
+def test_catalog_extra_keeps_the_unknown_catalog_404(tmp_path: Path) -> None:
+    db = _db(tmp_path / "dowflow.db", [])
+    client = TestClient(create_app(_settings(db)))
+    assert client.get("/catalog/movie/other/search=x.json").status_code == 404
+    assert client.get("/catalog/music/dowflow-local-movies/search=x.json").status_code == 404

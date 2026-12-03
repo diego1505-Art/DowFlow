@@ -12,7 +12,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from string import Template
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -816,6 +816,22 @@ def _clean_json_id(value: str) -> str:
     return value[:-5] if value.endswith(".json") else value
 
 
+def _catalog_extras(value: str) -> dict[str, str]:
+    """Parse Stremio's ``/catalog/<type>/<id>/<extra>.json`` segment.
+
+    Stremio appends every extra property to the path, for example
+    ``search=big%20buck%20bunny&skip=0.json``.  Without this route the request
+    fell through to a 404 and the addon's search row stayed empty.
+    """
+    extras: dict[str, str] = {}
+    for part in _clean_json_id(value).split("&"):
+        name, _, raw = part.partition("=")
+        name = unquote(name).strip()
+        if name:
+            extras[name] = unquote(raw)
+    return extras
+
+
 def _stremio_addons_url(settings: Settings) -> str:
     """Where the addon's Close button sends the user back.
 
@@ -1163,15 +1179,31 @@ def create_app(
         expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
     )
 
+    @app.middleware("http")
+    async def utf8_json(request: Request, call_next):
+        """Always declare the charset of a JSON body.
+
+        The in-process ASGI mount used to answer ``application/json`` without a
+        charset while the standalone Flask server declared UTF-8; a client that
+        falls back to Latin-1 then showed ``TÃ©lÃ©chargements``.  The body was
+        already UTF-8: only the header was missing.
+        """
+        response = await call_next(request)
+        content_type = response.headers.get("content-type", "")
+        if content_type.startswith("application/json") and "charset=" not in content_type.lower():
+            response.headers["content-type"] = f"{content_type}; charset=utf-8"
+        return response
+
+    app.state.manifest = _manifest(settings)
+
     @app.get("/manifest.json")
     async def manifest() -> JSONResponse:
         return JSONResponse(
-            _manifest(settings),
+            app.state.manifest,
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/catalog/{media_type}/{catalog_id}")
-    async def catalog(media_type: str, catalog_id: str, request: Request):
+    def catalog_payload(media_type: str, catalog_id: str, search: str | None) -> JSONResponse:
         catalog_id = _clean_json_id(catalog_id)
         expected = {
             "movie": "dowflow-local-movies",
@@ -1180,14 +1212,25 @@ def create_app(
         if media_type not in expected or catalog_id != expected[media_type]:
             raise HTTPException(status_code=404, detail="catalog not found")
         items = load_items(settings.db_path)
-        metas = catalog_metas(
-            items,
-            media_type,
-            search=request.query_params.get("search"),
-        )
+        metas = catalog_metas(items, media_type, search=search)
         return JSONResponse(
             {"metas": metas},
             headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/catalog/{media_type}/{catalog_id}")
+    async def catalog(media_type: str, catalog_id: str, request: Request):
+        return catalog_payload(media_type, catalog_id, request.query_params.get("search"))
+
+    @app.get("/catalog/{media_type}/{catalog_id}/{extra}")
+    async def catalog_with_extra(
+        media_type: str, catalog_id: str, extra: str, request: Request
+    ):
+        extras = _catalog_extras(extra)
+        return catalog_payload(
+            media_type,
+            catalog_id,
+            extras.get("search") or request.query_params.get("search"),
         )
 
     @app.get("/meta/{media_type}/{item_id}")

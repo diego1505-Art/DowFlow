@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -1037,6 +1038,39 @@ def _local_server_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def _desktop_session_token() -> str:
+    """Per-launch secret shared with the server this launcher starts.
+
+    It is generated here, handed to the child through its environment and
+    never written to a log, a page or a URL: the lifecycle routes of the
+    central server then answer only to this launcher, exactly like Electron.
+    """
+    return secrets.token_urlsafe(32)
+
+
+def _server_environment(port: int, local_server: bool) -> dict[str, str]:
+    """Environment of the server this launcher starts.
+
+    ``DOWFLOW_DESKTOP_TOKEN`` is only set for the central server: the
+    historical Flask entry point keeps its own Electron-only protection.
+    """
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "DOWFLOW_PORT": str(port),
+            "DOWFLOW_PARENT_PID": str(os.getpid()),
+            "PYTHONIOENCODING": "utf-8",
+        }
+    )
+    if local_server:
+        environment["DOWFLOW_LOCAL_SERVER"] = "1"
+        environment["DOWFLOW_LOCAL_SERVER_PORT"] = str(port)
+        # Launcher mode used to leave the lifecycle routes open to any local
+        # process; it now uses the same per-launch token as Electron.
+        environment["DOWFLOW_DESKTOP_TOKEN"] = _desktop_session_token()
+    return environment
+
+
 def _run_console_session(root: Path, frozen: bool) -> int:
     host = os.environ.get("DOWFLOW_HOST", "127.0.0.1")
     local_server = _local_server_enabled()
@@ -1106,17 +1140,7 @@ def _run_console_session(root: Path, frozen: bool) -> int:
             command = [sys.executable, "-m", "dowflow_local_server"]
         else:
             command = [sys.executable, str(root / "app.py")]
-        environment = os.environ.copy()
-        environment.update(
-            {
-                "DOWFLOW_PORT": str(port),
-                "DOWFLOW_PARENT_PID": str(os.getpid()),
-                "PYTHONIOENCODING": "utf-8",
-            }
-        )
-        if local_server:
-            environment["DOWFLOW_LOCAL_SERVER"] = "1"
-            environment["DOWFLOW_LOCAL_SERVER_PORT"] = str(port)
+        environment = _server_environment(port, local_server)
         _augment_path_with_ffmpeg(environment)
         try:
             process = subprocess.Popen(

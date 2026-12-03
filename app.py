@@ -136,7 +136,10 @@ def require_electron_desktop_token():
     # In central mode the ASGI DesktopSessionGuard owns the lifecycle
     # endpoints.  Keep the historical /api/status protection for Electron's
     # bundled Music backend, but do not lock the pages and their own APIs.
-    if os.environ.get("DOWFLOW_CENTRAL_MODE") == "1" and request.path != "/api/status":
+    # In central mode the ASGI DesktopSessionGuard owns the lifecycle
+    # endpoints.  The Flask status page and the launcher's own probe stay
+    # reachable: a browser tab that only reads DowFlow must keep working.
+    if os.environ.get("DOWFLOW_CENTRAL_MODE") == "1":
         return None
     supplied = request.headers.get("X-DowFlow-Desktop", "")
     if not hmac.compare_digest(expected, supplied):

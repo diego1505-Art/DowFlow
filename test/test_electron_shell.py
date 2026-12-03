@@ -13,6 +13,11 @@ ELECTRON_ROOT = PROJECT_ROOT / "desktop" / "liner" / "electron"
 
 class ElectronDesktopTokenTests(unittest.TestCase):
     def setUp(self):
+        # This suite covers the standalone Music backend, not central mode.
+        # create_local_server() sets DOWFLOW_CENTRAL_MODE process-wide in the
+        # tests that run before this one, and in central mode the read-only
+        # /api/status page is deliberately reachable without a desktop token.
+        self.central_mode = os.environ.pop("DOWFLOW_CENTRAL_MODE", None)
         self.token_patch = patch.dict(
             os.environ,
             {"DOWFLOW_DESKTOP_TOKEN": "test-electron-token"},
@@ -22,6 +27,8 @@ class ElectronDesktopTokenTests(unittest.TestCase):
 
     def tearDown(self):
         self.token_patch.stop()
+        if self.central_mode is not None:
+            os.environ["DOWFLOW_CENTRAL_MODE"] = self.central_mode
 
     def test_health_check_rejects_missing_token(self):
         response = self.client.get("/api/status")

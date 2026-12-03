@@ -236,11 +236,23 @@ def test_streaming_root_paths_are_proxied_without_shadowing_flask(upstream) -> N
         assert client.get("/api/status").json()["service"] == "DowFlow"
 
 
-def test_stremio_bundle_is_mounted(central) -> None:
-    with _client(central) as client:
+def test_stremio_bundle_is_mounted(tmp_path) -> None:
+    # A fresh checkout has no built bundle: serve a minimal one so the test
+    # checks the mount itself instead of the developer's local build.
+    (tmp_path / "index.html").write_text("<title>Stremio</title>", encoding="utf-8")
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        stremio_build_dir=tmp_path,
+    )
+    with _client(server) as client:
         index = client.get("/stremio/")
         assert index.status_code == 200
         assert "Stremio" in index.text
+        spa = client.get("/stremio/board/discover")
+        assert spa.status_code == 200
+        assert "Stremio" in spa.text
 
 
 def test_streaming_path_classification() -> None:

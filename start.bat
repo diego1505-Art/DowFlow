@@ -12,14 +12,16 @@ REM the server and keeps its logs in this same console window.
 set "PYTHON=%~dp0.venv\Scripts\python.exe"
 if not exist "%PYTHON%" set "PYTHON=python"
 "%PYTHON%" "%~dp0launcher.py" %*
-if errorlevel 1 (
+REM The launcher reports 0 only for a normal stop: a failed start, a busy port
+REM or a failed health check must never look like success to a caller/script.
+set "EXIT_CODE=%ERRORLEVEL%"
+if not "%EXIT_CODE%"=="0" (
     echo.
-    echo [ERROR] DowFlow stopped with an error. Review the messages above.
+    echo [ERROR] DowFlow stopped with an error ^(code %EXIT_CODE%^). Review the messages above.
     echo.
     pause
 )
-endlocal
-exit /b
+endlocal & exit /b %EXIT_CODE%
 
 REM -- Music: open the Liner desktop app --------------------------------------
 :open_liner
@@ -28,11 +30,11 @@ set "PYTHON=%~dp0.venv\Scripts\python.exe"
 if not exist "%PYTHON%" set "PYTHON=python"
 echo [DowFlow] Opening DowFlow Music (Liner)...
 "%PYTHON%" "%~dp0launcher.py" --music
-if errorlevel 1 (
+set "EXIT_CODE=%ERRORLEVEL%"
+if not "%EXIT_CODE%"=="0" (
     echo.
-    echo [ERROR] DowFlow Music could not be started. Read the messages above.
+    echo [ERROR] DowFlow Music could not be started ^(code %EXIT_CODE%^). Read the messages above.
     echo.
     pause
 )
-endlocal
-exit /b 0
+endlocal & exit /b %EXIT_CODE%

@@ -1,0 +1,9 @@
+MediaFusion scraper worker — A1 spike
+=====================================
+
+This directory contains source derived from MediaFusion, commit
+f01aba8bfbfe0c31ead9463e05f0a361ddc651fc (MIT). See `SOURCE.md` and
+`LICENSE-MediaFusion.txt`.
+
+The MediaFusion copyright notice and MIT permission notice are retained in
+`LICENSE-MediaFusion.txt` and must remain with redistributed binaries/source.

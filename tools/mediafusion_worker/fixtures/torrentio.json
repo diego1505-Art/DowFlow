@@ -1,0 +1,19 @@
+{
+  "streams": [
+    {
+      "name": "Torrentio\n4K",
+      "title": "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.HDR\n👤 123 💾 12.4 GB",
+      "infoHash": "0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "name": "Torrentio\n1080p",
+      "title": "Dune.Part.Two.2024.1080p.BluRay.x264\n👤 45 💾 2.1 GB",
+      "url": "magnet:?xt=urn:btih:abcdefabcdefabcdefabcdefabcdefabcdefabcd&dn=Dune"
+    },
+    {
+      "name": "Torrentio\nfailure",
+      "title": "Error\n👤 0 💾 0 B",
+      "url": "https://example.invalid/failed_access.mp4"
+    }
+  ]
+}

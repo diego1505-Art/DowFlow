@@ -54,6 +54,44 @@ def test_film_page_renders_the_central_streaming_url(monkeypatch) -> None:
     assert "http://127.0.0.1:8765/streaming-server/" in response.text
 
 
+def test_stremio_url_without_trailing_slash_reaches_the_player(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The page strips the trailing slash; the mount must still be reached."""
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    from dowflow_local_server.app import create_local_server
+
+    monkeypatch.delenv("DOWFLOW_DESKTOP_TOKEN", raising=False)
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "index.html").write_text("<html>stremio</html>", encoding="utf-8")
+    extension = Starlette(routes=[Route("/", lambda request: PlainTextResponse("addon"))])
+
+    def flask_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"flask"]
+
+    server = create_local_server(
+        flask_app=flask_app,
+        extension_app=extension,
+        stremio_build_dir=build,
+        allowed_hosts={"testserver"},
+    )
+    client = TestClient(server, follow_redirects=False)
+
+    bare = client.get("/stremio?streamingServerUrl=http%3A%2F%2Flocal")
+    assert bare.status_code == 307
+    assert bare.headers["location"] == (
+        "/stremio/?streamingServerUrl=http%3A%2F%2Flocal"
+    )
+    player = client.get(bare.headers["location"])
+    assert player.status_code == 200
+    assert "stremio" in player.text
+
+
 def test_addon_close_button_uses_central_stremio(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv(
         "DOWFLOW_STREMIO_PUBLIC_URL", "http://127.0.0.1:8765/stremio"

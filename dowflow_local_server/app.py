@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.middleware.wsgi import WSGIMiddleware
 from starlette.responses import Response
 
@@ -371,6 +371,19 @@ def create_local_server(
             await registry.control("streaming_server", "start")
         except Exception as exc:
             LOGGER.warning("Streaming Server start failed: %s", exc)
+
+    # A Starlette mount does not match its bare prefix: "/stremio" falls
+    # through to the Flask mount and answers 404, while the page hands the
+    # player exactly that URL (the trailing slash is stripped before the query
+    # string is appended).  Redirect it to the mount, keeping the player
+    # parameters that decide which Streaming Server it talks to.
+    @server.get(STREMIO_PREFIX)
+    async def stremio_root(request: Request) -> Response:
+        query = request.url.query
+        target = f"{STREMIO_PREFIX}/" + (f"?{query}" if query else "")
+        return RedirectResponse(
+            target, status_code=307, headers={"Cache-Control": "no-store"}
+        )
 
     server.mount(
         STREMIO_PREFIX,

@@ -43,7 +43,9 @@ def test_theme_css_path_rejects_traversal_and_missing_files() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         themes = Path(tmp)
         (themes / "glass.css").write_text(":root{--primary-accent-color:#fff}", encoding="utf-8")
-        assert film_ui.theme_css_path("glass", themes) == themes / "glass.css"
+        # theme_css_path resolves its input; on a Windows runner TEMP can use
+        # an 8.3 short name (RUNNER~1), so compare the resolved form too.
+        assert film_ui.theme_css_path("glass", themes) == (themes / "glass.css").resolve()
         assert film_ui.theme_css_path("../glass", themes) is None
         assert film_ui.theme_css_path("missing", themes) is None
         assert film_ui.theme_css_path("default", themes) is None

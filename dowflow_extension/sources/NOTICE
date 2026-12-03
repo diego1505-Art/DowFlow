@@ -24,6 +24,13 @@ Adapted files and behaviour:
     Reduced server-side flows: add magnet, read files, unlock links.  The DMM
     rate limiters, client observability, proxy and UI layers are not copied.
 
+  DMM hash lists (A4)
+    -> dowflow_extension/sources/lzstring.py, hashlists.py,
+       tools/mediafusion_worker/src/scrapers/dmm_hashlist.rs
+    Independent clean-room implementation of the public hash-list format
+    (title/torrents/filename/hash/bytes), the lz-string URI-safe decoder and
+    read-only SQLite lookup.  No DMM TypeScript or Rust source was copied.
+
 DowFlow changes: new SQLite source/collection store, a local HTTP API, and
 optional provider tokens configured in DowFlow.  DowFlow as a whole is
 distributed under AGPL-3.0-only.  The DMM copyright notice above is preserved;

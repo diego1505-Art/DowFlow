@@ -7,7 +7,7 @@
  * spawned is ever signalled; an already-running server is attached, never
  * killed.
  */
-import { spawn, execFile, type ChildProcess } from "node:child_process";
+import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -37,6 +37,8 @@ export interface LocalServerOptions {
   dataRoot?: string;
   logFile?: string;
   timeoutMs?: number;
+  /** Injected by tests, or by a shell that already knows the backend build. */
+  expectedBuildId?: string;
   /** Injected in tests; production uses global fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -122,6 +124,50 @@ export function resolveLocalServerCommand(options: {
   };
 }
 
+/**
+ * Ask the exact backend this manager will launch for its build id.
+ *
+ * A source checkout answers through ``config.get_runtime_build_id``; a
+ * packaged backend answers through its ``--build-id`` entry point.  The
+ * command is deliberately not skipped: attaching to a server we cannot
+ * verify would silently keep old code alive.
+ */
+export function resolveLocalServerBuildId(options: {
+  projectRoot: string;
+  resourcesPath?: string;
+  packaged?: boolean;
+}): string {
+  const command = resolveLocalServerCommand(options);
+  const args = options.packaged
+    ? ["--build-id"]
+    : [
+        "-c",
+        "from config import get_runtime_build_id; print(get_runtime_build_id())",
+      ];
+  let output: string;
+  try {
+    output = String(
+      execFileSync(command.command, args, {
+        cwd: command.cwd,
+        encoding: "utf-8",
+        timeout: 30_000,
+        windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+      }),
+    ).trim();
+  } catch (error) {
+    throw new Error(
+      `Impossible de calculer le build id du backend : ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  if (!/^[0-9a-f]{16}$/.test(output)) {
+    throw new Error(`Build id de backend invalide : ${output || "(vide)"}`);
+  }
+  return output;
+}
+
 export function buildLocalServerEnvironment(
   base: NodeJS.ProcessEnv,
   options: {
@@ -153,6 +199,8 @@ export class LocalServerManager {
   private readonly fetchImpl: typeof fetch;
   private readonly logFile?: string;
   private readonly token: string;
+  private expectedBuild: string | null = null;
+  private expectedBuildError: string | null = null;
   private child: ChildProcess | null = null;
   private owned = false;
   private starting: Promise<LocalServerStatus> | null = null;
@@ -226,6 +274,67 @@ export class LocalServerManager {
     }
   }
 
+  private getExpectedBuildId(): string {
+    if (this.expectedBuild) return this.expectedBuild;
+    if (this.expectedBuildError) throw new Error(this.expectedBuildError);
+    try {
+      this.expectedBuild =
+        this.options.expectedBuildId?.trim() ||
+        resolveLocalServerBuildId(this.options);
+      return this.expectedBuild;
+    } catch (error) {
+      this.expectedBuildError =
+        error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+  }
+
+  private async existingBuildId(): Promise<string | null> {
+    try {
+      const response = await this.fetchImpl(`${this.origin}/api/status`, {
+        signal: AbortSignal.timeout(1_200),
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { build_id?: unknown };
+      return typeof data?.build_id === "string" ? data.build_id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async verifyExistingBuild(): Promise<{
+    ok: boolean;
+    message?: string;
+  }> {
+    let expected: string;
+    try {
+      expected = this.getExpectedBuildId();
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    const actual = await this.existingBuildId();
+    if (!actual) {
+      return {
+        ok: false,
+        message:
+          "Le serveur DowFlow déjà présent ne publie pas de build id vérifiable. " +
+          "Fermez-le puis relancez DowFlow.",
+      };
+    }
+    if (actual !== expected) {
+      return {
+        ok: false,
+        message:
+          `Un serveur DowFlow obsolète occupe déjà le port 8765 ` +
+          `(build ${actual}, attendu ${expected}). Fermez-le puis relancez DowFlow.`,
+      };
+    }
+    return { ok: true };
+  }
+
   async start(): Promise<LocalServerStatus> {
     if (this.starting) return await this.starting;
     this.starting = this.startOnce().finally(() => {
@@ -239,14 +348,31 @@ export class LocalServerManager {
     if (this.child && this.child.exitCode === null) {
       const state = await this.health();
       if (state === "central") {
-        this.owned = true;
-        this.startMonitor();
-        return this.publish("ready", "Serveur local actif");
+        const verified = await this.verifyExistingBuild();
+        if (verified.ok) {
+          this.owned = true;
+          this.startMonitor();
+          return this.publish("ready", "Serveur local actif");
+        }
+        // This manager owns the child: stop only that known process and
+        // spawn the current backend again.  An external server is never
+        // killed (see the branch below).
+        this.stopping = true;
+        await this.stopChild();
+        this.stopping = false;
       }
     }
     this.publish("starting", "Démarrage du serveur local…", false);
     const existing = await this.health();
     if (existing === "central") {
+      const verified = await this.verifyExistingBuild();
+      if (!verified.ok) {
+        return this.publish(
+          "error",
+          verified.message ?? "Build id du serveur local non vérifiable.",
+          false,
+        );
+      }
       this.owned = false;
       this.startMonitor();
       return this.publish(

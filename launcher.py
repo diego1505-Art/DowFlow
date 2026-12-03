@@ -1458,6 +1458,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--build-id" in sys.argv:
+        # The Electron shell asks the exact backend it is about to use for its
+        # build id.  Never attach to an already-running server without it.
+        from config import get_runtime_build_id
+
+        print(get_runtime_build_id())
+        raise SystemExit(0)
     if "--music" in sys.argv:
         raise SystemExit(open_music(project_root()))
     if getattr(sys, "frozen", False) and "--choose-folder" in sys.argv:

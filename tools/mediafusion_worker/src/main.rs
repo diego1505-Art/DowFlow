@@ -5,6 +5,7 @@
 //! Python server and UnifiedSearch.
 
 mod db;
+mod metadata;
 mod models;
 mod parser;
 mod protocol;

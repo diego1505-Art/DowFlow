@@ -9,6 +9,7 @@ streams.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +27,7 @@ from dowflow_extension.delivery.config import (
     LocalSourcesConfig,
     save_extension_config,
 )
+from dowflow_extension.engines.base import EngineError
 from dowflow_extension.engines.local_sources import LocalSourceEngine
 from dowflow_extension.settings import Settings
 from dowflow_extension.worker.broker import SourceBroker, find_worker_binary
@@ -84,20 +86,22 @@ def test_real_worker_ping_and_three_fixtures() -> None:
     for answer in (torrentio, zilean, torznab):
         assert answer["ok"] is True
         assert isinstance(answer["streams"], list)
+        assert answer["outcome"]["kind"] == ("ok" if answer["streams"] else "empty")
+        assert answer["outcome"].get("http_status") is None
     assert torrentio["streams"]
     assert zilean["streams"]
     assert torznab["streams"]
 
 
-def test_engine_reaches_the_real_worker_without_breaking_on_network_error() -> None:
+def test_engine_reports_a_network_error_instead_of_an_empty_search() -> None:
     async def scenario():
         broker = SourceBroker(binary=BINARY, request_timeout=20)
         engine = LocalSourceEngine(
             LocalSourcesConfig(
                 enabled=True,
                 torrentio_enabled=True,
-                # Closed loopback port: the scraper answers an empty list, the
-                # engine must not treat that as a crash.
+                # Closed loopback port: an unreachable source is an error,
+                # never a successful search with zero results.
                 torrentio_url="http://127.0.0.1:9",
                 source_timeout=5.0,
             ),
@@ -105,12 +109,54 @@ def test_engine_reaches_the_real_worker_without_breaking_on_network_error() -> N
             metadata_resolver=resolver,
         )
         try:
-            return await engine.fetch_streams("movie", "tt1254207")
+            await engine.fetch_streams("movie", "tt1254207")
+        except EngineError as exc:
+            return exc, dict(engine.source_statuses)
+        else:  # pragma: no cover - the executed branch must raise
+            raise AssertionError("une erreur réseau ne doit pas être un succès")
         finally:
             await engine.aclose()
 
-    streams = asyncio.run(scenario())
-    assert streams == []
+    failure, statuses = asyncio.run(scenario())
+    assert failure.kind == "network_error"
+    assert failure.status is None
+    assert statuses["torrentio"]["kind"] == "network_error"
+    assert statuses["torrentio"]["http_status"] is None
+    assert statuses["zilean"]["kind"] == "disabled"
+
+
+def test_real_worker_large_torrentio_answer_exceeds_the_pipe_limit() -> None:
+    """A real answer above 64 KiB must survive the worker pipe and be parsed."""
+    streams = []
+    for index in range(400):
+        streams.append(
+            {
+                "name": "Torrentio\n1080p",
+                "title": (
+                    f"Big.Buck.Bunny.2008.1080p.BluRay.x264-GRP{index}"
+                    "\n👤 10 💾 2.0 GB"
+                ),
+                "infoHash": f"{index:040x}",
+                "fileIdx": 0,
+            }
+        )
+    payload = json.dumps({"streams": streams})
+    assert len(payload.encode("utf-8")) > 64 * 1024
+
+    async def scenario():
+        broker = SourceBroker(binary=BINARY, request_timeout=30)
+        try:
+            return await broker.request(
+                {"op": "fixture", "source": "torrentio", "payload": payload},
+                timeout=30,
+            )
+        finally:
+            await broker.aclose()
+
+    answer = asyncio.run(scenario())
+    assert answer["ok"] is True
+    assert len(answer["streams"]) == len(streams)
+    assert len(json.dumps(answer).encode("utf-8")) > 64 * 1024
 
 
 def test_app_stream_endpoint_reaches_the_real_worker(tmp_path) -> None:

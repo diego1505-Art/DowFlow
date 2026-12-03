@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "data" / "dowflow-extension.json"
@@ -66,6 +67,85 @@ def _as_url(value: Any) -> str:
     if parsed.username or parsed.password:
         return ""
     return candidate
+
+
+_TORZNAB_SECRET_PARAMS = {"apikey", "api_key", "passkey"}
+
+
+def redact_url(value: Any) -> str:
+    """Return a URL safe to expose in an API response or a log.
+
+    Torznab indexers frequently carry their API key in the query string.  The
+    key is removed from the stored URL by :func:`split_torznab_url`, but old
+    configurations can still contain one; never echo it back.
+    """
+    candidate = str(value or "").strip()
+    if not candidate:
+        return ""
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return ""
+    query = []
+    for name, item in parse_qsl(parsed.query, keep_blank_values=True):
+        query.append((name, "***" if name.lower() in _TORZNAB_SECRET_PARAMS else item))
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query, doseq=True), "")
+    )
+
+
+def split_torznab_url(value: Any) -> tuple[str, str]:
+    """Separate a Torznab endpoint URL from an embedded API key.
+
+    Prowlarr and Jackett hand out URLs such as
+    ``http://127.0.0.1:9696/1/api?apikey=secret``.  The key is stored in its own
+    field so it is never written to the URL, included in diagnostics, or
+    accidentally logged.  Other query parameters are preserved.
+    """
+    candidate = _as_url(value)
+    if not candidate:
+        return "", ""
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return "", ""
+    api_key = ""
+    query: list[tuple[str, str]] = []
+    for name, item in parse_qsl(parsed.query, keep_blank_values=True):
+        if name.lower() in _TORZNAB_SECRET_PARAMS:
+            api_key = api_key or item
+        else:
+            query.append((name, item))
+    clean = urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(query, doseq=True), "")
+    )
+    return clean, api_key
+
+
+def _as_categories(value: Any, default: tuple[int, ...]) -> tuple[int, ...]:
+    if isinstance(value, str):
+        raw: Any = value.replace(",", " ").split()
+    elif isinstance(value, (list, tuple, set)):
+        raw = list(value)
+    else:
+        raw = []
+    categories: list[int] = []
+    for item in raw:
+        try:
+            category = int(item)
+        except (TypeError, ValueError):
+            continue
+        if 0 < category <= 100_000 and category not in categories:
+            categories.append(category)
+    return tuple(categories or default)
+
+
+def _indexer_id(value: Any, fallback: str) -> str:
+    import re
+
+    token = re.sub(r"[^a-z0-9_-]+", "-", str(value or "").strip().lower())
+    token = token.strip("-_")[:40]
+    return token or fallback
 
 
 def _normalize_domain(value: str) -> str:
@@ -310,6 +390,12 @@ class SourcesConfig:
     alldebrid_token: str = ""
     torbox_token: str = ""
     timeout: float = 30.0
+    # Optional DMM API key, used only to resolve imported hash-list hashes to
+    # their IMDb id (`POST /api/torrents/identify`).  Importing and searching
+    # the local list never needs it.
+    dmm_api_key: str = ""
+    dmm_api_url: str = "https://debridmediamanager.com"
+    dmm_timeout: float = 12.0
 
     @classmethod
     def from_mapping(
@@ -344,6 +430,12 @@ class SourcesConfig:
             alldebrid_token=secret("alldebrid_token"),
             torbox_token=secret("torbox_token"),
             timeout=_as_float(data.get("timeout"), base.timeout, 5.0, 120.0),
+            dmm_api_key=secret("dmm_api_key"),
+            dmm_api_url=_as_url(data.get("dmm_api_url", base.dmm_api_url))
+            or base.dmm_api_url,
+            dmm_timeout=_as_float(
+                data.get("dmm_timeout"), base.dmm_timeout, 2.0, 60.0
+            ),
         )
 
     def public_dict(self) -> dict[str, Any]:
@@ -354,6 +446,9 @@ class SourcesConfig:
             "alldebrid_configured": bool(self.alldebrid_token),
             "torbox_configured": bool(self.torbox_token),
             "timeout": self.timeout,
+            "dmm_configured": bool(self.dmm_api_key),
+            "dmm_api_url": self.dmm_api_url,
+            "dmm_timeout": self.dmm_timeout,
         }
 
     def to_mapping(self) -> dict[str, Any]:
@@ -435,13 +530,102 @@ class EngineConfig:
 
 
 @dataclass(frozen=True)
+class TorznabIndexerConfig:
+    """One user-configured Prowlarr, Jackett or generic Torznab indexer.
+
+    ``api_key`` is kept out of ``url`` even when the user pastes a complete
+    Prowlarr/Jackett URL.  It is never part of a public payload or diagnostic.
+    """
+
+    id: str = ""
+    name: str = "Torznab"
+    provider: str = "torznab"
+    url: str = ""
+    api_key: str = ""
+    enabled: bool = False
+    categories: tuple[int, ...] = (2000, 5000)
+    timeout: float = 10.0
+
+    @classmethod
+    def from_mapping(
+        cls, data: Mapping[str, Any], *, fallback: "TorznabIndexerConfig | None" = None
+    ) -> "TorznabIndexerConfig":
+        base = fallback or cls()
+        if not isinstance(data, Mapping):
+            return base
+
+        name = str(data.get("name", base.name) or "").strip()[:80] or base.name
+        provider = str(data.get("provider", data.get("kind", base.provider)) or "").strip().lower()
+        aliases = {"prowlarr": "prowlarr", "jackett": "jackett", "torznab": "torznab"}
+        provider = aliases.get(provider, base.provider)
+        raw_url = data.get("url", base.url)
+        clean_url, embedded_key = split_torznab_url(raw_url)
+        if not clean_url and raw_url not in (None, ""):
+            clean_url = ""
+        explicit_key = data.get("api_key")
+        api_key = (
+            str(explicit_key).strip()
+            if explicit_key not in (None, "")
+            else (embedded_key or ("" if "api_key" in data or "url" in data else base.api_key))
+        )
+        return cls(
+            id=_indexer_id(data.get("id"), _indexer_id(name, "indexer")),
+            name=name,
+            provider=provider,
+            url=clean_url,
+            api_key=api_key,
+            enabled=_as_bool(data.get("enabled"), base.enabled),
+            categories=_as_categories(
+                data.get("categories", base.categories), base.categories
+            ),
+            timeout=_as_float(data.get("timeout"), base.timeout, 1.0, 120.0),
+        )
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.url)
+
+    def endpoint_url(self) -> str:
+        """Build the real endpoint URL, including the API key in its query."""
+        if not self.url:
+            return ""
+        parsed = urlsplit(self.url)
+        query = [
+            (name, value)
+            for name, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if name.lower() not in _TORZNAB_SECRET_PARAMS
+        ]
+        if self.api_key:
+            query.append(("apikey", self.api_key))
+        return urlunsplit(
+            (parsed.scheme, parsed.netloc, parsed.path, urlencode(query, doseq=True), "")
+        )
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "provider": self.provider,
+            "url": redact_url(self.url),
+            "enabled": self.enabled,
+            "categories": list(self.categories),
+            "timeout": self.timeout,
+            "configured": self.configured,
+            "api_key_configured": bool(self.api_key),
+        }
+
+    def to_mapping(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class LocalSourcesConfig:
-    """MediaFusion worker and the three sources it can scrape.
+    """MediaFusion worker and the sources it can scrape.
 
     Everything is opt-in: a default configuration starts no Rust process and
-    changes nothing for the existing engines.  ``worker_path`` is empty by
-    default, which means "discover the release binary in tools/ or in the
-    packaged resources".
+    changes nothing for the existing engines.  ``torznab_indexers`` is the
+    canonical multi-indexer list; the legacy single-indexer fields are still
+    read and exposed so existing configurations keep working unchanged.
     """
 
     enabled: bool = False
@@ -454,6 +638,9 @@ class LocalSourcesConfig:
     torznab_url: str = ""
     torznab_name: str = "Torznab"
     torznab_categories: tuple[int, ...] = (2000, 5000)
+    torznab_indexers: tuple[TorznabIndexerConfig, ...] = ()
+    dmm_hashlist_enabled: bool = False
+    dmm_hashlist_db: str = ""
     metadata_url: str = "https://v3-cinemeta.strem.io"
     priority: int = 65
     timeout: float = 20.0
@@ -474,21 +661,28 @@ class LocalSourcesConfig:
                 return getattr(base, name)
             return _as_url(data.get(name))
 
-        raw_categories = data.get("torznab_categories", base.torznab_categories)
-        categories: list[int] = []
-        if isinstance(raw_categories, (list, tuple, set, str)):
-            values = (
-                raw_categories.replace(",", " ").split()
-                if isinstance(raw_categories, str)
-                else raw_categories
-            )
-            for value in values:
-                try:
-                    category = int(value)
-                except (TypeError, ValueError):
+        categories = _as_categories(
+            data.get("torznab_categories", base.torznab_categories),
+            base.torznab_categories,
+        )
+        indexers = list(base.torznab_indexers)
+        raw_indexers = data.get("torznab_indexers")
+        if isinstance(raw_indexers, (list, tuple)):
+            parsed: list[TorznabIndexerConfig] = []
+            seen: set[str] = set()
+            for raw in raw_indexers:
+                if not isinstance(raw, Mapping):
                     continue
-                if 0 < category <= 100_000 and category not in categories:
-                    categories.append(category)
+                indexer = TorznabIndexerConfig.from_mapping(raw)
+                if not indexer.id or indexer.id in seen:
+                    suffix = 2
+                    candidate = indexer.id or "indexer"
+                    while f"{candidate}-{suffix}" in seen:
+                        suffix += 1
+                    indexer = replace(indexer, id=f"{candidate}-{suffix}")
+                seen.add(indexer.id)
+                parsed.append(indexer)
+            indexers = parsed
         return cls(
             enabled=_as_bool(data.get("enabled"), base.enabled),
             worker_path=str(data.get("worker_path", base.worker_path) or "").strip()[:500],
@@ -504,7 +698,14 @@ class LocalSourcesConfig:
             torznab_url=url("torznab_url"),
             torznab_name=str(data.get("torznab_name", base.torznab_name) or "")[:80]
             or base.torznab_name,
-            torznab_categories=tuple(categories or base.torznab_categories),
+            torznab_categories=categories,
+            torznab_indexers=tuple(indexers),
+            dmm_hashlist_enabled=_as_bool(
+                data.get("dmm_hashlist_enabled"), base.dmm_hashlist_enabled
+            ),
+            dmm_hashlist_db=str(
+                data.get("dmm_hashlist_db", base.dmm_hashlist_db) or ""
+            ).strip()[:1000],
             metadata_url=url("metadata_url"),
             priority=_as_int(data.get("priority"), base.priority, 0, 1000),
             timeout=_as_float(data.get("timeout"), base.timeout, 1.0, 120.0),
@@ -518,12 +719,41 @@ class LocalSourcesConfig:
         )
 
     @property
+    def effective_torznab_indexers(self) -> tuple[TorznabIndexerConfig, ...]:
+        """New list, or the legacy single indexer when no list was saved yet."""
+        if self.torznab_indexers:
+            return self.torznab_indexers
+        if not self.torznab_url:
+            return ()
+        provider = "prowlarr" if ":9696" in self.torznab_url else (
+            "jackett" if ":9117" in self.torznab_url else "torznab"
+        )
+        return (
+            TorznabIndexerConfig(
+                id="legacy",
+                name=self.torznab_name or "Torznab",
+                provider=provider,
+                url=self.torznab_url,
+                enabled=self.torznab_enabled,
+                categories=self.torznab_categories,
+                timeout=self.source_timeout,
+            ),
+        )
+
+    @property
     def any_source_enabled(self) -> bool:
         return bool(
-            self.torrentio_enabled or self.zilean_enabled or self.torznab_enabled
+            self.torrentio_enabled
+            or self.zilean_enabled
+            or self.dmm_hashlist_enabled
+            or any(
+                indexer.enabled and indexer.configured
+                for indexer in self.effective_torznab_indexers
+            )
         )
 
     def public_dict(self) -> dict[str, Any]:
+        indexers = [indexer.public_dict() for indexer in self.effective_torznab_indexers]
         return {
             "enabled": self.enabled,
             "worker_path": self.worker_path,
@@ -531,11 +761,14 @@ class LocalSourcesConfig:
             "torrentio_url": self.torrentio_url,
             "zilean_enabled": self.zilean_enabled,
             "zilean_url": self.zilean_url,
-            "torznab_enabled": self.torznab_enabled,
-            "torznab_url": self.torznab_url,
+            "torznab_enabled": any(indexer["enabled"] for indexer in indexers),
+            "torznab_url": redact_url(self.torznab_url),
             "torznab_name": self.torznab_name,
             "torznab_categories": list(self.torznab_categories),
-            "torznab_configured": bool(self.torznab_url),
+            "torznab_configured": any(indexer["configured"] for indexer in indexers),
+            "torznab_indexers": indexers,
+            "dmm_hashlist_enabled": self.dmm_hashlist_enabled,
+            "dmm_hashlist_configured": bool(self.dmm_hashlist_db),
             "metadata_url": self.metadata_url,
             "priority": self.priority,
             "timeout": self.timeout,
@@ -846,6 +1079,46 @@ def load_extension_config(path: Path | str | None = None) -> ExtensionConfig:
         return ExtensionConfig(load_error=f"configuration illisible : {exc}")
 
 
+def _restrict_secret_file(path: Path) -> None:
+    """Best-effort owner-only permissions for a file containing API keys.
+
+    ``chmod(0600)`` is enough on POSIX.  On Windows it only controls the
+    read-only bit, so inherited ACLs are removed and the current account is
+    granted full control explicitly.  Failure to change an ACL must not make
+    the configuration unusable; the caller still keeps the atomic replace.
+    """
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    if os.name != "nt":
+        return
+    identity = os.environ.get("USERNAME", "").strip()
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    if not identity:
+        return
+    # ``icacls`` resolves a bare name relative to the current security
+    # context and can choose a group with the same name; qualify the account.
+    if domain:
+        identity = f"{domain}\\{identity}"
+    try:
+        subprocess.run(
+            [
+                "icacls",
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                f"{identity}:F",
+            ],
+            capture_output=True,
+            check=False,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def save_extension_config(config: ExtensionConfig, path: Path | str | None = None) -> Path | None:
     """Persist config atomically and keep one timestamped backup of the old file."""
     target = Path(path) if path else DEFAULT_CONFIG_PATH
@@ -857,15 +1130,24 @@ def save_extension_config(config: ExtensionConfig, path: Path | str | None = Non
         )
         try:
             shutil.copy2(target, backup)
+            _restrict_secret_file(backup)
         except OSError:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError:
+                pass
             backup = None
 
     payload = json.dumps(config.to_mapping(), indent=2, ensure_ascii=False) + "\n"
     temporary = target.with_name(f".{target.name}.tmp-{os.getpid()}")
-    temporary.write_text(payload, encoding="utf-8")
     try:
-        os.chmod(temporary, 0o600)
-    except OSError:
-        pass
-    os.replace(temporary, target)
+        temporary.write_text(payload, encoding="utf-8")
+        _restrict_secret_file(temporary)
+        os.replace(temporary, target)
+    finally:
+        # A failed replace must not leave a second file containing the keys.
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
     return backup

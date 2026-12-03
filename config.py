@@ -87,6 +87,105 @@ APP_SCOPE_FILE = (
 # sees, even though the Python code itself did not change.
 SERVED_ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".ico"})
 
+# Runtime modules served or imported by the central server.  The list is
+# explicit so a build-id change cannot be triggered by logs, databases,
+# caches, downloaded media or user configuration files.
+RUNTIME_SOURCE_FILES = (
+    "app.py",
+    "browser_extractor.py",
+    "config.py",
+    "database.py",
+    "download_manager.py",
+    "film_service.py",
+    "film_ui.py",
+    "film_web_server.py",
+    "folder_picker.py",
+    "franime_extractor.py",
+    "jobs.py",
+    "logger.py",
+    "music.py",
+    "music_dataset.py",
+    "playlist.py",
+    "utils.py",
+)
+RUNTIME_SOURCE_DIRS = (
+    "dowflow_extension",
+    "dowflow_local_server",
+    "downloader",
+    "keyless_core",
+    "url_expanders",
+)
+RUNTIME_CONFIG_FILES = (
+    "engines.lock.json",
+    "requirements.txt",
+    "requirements-performance.txt",
+)
+STREMIO_CODE_SUFFIXES = SERVED_ASSET_SUFFIXES | {".wasm"}
+
+
+def _relative_name(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _runtime_build_files(root: Path) -> list[Path]:
+    """Return the source files that define the running server, sorted by name.
+
+    Only source and served assets are included.  Data files (``*.db``,
+    ``film-library.json``), user configuration (``config.json``, cookie
+    exports), logs, temporary files and ``__pycache__`` are deliberately
+    absent, so opening a library or writing a log never changes the build id.
+    """
+    files: list[Path] = []
+    for name in RUNTIME_SOURCE_FILES:
+        path = root / name
+        if path.is_file():
+            files.append(path)
+    for name in RUNTIME_CONFIG_FILES:
+        path = root / name
+        if path.is_file():
+            files.append(path)
+    for name in RUNTIME_SOURCE_DIRS:
+        directory = root / name
+        if not directory.is_dir():
+            continue
+        for path in directory.rglob("*.py"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files.append(path)
+    for name in ("templates", "static"):
+        directory = root / name
+        if not directory.is_dir():
+            continue
+        files.extend(
+            path
+            for path in directory.rglob("*")
+            if path.is_file() and path.suffix.lower() in SERVED_ASSET_SUFFIXES
+        )
+    addon_static = root / "dowflow_extension" / "static"
+    if addon_static.is_dir():
+        files.extend(path for path in addon_static.rglob("*") if path.is_file())
+    stremio_build = root / "films" / "stremio-web" / "build"
+    if stremio_build.is_dir():
+        files.extend(
+            path
+            for path in stremio_build.rglob("*")
+            if path.is_file() and path.suffix.lower() in STREMIO_CODE_SUFFIXES
+        )
+    return sorted(set(files), key=lambda path: _relative_name(path, root))
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return "unreadable"
+    return digest.hexdigest()
+
 
 def get_data_root() -> Path:
     return BASE_DIR
@@ -102,40 +201,15 @@ def get_runtime_build_id() -> str:
     never arrive, because the old page kept being served).
     """
     if IS_FROZEN:
+        # The executable contains the bundled server, assets and addon.
         build_files = [Path(sys.executable).resolve()]
     else:
-        build_files = [
-            SOURCE_DIR / name
-            for name in (
-                "app.py",
-                "config.py",
-                "download_manager.py",
-                "film_service.py",
-                "launcher.py",
-                "playlist.py",
-            )
-        ]
-        for folder in ("templates", "static"):
-            directory = SOURCE_DIR / folder
-            if not directory.is_dir():
-                continue
-            build_files.extend(
-                path
-                for path in sorted(directory.rglob("*"))
-                if path.is_file() and path.suffix.lower() in SERVED_ASSET_SUFFIXES
-            )
-    stamps = []
-    for path in build_files:
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        try:
-            name = path.relative_to(SOURCE_DIR).as_posix()
-        except ValueError:
-            name = path.name
-        stamps.append(f"{name}:{stat.st_mtime_ns}:{stat.st_size}")
-    return hashlib.sha256("|".join(stamps).encode("utf-8")).hexdigest()[:16]
+        build_files = _runtime_build_files(SOURCE_DIR)
+    entries = [
+        f"{_relative_name(path, SOURCE_DIR)}:{_file_digest(path)}"
+        for path in build_files
+    ]
+    return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()[:16]
 
 
 class DownloadPathNotConfigured(RuntimeError):

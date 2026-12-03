@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
+import time
+import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -99,6 +102,71 @@ def test_film_web_server_really_injects_the_selected_theme() -> None:
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+def test_film_web_server_proxy_distinguishes_timeouts_from_upstream_failures() -> None:
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/slow"):
+                time.sleep(0.6)
+                body = b"slow"
+            elif self.path.startswith("/fail"):
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":"upstream failed"}')
+                return
+            elif self.path.startswith("/drop"):
+                self.close_connection = True
+                self.connection.close()
+                return
+            else:
+                body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+
+    class ProxyHandler(film_web_server.Handler):
+        upstream_timeout = 0.2
+        root = Path(".")
+
+    ProxyHandler.upstream = f"http://127.0.0.1:{upstream.server_port}"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
+    for item in (upstream, server):
+        threading.Thread(target=item.serve_forever, daemon=True).start()
+
+    def fetch(path: str) -> tuple[int, str]:
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{server.server_port}{path}", timeout=3
+            ) as response:
+                return response.status, response.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode("utf-8")
+
+    try:
+        status, body = fetch("/streaming-server/slow")
+        assert status == 504
+        assert json.loads(body)["reason"] == "timeout"
+
+        status, body = fetch("/streaming-server/fail")
+        assert status == 500
+        assert json.loads(body) == {"error": "upstream failed"}
+
+        status, body = fetch("/streaming-server/drop")
+        assert status == 502
+        assert json.loads(body)["reason"] == "upstream"
+    finally:
+        server.shutdown()
+        upstream.shutdown()
+        server.server_close()
+        upstream.server_close()
 
 
 def test_external_player_url_validation() -> None:

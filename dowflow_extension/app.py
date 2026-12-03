@@ -9,6 +9,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 from dataclasses import replace
 from pathlib import Path
 from string import Template
@@ -53,6 +54,7 @@ from .delivery import (
     PreferencesConfig,
     SourcesConfig,
     TargetTokenError,
+    TorznabIndexerConfig,
     load_extension_config,
     save_extension_config,
 )
@@ -80,11 +82,14 @@ from .settings import Settings, load_settings
 from .sources import (
     DebridError,
     DebridPending,
+    HashlistError,
+    HashlistIdentifyError,
     SourceManager,
     SourceNotFound,
     SourceValidationError,
 )
 from .sources.page import SOURCES_PAGE
+from .worker.broker import redact
 
 LOGGER = logging.getLogger("dowflow_extension")
 ICON_PATH = Path(__file__).resolve().parent / "static" / "icon.png"
@@ -318,6 +323,38 @@ $load_error_html
   <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
 </details>
 
+<details class="card" id="indexers-card" open>
+  <summary>Indexeurs Torznab — Prowlarr et Jackett (facultatif)</summary>
+  <p class="muted">Chaque indexeur est indépendant : URL et clé API restent locales, les erreurs et timeouts sont isolés. Aucun Prowlarr ou Jackett n'est démarré par DowFlow.</p>
+  <div class="table-wrap">
+    <table class="engine-table">
+      <thead><tr><th>Nom</th><th>Type</th><th>Activation</th><th>Dernier état</th><th>Dernier diagnostic</th><th>Actions</th></tr></thead>
+      <tbody id="indexer-tbody"><tr><td colspan="6" class="small">Chargement…</td></tr></tbody>
+    </table>
+  </div>
+  <h2 id="indexer-form-title">Ajouter un indexeur</h2>
+  <input type="hidden" id="indexer_id" value="">
+  <div class="row">
+    <div><label for="indexer_name">Nom</label><input type="text" id="indexer_name" value="" placeholder="Prowlarr"></div>
+    <div><label for="indexer_provider">Type</label>
+      <select id="indexer_provider" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
+        <option value="prowlarr">Prowlarr</option><option value="jackett">Jackett</option><option value="torznab">Torznab générique</option>
+      </select></div>
+    <div><label for="indexer_timeout">Timeout (s)</label><input type="number" id="indexer_timeout" min="1" max="120" value="10"></div>
+  </div>
+  <label for="indexer_url">URL Torznab complète (Prowlarr : /1/api · Jackett : /api/v2.0/indexers/all/results/torznab/api)</label>
+  <input type="text" id="indexer_url" value="" placeholder="http://127.0.0.1:9696/1/api">
+  <label for="indexer_api_key">Clé API</label>
+  <input type="password" id="indexer_api_key" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
+  <div class="row">
+    <div><label for="indexer_categories">Catégories Torznab (séparées par des virgules)</label><input type="text" id="indexer_categories" value="2000, 5000"></div>
+    <div class="check" style="margin-top:34px"><input type="checkbox" id="indexer_enabled" checked><label for="indexer_enabled">Indexeur activé</label></div>
+  </div>
+  <button type="button" class="btn primary" id="indexer-save">Enregistrer l'indexeur</button>
+  <button type="button" class="btn" id="indexer-reset">Nouveau</button>
+  <p class="small" id="indexer-state"></p>
+</details>
+
 <details class="card" open>
   <summary>Recherche et qualité</summary>
   <p class="muted">Le classement est natif : résolution, HDR, codec, langues, taille, fiabilité et latence.</p>
@@ -547,7 +584,7 @@ function snapshotFields() {
   const nodes = document.querySelectorAll('#config-form input, #config-form select, #config-form textarea');
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
-    if (!node.id || node.id.indexOf('test-') === 0) { continue; }
+    if (!node.id || node.id.indexOf('test-') === 0 || node.id.indexOf('indexer_') === 0) { continue; }
     if (node.type === 'password') { values[node.id] = node.value ? '***' : ''; continue; }
     if (node.type === 'checkbox') { values[node.id] = node.checked; continue; }
     values[node.id] = node.value;
@@ -802,6 +839,241 @@ if (form) {
   form.addEventListener('change', updateDirty);
 }
 
+// ---------------------------------------------------------------------------
+// Indexeurs Torznab : liste, ajout, modification, activation, test, suppression.
+// La clé API n'est jamais réaffichée ni stockée dans le DOM.
+// ---------------------------------------------------------------------------
+function indexerState(text, kind) {
+  const node = $('indexer-state');
+  if (!node) { return; }
+  node.textContent = text || '';
+  node.className = 'small' + (kind ? ' ' + kind : '');
+}
+
+function indexerAction(label, handler) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn';
+  button.textContent = label;
+  button.addEventListener('click', handler);
+  return button;
+}
+
+function statusText(indexer) {
+  const status = indexer.last_status || {};
+  if (!status.kind) { return 'jamais testé'; }
+  const kind = String(status.kind);
+  const message = status.message ? ' · ' + status.message : '';
+  return kind + message;
+}
+
+function renderIndexers(items) {
+  const tbody = $('indexer-tbody');
+  if (!tbody) { return; }
+  tbody.textContent = '';
+  if (!items.length) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = 6;
+    cell.className = 'small';
+    cell.textContent = 'Aucun indexeur configuré. Prowlarr et Jackett restent facultatifs.';
+    row.appendChild(cell);
+    tbody.appendChild(row);
+    return;
+  }
+  items.forEach(function (indexer) {
+    const row = document.createElement('tr');
+    const nameCell = document.createElement('td');
+    const name = document.createElement('div');
+    name.className = 'engine-name';
+    name.textContent = indexer.name || indexer.id;
+    const url = document.createElement('span');
+    url.className = 'engine-url';
+    url.textContent = indexer.url || 'URL absente';
+    nameCell.appendChild(name);
+    nameCell.appendChild(url);
+    row.appendChild(nameCell);
+
+    const typeCell = document.createElement('td');
+    typeCell.textContent = indexer.provider || 'torznab';
+    row.appendChild(typeCell);
+
+    const enabledCell = document.createElement('td');
+    enabledCell.textContent = indexer.enabled ? 'activé' : 'désactivé';
+    enabledCell.className = indexer.enabled ? 'ok' : 'small';
+    row.appendChild(enabledCell);
+
+    const stateCell = document.createElement('td');
+    const state = indexer.last_status || {};
+    stateCell.textContent = state.kind || 'inconnu';
+    stateCell.className = 'state ' + (state.kind === 'ok' || state.kind === 'empty' ? 'online' : (state.kind ? 'offline' : 'idle'));
+    row.appendChild(stateCell);
+
+    const diagnosticCell = document.createElement('td');
+    diagnosticCell.className = 'small' + (state.kind && state.kind !== 'ok' && state.kind !== 'empty' ? ' bad' : '');
+    diagnosticCell.textContent = indexer.last_diagnostic || statusText(indexer);
+    row.appendChild(diagnosticCell);
+
+    const actions = document.createElement('td');
+    actions.className = 'engine-actions';
+    actions.appendChild(indexerAction('Modifier', function () { editIndexer(indexer); }));
+    actions.appendChild(indexerAction('Tester', function () { testIndexer(indexer); }));
+    actions.appendChild(indexerAction(indexer.enabled ? 'Désactiver' : 'Activer', function () {
+      toggleIndexer(indexer, !indexer.enabled);
+    }));
+    actions.appendChild(indexerAction('Supprimer', function () { deleteIndexer(indexer); }));
+    row.appendChild(actions);
+    tbody.appendChild(row);
+  });
+}
+
+var currentIndexers = [];
+
+async function loadIndexers() {
+  try {
+    const response = await fetch('/api/indexers', {cache: 'no-store'});
+    if (!response.ok) { return; }
+    const data = await response.json();
+    currentIndexers = data.indexers || [];
+    renderIndexers(currentIndexers);
+  } catch (error) { /* serveur local en cours de redémarrage */ }
+}
+
+function resetIndexerForm() {
+  $('indexer_id').value = '';
+  $('indexer_name').value = '';
+  $('indexer_provider').value = 'prowlarr';
+  $('indexer_url').value = '';
+  $('indexer_api_key').value = '';
+  $('indexer_api_key').placeholder = 'clé API locale';
+  $('indexer_categories').value = '2000, 5000';
+  $('indexer_timeout').value = '10';
+  $('indexer_enabled').checked = true;
+  $('indexer-form-title').textContent = 'Ajouter un indexeur';
+  indexerState('', '');
+}
+
+function editIndexer(indexer) {
+  $('indexer_id').value = indexer.id || '';
+  $('indexer_name').value = indexer.name || '';
+  $('indexer_provider').value = indexer.provider || 'torznab';
+  $('indexer_url').value = indexer.url || '';
+  $('indexer_api_key').value = '';
+  $('indexer_api_key').placeholder = indexer.api_key_configured ? 'clé enregistrée — laisser vide pour conserver' : 'clé API locale';
+  $('indexer_categories').value = (indexer.categories || []).join(', ');
+  $('indexer_timeout').value = String(indexer.timeout || 10);
+  $('indexer_enabled').checked = !!indexer.enabled;
+  $('indexer-form-title').textContent = 'Modifier ' + (indexer.name || indexer.id);
+  indexerState('', '');
+  $('indexer_name').focus();
+}
+
+async function saveIndexer() {
+  const id = $('indexer_id').value.trim();
+  const body = {
+    name: $('indexer_name').value.trim(),
+    provider: $('indexer_provider').value,
+    url: $('indexer_url').value.trim(),
+    enabled: $('indexer_enabled').checked,
+    categories: $('indexer_categories').value.split(',').map(function (item) { return item.trim(); }).filter(Boolean),
+    timeout: Number($('indexer_timeout').value)
+  };
+  const key = $('indexer_api_key').value.trim();
+  if (key) { body.api_key = key; }
+  if (!body.name || !body.url) {
+    indexerState('Nom et URL Torznab requis.', 'bad');
+    return;
+  }
+  indexerState('Enregistrement…', '');
+  try {
+    const response = await fetch('/api/indexers' + (id ? '/' + encodeURIComponent(id) : ''), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      indexerState(data.detail || 'enregistrement refusé', 'bad');
+      return;
+    }
+    indexerState('Indexeur enregistré.' + (data.backup ? ' Sauvegarde : ' + data.backup : ''), 'ok');
+    resetIndexerForm();
+    await loadIndexers();
+    await refreshEngines();
+  } catch (error) {
+    indexerState('Erreur réseau : ' + error, 'bad');
+  }
+}
+
+async function testIndexer(indexer) {
+  indexerState('Test de ' + (indexer.name || indexer.id) + '…', '');
+  try {
+    const response = await fetch('/api/indexers/' + encodeURIComponent(indexer.id) + '/test', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({media_type: 'movie', item_id: 'tt0012349'})
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      indexerState(data.detail || 'test refusé', 'bad');
+      return;
+    }
+    const result = data.result || {};
+    indexerState(
+      (result.label || indexer.name) + ' : ' + (result.kind || 'inconnu') +
+      ' · ' + (result.count || 0) + ' flux · ' + (result.latency_ms || 0) + ' ms' +
+      (result.message ? ' · ' + result.message : ''),
+      result.ok ? 'ok' : 'bad'
+    );
+    await loadIndexers();
+  } catch (error) {
+    indexerState('Erreur réseau : ' + error, 'bad');
+  }
+}
+
+async function toggleIndexer(indexer, enabled) {
+  try {
+    const response = await fetch('/api/indexers/' + encodeURIComponent(indexer.id) + '/enabled', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: enabled})
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      indexerState(data.detail || 'activation refusée', 'bad');
+      return;
+    }
+    indexerState((indexer.name || indexer.id) + (enabled ? ' activé.' : ' désactivé.'), 'ok');
+    await loadIndexers();
+    await refreshEngines();
+  } catch (error) {
+    indexerState('Erreur réseau : ' + error, 'bad');
+  }
+}
+
+async function deleteIndexer(indexer) {
+  if (!window.confirm('Supprimer l\'indexeur « ' + (indexer.name || indexer.id) + ' » ?')) { return; }
+  try {
+    const response = await fetch('/api/indexers/' + encodeURIComponent(indexer.id), {method: 'DELETE'});
+    const data = await response.json();
+    if (!response.ok) {
+      indexerState(data.detail || 'suppression refusée', 'bad');
+      return;
+    }
+    indexerState('Indexeur supprimé.', 'ok');
+    resetIndexerForm();
+    await loadIndexers();
+    await refreshEngines();
+  } catch (error) {
+    indexerState('Erreur réseau : ' + error, 'bad');
+  }
+}
+
+if ($('indexer-save')) { $('indexer-save').addEventListener('click', saveIndexer); }
+if ($('indexer-reset')) { $('indexer-reset').addEventListener('click', resetIndexerForm); }
+loadIndexers();
+window.setInterval(loadIndexers, 15000);
+
 baseline = snapshotFields();
 restoreDraft();
 updateDirty();
@@ -1037,6 +1309,7 @@ def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
         config.engines,
         comet_fallback_url=app.state.settings.comet_url,
         comet_fallback_timeout=app.state.settings.comet_timeout,
+        sources_db_path=str(app.state.settings.resolved_sources_db_path),
     )
     app.state.unified.update(app.state.engines, config.preferences)
     app.state.delivery.update_config(config.delivery)
@@ -1051,11 +1324,35 @@ def _allowed_origins(settings: Settings) -> set[str]:
     }
 
 
-async def _read_json(request: Request) -> dict:
-    try:
-        payload = await request.json()
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail="JSON invalide") from exc
+async def _read_json(request: Request, *, max_bytes: int | None = None) -> dict:
+    if max_bytes is None:
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail="JSON invalide") from exc
+    else:
+        # Reject an oversized import before Starlette buffers a potentially
+        # huge body.  Content-Length is only a hint; chunked bodies take the
+        # streaming path and are capped as they arrive.
+        length = request.headers.get("content-length", "").strip()
+        if length:
+            try:
+                declared = int(length)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Content-Length invalide")
+            if declared > max_bytes:
+                raise HTTPException(status_code=413, detail="requête trop volumineuse")
+        body = bytearray()
+        try:
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise HTTPException(status_code=413, detail="requête trop volumineuse")
+            payload = json.loads(bytes(body))
+        except HTTPException:
+            raise
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail="JSON invalide") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="objet JSON attendu")
     return payload
@@ -1089,6 +1386,18 @@ def _raise_source_error(exc: Exception) -> None:
         raise HTTPException(status_code=status, detail=str(exc), headers=headers) from exc
     if isinstance(exc, SourceValidationError):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if isinstance(exc, HashlistIdentifyError):
+        if exc.kind in {"missing_config", "invalid_response"}:
+            status = 400
+        elif exc.kind == "auth":
+            status = 403
+        elif exc.kind == "rate_limit":
+            status = 429
+        elif exc.kind in {"network_error", "timeout"}:
+            status = 503
+        else:
+            status = 502
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
     raise exc
 
 
@@ -1110,6 +1419,95 @@ def _raise_proxy_error(exc: Exception) -> None:
     if isinstance(exc, DeliveryError):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     raise exc
+
+
+def _indexer_slug(name: str, existing: set[str]) -> str:
+    token = re.sub(r"[^a-z0-9_-]+", "-", (name or "").strip().lower()).strip("-_")[:40]
+    candidate = token or "indexer"
+    if candidate not in existing:
+        return candidate
+    suffix = 2
+    while f"{candidate}-{suffix}" in existing:
+        suffix += 1
+    return f"{candidate}-{suffix}"
+
+
+def _indexer_from_payload(
+    payload: dict,
+    *,
+    fallback: TorznabIndexerConfig | None = None,
+    indexer_id: str = "",
+) -> TorznabIndexerConfig:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="objet JSON attendu")
+    raw_name = payload.get("name")
+    name = (
+        str(raw_name).strip()[:80]
+        if raw_name is not None
+        else (fallback.name if fallback else "Torznab")
+    ) or "Torznab"
+    raw_url = payload.get("url")
+    url = (
+        str(raw_url).strip()
+        if raw_url is not None
+        else (fallback.url if fallback else "")
+    )
+    if not url:
+        raise HTTPException(status_code=400, detail="URL Torznab requise")
+    api_key = payload.get("api_key")
+    if api_key is None:
+        api_key = fallback.api_key if fallback else ""
+    elif not str(api_key).strip() and fallback is not None:
+        api_key = fallback.api_key
+    enabled = payload.get("enabled")
+    if enabled is None:
+        enabled = fallback.enabled if fallback is not None else True
+    categories = payload.get("categories")
+    if categories is None and fallback is not None:
+        categories = list(fallback.categories)
+    timeout = payload.get("timeout")
+    if timeout is None and fallback is not None:
+        timeout = fallback.timeout
+    provider = payload.get("provider")
+    if provider is None and fallback is not None:
+        provider = fallback.provider
+    config = TorznabIndexerConfig.from_mapping(
+        {
+            "id": indexer_id or payload.get("id") or "",
+            "name": name,
+            "provider": provider or "torznab",
+            "url": url,
+            "api_key": api_key,
+            "enabled": enabled,
+            "categories": categories if categories is not None else (2000, 5000),
+            "timeout": timeout if timeout is not None else 10.0,
+        },
+        fallback=fallback,
+    )
+    if not config.url:
+        raise HTTPException(
+            status_code=400, detail="URL Torznab invalide (http(s) attendu)"
+        )
+    return config
+
+
+def _indexer_public_state(request: Request, indexer: TorznabIndexerConfig) -> dict:
+    data = indexer.public_dict()
+    engine = request.app.state.engines.get("local_sources")
+    status = {}
+    if engine is not None:
+        status = dict(
+            (getattr(engine, "source_statuses", {}) or {}).get(
+                f"torznab:{indexer.id}", {}
+            )
+            or {}
+        )
+    data["last_status"] = status or None
+    data["last_diagnostic"] = str(status.get("message") or "") if status else ""
+    data["last_checked_at"] = (
+        int(engine.last_at) if engine is not None and getattr(engine, "last_at", 0) else None
+    )
+    return data
 
 
 def create_app(
@@ -1135,6 +1533,7 @@ def create_app(
         configuration.engines,
         comet_fallback_url=settings.comet_url,
         comet_fallback_timeout=settings.comet_timeout,
+        sources_db_path=str(settings.resolved_sources_db_path),
     )
     app.state.reliability = ReliabilityStore(
         settings.db_path.parent / "dowflow-reliability.db"
@@ -1576,6 +1975,168 @@ def create_app(
             _raise_source_error(exc)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/sources/{source_id}/metadata")
+    async def api_source_metadata(source_id: int, request: Request):
+        """Resolve one stored infohash through the existing Rust worker.
+
+        Metadata resolution is independent from the scrapers: it uses only the
+        BEP-9 path, and it persists nothing until the complete answer has been
+        validated by the Source Manager.
+        """
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        engine = request.app.state.engines.get("local_sources")
+        if engine is None or not bool(getattr(engine.config, "enabled", False)):
+            raise HTTPException(
+                status_code=503, detail="worker MediaFusion désactivé ou absent"
+            )
+        payload = await _read_json(request, max_bytes=64 * 1024)
+        values: dict[str, int] = {}
+        for key in ("season", "episode", "file_index"):
+            raw = payload.get(key)
+            if raw in (None, ""):
+                continue
+            try:
+                parsed = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"{key} invalide") from exc
+            if parsed < 0:
+                raise HTTPException(status_code=400, detail=f"{key} invalide")
+            values[key] = parsed
+        filename = payload.get("filename", "")
+        if not isinstance(filename, str):
+            raise HTTPException(status_code=400, detail="filename invalide")
+        try:
+            source = await asyncio.to_thread(manager.get_source, source_id)
+            answer = await engine.resolve_metadata(
+                str(source.get("infohash") or ""),
+                season=values.get("season"),
+                episode=values.get("episode"),
+                filename=filename,
+                file_index=values.get("file_index"),
+            )
+            if not answer.get("ok"):
+                error = answer.get("error")
+                error = error if isinstance(error, dict) else {}
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": str(error.get("code") or "metadata_error"),
+                        "message": redact(
+                            str(error.get("message") or "métadonnées indisponibles")
+                        ),
+                    },
+                )
+            result = await asyncio.to_thread(
+                manager.apply_metadata,
+                source_id,
+                answer,
+                season=values.get("season"),
+                episode=values.get("episode"),
+                filename=filename,
+                file_index=values.get("file_index"),
+            )
+        except HTTPException:
+            raise
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/sources/hashlist")
+    async def api_source_hashlist(request: Request):
+        """Import a DMM hash list (JSON, lz-string fragment, URL or page)."""
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        # 12 MiB of list text plus JSON escaping/object overhead; parsing and
+        # decompression have their own smaller limits in hashlists.py.
+        payload = await _read_json(request, max_bytes=16 * 1024 * 1024)
+        text = payload.get("text") or payload.get("url") or payload.get("data") or ""
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(status_code=400, detail="hash list requise")
+        if len(text) > 12 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="hash list trop volumineuse")
+        source_url = payload.get("source_url", "")
+        identify = payload.get("identify") is True
+        try:
+            result = await asyncio.to_thread(
+                manager.import_hashlist,
+                text,
+                source_url=source_url if isinstance(source_url, str) else "",
+                identify=identify,
+            )
+        except (HashlistError, ValueError, SourceValidationError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/sources/hashlist/lists")
+    async def api_source_hashlist_lists(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            lists = await asyncio.to_thread(manager.list_hashlists)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"lists": lists, "count": len(lists)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.delete("/api/sources/hashlist")
+    async def api_source_hashlist_delete(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request, max_bytes=64 * 1024)
+        try:
+            result = await asyncio.to_thread(
+                manager.delete_hashlist,
+                list_key=str(payload.get("list_key") or ""),
+                title=str(payload.get("title") or ""),
+                source_url=str(payload.get("source_url") or ""),
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/sources/hashlist/identify")
+    async def api_source_hashlist_identify(request: Request):
+        """Optional DMM hash -> IMDb enrichment for imported lists."""
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request, max_bytes=1 * 1024 * 1024)
+        hashes = payload.get("hashes")
+        if hashes is not None and not isinstance(hashes, list):
+            raise HTTPException(status_code=400, detail="hashes doit être une liste")
+        try:
+            result = await asyncio.to_thread(
+                manager.identify_hashlist,
+                hashes,
+            )
+        except (ValueError, SourceValidationError, HashlistIdentifyError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/sources/hashlist/search")
+    async def api_source_hashlist_search(request: Request):
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            limit = max(1, min(int(request.query_params.get("limit", "200")), 1000))
+        except ValueError:
+            limit = 200
+        try:
+            result = await asyncio.to_thread(
+                manager.search_hashlist,
+                info_hash=request.query_params.get("hash", ""),
+                imdb_id=request.query_params.get("imdb_id", ""),
+                limit=limit,
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {"results": result, "count": len(result)},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/sources/{source_id}")
     async def api_source_detail(source_id: int, request: Request):
         _require_own_origin(request, settings)
@@ -1770,6 +2331,197 @@ def create_app(
                 "profile": request.app.state.unified.resolved_profile(),
             },
             headers={"Cache-Control": "no-store"},
+        )
+
+    async def _save_indexers(
+        request: Request, indexers: list[TorznabIndexerConfig]
+    ) -> Path | None:
+        current: ExtensionConfig = request.app.state.extension_config
+        local = current.engines.local_sources
+        updated = replace(
+            local,
+            # Configuring an indexer is an explicit request to search it; the
+            # worker stays opt-in and no process is started until a search/test.
+            enabled=True if any(indexer.enabled for indexer in indexers) else local.enabled,
+            torznab_indexers=tuple(indexers),
+            torznab_enabled=any(indexer.enabled for indexer in indexers),
+            # The canonical list replaces the legacy single-indexer fields so a
+            # deleted indexer cannot reappear from stale compatibility fields.
+            torznab_url="",
+            torznab_name="Torznab",
+        )
+        new_config = replace(
+            current, engines=replace(current.engines, local_sources=updated)
+        )
+        try:
+            backup = save_extension_config(new_config, request.app.state.config_path)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"écriture impossible : {exc}"
+            ) from exc
+        previous = request.app.state.engines
+        _apply_extension_config(request, new_config)
+        await previous.aclose()
+        return backup
+
+    @app.get("/api/indexers")
+    async def api_indexers(request: Request) -> JSONResponse:
+        local = request.app.state.extension_config.engines.local_sources
+        engine = request.app.state.engines.get("local_sources")
+        worker_status = None
+        if engine is not None:
+            raw_status = engine.worker().status()
+            worker_status = {
+                **raw_status,
+                "last_error": redact(str(raw_status.get("last_error") or "")),
+                "stderr_tail": [
+                    redact(line) for line in raw_status.get("stderr_tail", [])
+                ],
+            }
+        return JSONResponse(
+            {
+                "indexers": [
+                    _indexer_public_state(request, indexer)
+                    for indexer in local.effective_torznab_indexers
+                ],
+                "local_sources_enabled": local.enabled,
+                "worker": worker_status,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/indexers/{indexer_id}")
+    async def api_indexer_detail(indexer_id: str, request: Request) -> JSONResponse:
+        local = request.app.state.extension_config.engines.local_sources
+        indexer = next(
+            (
+                item
+                for item in local.effective_torznab_indexers
+                if item.id == indexer_id
+            ),
+            None,
+        )
+        if indexer is None:
+            raise HTTPException(status_code=404, detail="indexeur introuvable")
+        return JSONResponse(
+            _indexer_public_state(request, indexer),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/indexers")
+    async def api_indexer_create(request: Request) -> JSONResponse:
+        _require_own_origin(request, settings)
+        payload = await _read_json(request)
+        local = request.app.state.extension_config.engines.local_sources
+        existing = list(local.effective_torznab_indexers)
+        requested_id = bool(str(payload.get("id") or "").strip())
+        indexer = _indexer_from_payload(payload)
+        if indexer.id in {item.id for item in existing}:
+            raise HTTPException(
+                status_code=409,
+                detail="un indexeur portant cet identifiant existe déjà",
+            )
+        if not requested_id:
+            indexer = replace(
+                indexer,
+                id=_indexer_slug(indexer.name, {item.id for item in existing}),
+            )
+        existing.append(indexer)
+        backup = await _save_indexers(request, existing)
+        return JSONResponse(
+            {
+                "indexer": _indexer_public_state(request, indexer),
+                "backup": str(backup) if backup else None,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/indexers/{indexer_id}")
+    async def api_indexer_update(indexer_id: str, request: Request) -> JSONResponse:
+        _require_own_origin(request, settings)
+        payload = await _read_json(request)
+        local = request.app.state.extension_config.engines.local_sources
+        existing = list(local.effective_torznab_indexers)
+        current = next((item for item in existing if item.id == indexer_id), None)
+        if current is None:
+            raise HTTPException(status_code=404, detail="indexeur introuvable")
+        updated = _indexer_from_payload(
+            payload, fallback=current, indexer_id=current.id
+        )
+        existing = [updated if item.id == current.id else item for item in existing]
+        backup = await _save_indexers(request, existing)
+        return JSONResponse(
+            {
+                "indexer": _indexer_public_state(request, updated),
+                "backup": str(backup) if backup else None,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/indexers/{indexer_id}/enabled")
+    async def api_indexer_enabled(indexer_id: str, request: Request) -> JSONResponse:
+        _require_own_origin(request, settings)
+        payload = await _read_json(request)
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise HTTPException(status_code=400, detail="enabled doit être un booléen")
+        local = request.app.state.extension_config.engines.local_sources
+        existing = list(local.effective_torznab_indexers)
+        current = next((item for item in existing if item.id == indexer_id), None)
+        if current is None:
+            raise HTTPException(status_code=404, detail="indexeur introuvable")
+        updated = replace(current, enabled=enabled)
+        existing = [updated if item.id == current.id else item for item in existing]
+        backup = await _save_indexers(request, existing)
+        return JSONResponse(
+            {
+                "indexer": _indexer_public_state(request, updated),
+                "backup": str(backup) if backup else None,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.delete("/api/indexers/{indexer_id}")
+    async def api_indexer_delete(indexer_id: str, request: Request) -> JSONResponse:
+        _require_own_origin(request, settings)
+        local = request.app.state.extension_config.engines.local_sources
+        existing = list(local.effective_torznab_indexers)
+        remaining = [item for item in existing if item.id != indexer_id]
+        if len(remaining) == len(existing):
+            raise HTTPException(status_code=404, detail="indexeur introuvable")
+        backup = await _save_indexers(request, remaining)
+        return JSONResponse(
+            {"deleted": True, "backup": str(backup) if backup else None},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/indexers/{indexer_id}/test")
+    async def api_indexer_test(indexer_id: str, request: Request) -> JSONResponse:
+        _require_own_origin(request, settings)
+        payload = {}
+        try:
+            payload = await request.json()
+        except (ValueError, TypeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        local = request.app.state.extension_config.engines.local_sources
+        indexer = next(
+            (item for item in local.effective_torznab_indexers if item.id == indexer_id),
+            None,
+        )
+        if indexer is None:
+            raise HTTPException(status_code=404, detail="indexeur introuvable")
+        engine = request.app.state.engines.get("local_sources")
+        if engine is None or not hasattr(engine, "probe_indexer"):
+            raise HTTPException(status_code=503, detail="moteur local indisponible")
+        result = await engine.probe_indexer(
+            indexer,
+            str(payload.get("media_type") or "movie"),
+            str(payload.get("item_id") or "tt0012349"),
+        )
+        return JSONResponse(
+            {"result": result}, headers={"Cache-Control": "no-store"}
         )
 
     async def _tests(

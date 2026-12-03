@@ -14,6 +14,21 @@ function centralResponse(): Response {
   );
 }
 
+function statusResponse(buildId = "current-build"): Response {
+  return new Response(JSON.stringify({ build_id: buildId }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function centralFetch(buildId = "current-build") {
+  return vi.fn(async (input: RequestInfo | URL) =>
+    String(input).endsWith("/api/status")
+      ? statusResponse(buildId)
+      : centralResponse(),
+  );
+}
+
 describe("local server lifecycle", () => {
   it("creates an unpredictable per-launch desktop token", () => {
     const first = createDesktopSessionToken();
@@ -46,10 +61,11 @@ describe("local server lifecycle", () => {
   });
 
   it("attaches to an existing central server instead of spawning a second one", async () => {
-    const fetchImpl = vi.fn(async () => centralResponse());
+    const fetchImpl = centralFetch();
     const manager = new LocalServerManager({
       projectRoot: process.cwd(),
       packaged: false,
+      expectedBuildId: "current-build",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     const status = await manager.start();
@@ -61,13 +77,11 @@ describe("local server lifecycle", () => {
   });
 
   it("does not shut down a server it did not start", async () => {
-    const fetchImpl = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit) =>
-        centralResponse(),
-    );
+    const fetchImpl = centralFetch();
     const manager = new LocalServerManager({
       projectRoot: process.cwd(),
       packaged: false,
+      expectedBuildId: "current-build",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     await manager.start();
@@ -75,5 +89,22 @@ describe("local server lifecycle", () => {
     await manager.stop();
     const calls = fetchImpl.mock.calls.map(([url]) => String(url));
     expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(false);
+  });
+
+  it("refuses to attach to a central server with an older build", async () => {
+    const fetchImpl = centralFetch("old-build");
+    const manager = new LocalServerManager({
+      projectRoot: process.cwd(),
+      packaged: false,
+      expectedBuildId: "current-build",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const status = await manager.start();
+    expect(status.state).toBe("error");
+    expect(status.owned).toBe(false);
+    expect(status.message).toContain("obsolète");
+    const calls = fetchImpl.mock.calls.map(([url]) => String(url));
+    expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(false);
+    await manager.stop();
   });
 });

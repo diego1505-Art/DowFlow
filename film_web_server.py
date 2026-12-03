@@ -19,8 +19,10 @@ the webpack dev server stays the fallback.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -61,6 +63,7 @@ class Handler(SimpleHTTPRequestHandler):
     server_version = "DowFlowFilmWeb"
     root = Path(".")
     upstream = "http://127.0.0.1:11470"
+    upstream_timeout = 300.0
     themes_dir: Path | None = None
     theme_file: Path | None = None
     _cache_control: str | None = None
@@ -203,9 +206,9 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             # The HLS master playlist is answered only after the streaming
             # server has probed the file (ffprobe over the torrent, up to two
-            # minutes on a cold source); a 120 s proxy timeout turned that wait
-            # into a 502, which the player reports as a download error.
-            response = urllib.request.urlopen(request, timeout=300)
+            # minutes on a cold source); keep the wait bounded, but report a
+            # timeout as 504 rather than pretending the gateway is down.
+            response = urllib.request.urlopen(request, timeout=self.upstream_timeout)
         except urllib.error.HTTPError as error:
             self.send_response(error.code)
             for name, value in error.headers.items():
@@ -216,8 +219,19 @@ class Handler(SimpleHTTPRequestHandler):
             if method != "HEAD":
                 self.wfile.write(error.read())
             return
-        except (urllib.error.URLError, OSError):
-            self.send_error(502, "Streaming server unreachable")
+        except (urllib.error.URLError, OSError, TimeoutError) as error:
+            reason = getattr(error, "reason", None)
+            timed_out = isinstance(error, (TimeoutError, socket.timeout)) or isinstance(
+                reason, (TimeoutError, socket.timeout)
+            )
+            if timed_out:
+                self._proxy_error(
+                    504,
+                    "timeout",
+                    f"délai dépassé après {self.upstream_timeout:g}s",
+                )
+            else:
+                self._proxy_error(502, "upstream", str(error))
             return
 
         self.send_response(response.status)
@@ -236,11 +250,32 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except (TimeoutError, OSError) as error:
+            # Headers are already sent, so the status cannot be changed here;
+            # close the upstream and let the player's bounded retry policy act.
+            sys.stderr.write(f"[film-web] upstream body failed: {error}\n")
         finally:
             # The player aborts segments and playlists when it seeks; closing
             # the upstream response releases the socket at once instead of
             # leaving it open until the garbage collector runs.
             response.close()
+
+    def _proxy_error(self, status: int, reason: str, detail: str) -> None:
+        body = json.dumps(
+            {
+                "error": "moteur local indisponible",
+                "service": "streaming_server",
+                "reason": reason,
+                "detail": detail,
+            }
+        ).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     # ── headers and logs ────────────────────────────────────────────────────
 

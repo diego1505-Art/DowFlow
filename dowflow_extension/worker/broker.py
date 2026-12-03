@@ -35,21 +35,37 @@ WORKER_NAME = "mediafusion-worker.exe" if os.name == "nt" else "mediafusion-work
 _SECRET_PARAM = re.compile(
     r"(?i)\b(apikey|api_key|token|passkey|password|secret)=([^&\s\"']+)"
 )
+_SECRET_JSON = re.compile(
+    r'(?i)"(apikey|api_key|token|passkey|password|secret)"\s*:\s*"([^"]*)"'
+)
 _MAX_STDERR_LINES = 30
+# One Torrentio answer is a single JSON line of several hundred kilobytes
+# (463 streams ≈ 300 KiB).  asyncio's default 64 KiB reader limit aborted it
+# with "Separator is not found", so the stream gets a bounded, larger limit.
+_STREAM_LIMIT = 8 * 1024 * 1024
 
 
 def redact(text: str) -> str:
     """Hide credentials that may appear in a Torznab URL or a worker log."""
-    return _SECRET_PARAM.sub(r"\1=***", str(text))
+    cleaned = _SECRET_PARAM.sub(r"\1=***", str(text))
+    return _SECRET_JSON.sub(r'"\1":"***"', cleaned)
 
 
 class SourceBrokerError(RuntimeError):
     """A worker request could not produce a usable answer."""
 
-    def __init__(self, message: str, *, kind: str = "error", code: str = ""):
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: str = "error",
+        code: str = "",
+        status: int | None = None,
+    ):
         super().__init__(message)
         self.kind = kind
         self.code = code
+        self.status = status
 
 
 def find_worker_binary(root: Path | None = None) -> Path | None:
@@ -283,6 +299,7 @@ class SourceBroker:
                 cwd=str(self._cwd) if self._cwd else None,
                 env=environment,
                 creationflags=creationflags,
+                limit=_STREAM_LIMIT,
             )
         except (OSError, ValueError) as exc:
             self._record("unavailable", f"worker: démarrage impossible ({exc})")
@@ -375,10 +392,20 @@ class SourceBroker:
                     if not answer["ok"]:
                         error = answer.get("error")
                         error = error if isinstance(error, dict) else {}
+                        outcome = answer.get("outcome")
+                        outcome = outcome if isinstance(outcome, dict) else {}
+                        http_status = outcome.get("http_status")
                         raise SourceBrokerError(
-                            str(error.get("message") or "erreur du worker"),
+                            str(
+                                error.get("message")
+                                or outcome.get("message")
+                                or "erreur du worker"
+                            ),
                             kind="worker_error",
-                            code=str(error.get("code") or ""),
+                            code=str(
+                                error.get("code") or outcome.get("kind") or ""
+                            ),
+                            status=http_status if isinstance(http_status, int) else None,
                         )
                     streams = answer.get("streams")
                     if streams is not None and not isinstance(streams, list):
@@ -394,6 +421,13 @@ class SourceBroker:
                 message = f"worker: délai dépassé ({limit:g}s)"
                 self._record("timeout", message)
                 raise SourceBrokerError(message, kind="timeout") from None
+            except ValueError as exc:
+                # A line above the reader limit desynchronises the pipe: the
+                # unread answer would be served to the next request.
+                await self._stop_process()
+                message = "worker: réponse trop volumineuse ou illisible"
+                self._record("invalid_response", message)
+                raise SourceBrokerError(message, kind="invalid_response") from exc
             except asyncio.CancelledError:
                 # A later answer would be read by the next request: never leave
                 # a desynchronised process behind.

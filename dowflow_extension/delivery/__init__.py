@@ -16,8 +16,11 @@ from .config import (
     IntegrationsConfig,
     PreferencesConfig,
     SourcesConfig,
+    TorznabIndexerConfig,
     load_extension_config,
+    redact_url,
     save_extension_config,
+    split_torznab_url,
 )
 from .manager import DeliveryManager
 from .models import (
@@ -49,8 +52,11 @@ __all__ = [
     "ProxyTarget",
     "SourcesConfig",
     "TargetTokenError",
+    "TorznabIndexerConfig",
     "load_extension_config",
     "make_target_token",
     "parse_target_token",
+    "redact_url",
     "save_extension_config",
+    "split_torznab_url",
 ]

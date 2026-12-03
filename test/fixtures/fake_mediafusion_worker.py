@@ -58,12 +58,39 @@ def main() -> int:
                     "ok": False,
                     "elapsed_ms": 0,
                     "error": {"code": "refused", "message": "source refusée"},
+                    "outcome": {
+                        "kind": "http_error",
+                        "http_status": 500,
+                        "message": "HTTP 500",
+                    },
                 }
             )
             continue
         if source == "stderr":
             sys.stderr.write("apikey=SECRET123 token=abc\n")
             sys.stderr.flush()
+        if source == "huge":
+            # A real Torrentio answer is one JSON line well above asyncio's
+            # default 64 KiB reader limit.
+            emit(
+                {
+                    "id": request_id,
+                    "ok": True,
+                    "source": source,
+                    "elapsed_ms": 1,
+                    "streams": [
+                        {
+                            "info_hash": "b" * 40,
+                            "name": "x" * 200_000,
+                            "source": source,
+                            "seeders": 1,
+                            "size": 1,
+                            "files": [],
+                        }
+                    ],
+                }
+            )
+            continue
         stream = {
             "info_hash": "a" * 40,
             "name": f"{source}.mkv",

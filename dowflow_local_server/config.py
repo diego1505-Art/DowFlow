@@ -16,6 +16,27 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_PUBLIC_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
 
+
+def _shutdown_seconds(name: str, default: float, minimum: float) -> float:
+    try:
+        value = float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        value = default
+    return max(minimum, value)
+
+
+# Uvicorn stops accepting connections immediately, then gives active HTTP/HLS
+# responses this long to finish.  The proxy closes its upstream readers at the
+# same time; the timeout is the hard bound when a client keeps a socket open.
+SHUTDOWN_TIMEOUT_SECONDS = _shutdown_seconds(
+    "DOWFLOW_SHUTDOWN_TIMEOUT", 8.0, 1.0
+)
+# How long the proxy lets a stream close naturally before its request task is
+# cancelled.  This is deliberately shorter than the uvicorn deadline.
+SHUTDOWN_GRACE_SECONDS = _shutdown_seconds(
+    "DOWFLOW_SHUTDOWN_GRACE", 2.0, 0.1
+)
+
 ADDON_PREFIX = "/addon"
 STREMIO_PREFIX = "/stremio"
 

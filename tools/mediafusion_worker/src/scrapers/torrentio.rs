@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     parser,
-    scrapers::{ScrapedStream, SearchMeta},
+    scrapers::{ScrapeFailure, ScrapeOutcome, ScrapedStream, SearchMeta},
 };
 
 pub async fn scrape(
@@ -15,46 +15,41 @@ pub async fn scrape(
     media_type: &str,
     season: Option<i32>,
     episode: Option<i32>,
-) -> Vec<ScrapedStream> {
-    let Some(url) = search_url(
+) -> Result<ScrapeOutcome, ScrapeFailure> {
+    let url = search_url(
         base_url,
         meta.imdb_id.as_deref(),
         media_type,
         season,
         episode,
-    ) else {
-        tracing::debug!(
-            "torrentio: skipping — no imdb_id for media {}",
-            meta.media_id
-        );
-        return vec![];
-    };
+    )
+    .ok_or_else(|| ScrapeFailure::missing_id("torrentio"))?;
 
-    let resp = match client
+    let resp = client
         .get(&url)
         .timeout(std::time::Duration::from_secs(30))
         .send()
         .await
-    {
-        Ok(r) => r,
-        Err(e) => {
+        .map_err(|e| {
             tracing::debug!(
                 error_kind = crate::util::http::transport_error_kind(&e),
                 "torrentio request failed url={url}: {e}"
             );
-            return vec![];
-        }
-    };
+            ScrapeFailure::transport("torrentio", &e)
+        })?;
 
-    let json: Value = match resp.json().await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::debug!("torrentio response parse failed: {e}");
-            return vec![];
-        }
-    };
+    let status = resp.status();
+    if !status.is_success() {
+        tracing::debug!("torrentio answered {status} url={url}");
+        return Err(ScrapeFailure::http("torrentio", status.as_u16()));
+    }
 
-    parse_streams(&json)
+    let json: Value = resp.json().await.map_err(|e| {
+        tracing::debug!("torrentio response parse failed: {e}");
+        ScrapeFailure::invalid("torrentio", e)
+    })?;
+
+    Ok(ScrapeOutcome::streams(parse_streams(&json)))
 }
 
 /// Build the Torrentio endpoint used by a search. Kept separate so the URL
@@ -258,5 +253,53 @@ mod tests {
             "abcdefabcdefabcdefabcdefabcdefabcdefabcd"
         );
         assert_eq!(streams[1].parsed.resolution.as_deref(), Some("1080p"));
+    }
+
+    fn meta(imdb_id: Option<&str>) -> SearchMeta {
+        SearchMeta {
+            media_id: imdb_id.unwrap_or("").to_string(),
+            imdb_id: imdb_id.map(str::to_string),
+            title: "Big Buck Bunny".to_string(),
+            year: Some(2008),
+        }
+    }
+
+    #[test]
+    fn a_missing_imdb_id_is_unsupported_not_empty() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let failure = runtime
+            .block_on(scrape(
+                &Client::new(),
+                "http://127.0.0.1:9",
+                &meta(None),
+                "movie",
+                None,
+                None,
+            ))
+            .unwrap_err();
+        assert_eq!(failure.kind, "unsupported_id");
+        assert_eq!(failure.http_status, None);
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_a_network_failure_not_an_empty_search() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let failure = scrape(
+            &Client::new(),
+            &format!("http://{addr}"),
+            &meta(Some("tt1254207")),
+            "movie",
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind, "network_error");
+        assert_eq!(failure.http_status, None);
     }
 }

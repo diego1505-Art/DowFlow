@@ -7,18 +7,53 @@ import json
 from typing import Any
 
 
+def _file_idx(stream: dict) -> int | None:
+    value = stream.get("fileIdx")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _basename(value: object) -> str:
+    name = str(value or "").strip().replace("\\", "/")
+    name = name.rsplit("/", 1)[-1].casefold()
+    return " ".join(name.split())
+
+
 def dedup_key(stream: dict) -> str:
-    """Stable key for one playable result, independent of its display name."""
+    """Stable key for one playable result, independent of its display name.
+
+    * ``fileIdx`` is authoritative: two reports of the same torrent are the
+      same file only when they point to the same index.
+    * Without ``fileIdx`` the torrent file name is used and normalized
+      (path, case, separators) so cosmetic renames of the same file collapse,
+      while genuinely different files of a season pack stay distinct.
+    * Without either, the torrent itself is the key: engines that only
+      describe the torrent still merge instead of producing duplicates.
+    """
     if not isinstance(stream, dict):
         return "invalid"
     info_hash = stream.get("infoHash")
     if isinstance(info_hash, str) and info_hash.strip():
+        digest = info_hash.strip().casefold()
+        file_idx = _file_idx(stream)
+        if file_idx is not None:
+            return f"hash:{digest}|file:{file_idx}"
         hints = stream.get("behaviorHints")
-        filename = hints.get("filename") if isinstance(hints, dict) else ""
-        return (
-            f"hash:{info_hash.strip().casefold()}|"
-            f"{stream.get('fileIdx', '')}|{str(filename or '').casefold()}"
+        hints = hints if isinstance(hints, dict) else {}
+        # Without fileIdx the file name is the only identifier.  When no
+        # file name exists the display name is kept as the last resort: two
+        # differently named reports are not merged blindly.
+        name = (
+            _basename(hints.get("filename"))
+            or _basename(stream.get("title"))
+            or _basename(stream.get("name"))
         )
+        return f"hash:{digest}|name:{name}" if name else f"hash:{digest}"
     for field in ("url", "externalUrl", "ytId"):
         value = stream.get(field)
         if isinstance(value, str) and value.strip():

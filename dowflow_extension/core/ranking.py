@@ -294,25 +294,84 @@ def filter_streams(
     return result
 
 
+def _stream_tiebreak(stream: Mapping[str, Any]) -> tuple[str, str]:
+    """Deterministic tie-break so input order (Zilean/Torznab) never matters."""
+    return (str(stream.get("name") or ""), str(stream.get("title") or ""))
+
+
+def _merge_set(values: list[object]) -> list[str]:
+    merged: set[str] = set()
+    for value in values:
+        if isinstance(value, list):
+            merged.update(str(item) for item in value if item)
+        elif isinstance(value, str) and value:
+            merged.add(value)
+    return sorted(merged)
+
+
 def _merge_engines(target: dict, source: Mapping[str, Any]) -> None:
-    target_hints = target.get("behaviorHints")
-    if not isinstance(target_hints, dict):
-        target_hints = {}
-        target["behaviorHints"] = target_hints
+    """Merge two reports of the same torrent/file without losing metadata."""
+    hints = target.get("behaviorHints")
+    if not isinstance(hints, dict):
+        hints = {}
+        target["behaviorHints"] = hints
     source_hints = source.get("behaviorHints")
     source_hints = source_hints if isinstance(source_hints, Mapping) else {}
-    names: list[str] = []
-    for value in (
-        target_hints.get("dowflowEngines"),
-        source_hints.get("dowflowEngines"),
-    ):
-        if isinstance(value, list):
-            names.extend(str(item) for item in value if item)
-        elif isinstance(value, str) and value:
-            names.append(value)
-    deduped = list(dict.fromkeys(names))
-    target_hints["dowflowEngines"] = deduped
-    target_hints["dowflowDuplicateCount"] = max(2, len(deduped))
+
+    engines = sorted(
+        set(
+            _merge_set(
+                [hints.get("dowflowEngines"), source_hints.get("dowflowEngines")]
+            )
+        )
+        | {_engine_id(target), _engine_id(source)}
+    )
+    hints["dowflowEngines"] = engines
+    hints["dowflowDuplicateCount"] = max(2, len(engines))
+
+    # Languages/codec/resolution are derived from the display text, so merge
+    # the features of both streams instead of keeping only the winning title.
+    target_features = extract_features(target)
+    source_features = extract_features(source)
+    audio = sorted(
+        set(_merge_set([hints.get("dowflowAudioLanguages"), source_hints.get("dowflowAudioLanguages")]))
+        | target_features.audio_languages
+        | source_features.audio_languages
+    )
+    if audio:
+        hints["dowflowAudioLanguages"] = audio
+    subtitles = sorted(
+        set(_merge_set([hints.get("dowflowSubtitleLanguages"), source_hints.get("dowflowSubtitleLanguages")]))
+        | target_features.subtitle_languages
+        | source_features.subtitle_languages
+    )
+    if subtitles:
+        hints["dowflowSubtitleLanguages"] = subtitles
+    codecs = sorted(
+        {codec for codec in (target_features.codec, source_features.codec) if codec}
+    )
+    if codecs:
+        hints["dowflowCodecs"] = codecs
+    resolutions = [
+        value
+        for value in (target_features.resolution, source_features.resolution)
+        if isinstance(value, int) and value > 0
+    ]
+    if resolutions:
+        hints["dowflowResolution"] = max(resolutions)
+
+    for key in ("filename", "videoSize", "audioTrackCount"):
+        if not hints.get(key) and source_hints.get(key):
+            hints[key] = source_hints[key]
+    if not target.get("title") and source.get("title"):
+        target["title"] = source["title"]
+    if not target.get("name") and source.get("name"):
+        target["name"] = source["name"]
+    source_idx = source.get("fileIdx")
+    if isinstance(source_idx, int) and source_idx > 0:
+        current_idx = target.get("fileIdx")
+        if not isinstance(current_idx, int) or current_idx <= 0:
+            target["fileIdx"] = source_idx
 
 
 def rank_streams(
@@ -348,7 +407,11 @@ def rank_streams(
             continue
         previous_score, previous_index, previous_stream = previous
         _merge_engines(previous_stream, stream)
-        if score > previous_score:
+        current_wins = score > previous_score or (
+            score == previous_score
+            and _stream_tiebreak(stream) < _stream_tiebreak(previous_stream)
+        )
+        if current_wins:
             _merge_engines(stream, previous_stream)
             candidates[key] = (score, previous_index, stream)
 
@@ -363,7 +426,8 @@ def rank_streams(
                 )
             ),
             int(latencies.get(_engine_id(item[2]), 999999)),
-            item[1],
+            dedup_key(item[2]),
+            *_stream_tiebreak(item[2]),
         ),
     )
     result: list[dict] = []

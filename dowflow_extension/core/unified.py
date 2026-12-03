@@ -175,6 +175,7 @@ class UnifiedSearch:
         pending: set[asyncio.Task] = set(tasks)
         streams: list[dict] = []
         statuses: dict[str, dict[str, Any]] = {}
+        source_statuses: dict[str, dict[str, Any]] = {}
         errors: list[dict[str, Any]] = []
         latencies: dict[str, int] = {}
         pairs: list[tuple[str, dict]] = []
@@ -220,6 +221,9 @@ class UnifiedSearch:
                 if first_result_ms is None and engine_streams:
                     first_result_ms = int((time.perf_counter() - started) * 1000)
                 statuses[engine_id] = engine_status
+                engine_sources = engine_status.get("sources")
+                if isinstance(engine_sources, dict):
+                    source_statuses.update(engine_sources)
                 latencies[engine_id] = int(engine_status.get("latency_ms", 0))
                 if error:
                     errors.append(error)
@@ -243,6 +247,20 @@ class UnifiedSearch:
                     ),
                 }
             )
+            enabled_sources = getattr(engine, "enabled_sources", None)
+            names = enabled_sources() if callable(enabled_sources) else []
+            for name in names:
+                source_statuses.setdefault(
+                    name,
+                    {
+                        "source": name,
+                        "kind": timeout_kind,
+                        "http_status": None,
+                        "count": 0,
+                        "latency_ms": 0,
+                        "message": "délai dépassé avant la réponse",
+                    },
+                )
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
@@ -277,10 +295,15 @@ class UnifiedSearch:
         )
         max_results = max(1, int(self.preferences.max_results))
         ranked = ranked[:max_results]
+        source_failed = any(
+            status.get("kind") not in {"ok", "empty", "disabled"}
+            for status in source_statuses.values()
+        )
         meta = {
             "media_type": media_type,
             "item_id": item_id,
             "engines": statuses,
+            "sources": source_statuses,
             "errors": errors,
             "counts": {
                 "raw": len(streams),
@@ -289,7 +312,7 @@ class UnifiedSearch:
                 "engines_attempted": len(engines),
                 "engines_answered": len(statuses),
             },
-            "partial": bool(errors) or bool(pending),
+            "partial": bool(errors) or bool(pending) or source_failed,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
             "first_result_ms": first_result_ms,
             "cache_hit": False,
@@ -362,6 +385,9 @@ class UnifiedSearch:
                         "message": "ok" if streams else "aucun flux",
                         "latency_ms": elapsed,
                         "count": len(streams),
+                        "sources": dict(
+                            getattr(engine, "source_statuses", {}) or {}
+                        ),
                     }
                 )
                 self._availability.record_streams(engine.engine_id, streams, elapsed)
@@ -393,6 +419,7 @@ class UnifiedSearch:
                 "last_error": message,
                 "last_error_kind": kind,
                 "last_latency_ms": elapsed,
+                "sources": dict(getattr(engine, "source_statuses", {}) or {}),
             }
         )
         if hasattr(engine, "note_error"):

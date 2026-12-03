@@ -6,6 +6,7 @@ import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import asyncio
 import json
 import threading
+import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from dowflow_extension.settings import Settings
 from dowflow_local_server.app import _streaming_path, create_local_server
 from dowflow_local_server.config import ENGINES
+from dowflow_local_server.proxy import ProxyClient
 from dowflow_local_server.services import ServiceRegistry
 
 
@@ -98,6 +100,21 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, body, "application/json")
         elif self.path.startswith("/health"):
             self._send(200, b'{"status":"ok"}', "application/json")
+        elif self.path.startswith("/fail"):
+            self._send(500, b'{"error":"upstream failed"}', "application/json")
+        elif self.path.startswith("/drop"):
+            self.close_connection = True
+            self.connection.close()
+        elif self.path.startswith("/slow-playlist"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.end_headers()
+            self.wfile.flush()
+            time.sleep(0.6)
+            self.wfile.write(b"#EXTM3U\n#EXTINF:1,\nsegment.ts\n")
+        elif self.path.startswith("/slow"):
+            time.sleep(0.6)
+            self._send(200, b"slow response", "text/plain")
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -253,6 +270,75 @@ def test_stremio_bundle_is_mounted(tmp_path) -> None:
         spa = client.get("/stremio/board/discover")
         assert spa.status_code == 200
         assert "Stremio" in spa.text
+
+
+def test_streaming_proxy_preserves_an_upstream_500(upstream) -> None:
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+    )
+    with _client(server) as client:
+        response = client.get("/streaming-server/fail")
+
+    assert response.status_code == 500
+    assert response.json() == {"error": "upstream failed"}
+
+
+def test_streaming_proxy_reports_a_bounded_upstream_timeout(upstream) -> None:
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+        proxy=ProxyClient(timeout=0.15),
+    )
+    with _client(server) as client:
+        response = client.get("/streaming-server/slow")
+
+    assert response.status_code == 504
+    payload = response.json()
+    assert payload["reason"] == "timeout"
+    assert payload["service"] == "streaming_server"
+    assert "ReadTimeout" in payload["detail"]
+    assert "0.15" in payload["detail"]
+
+
+def test_streaming_proxy_times_out_while_reading_a_playlist(upstream) -> None:
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+        proxy=ProxyClient(timeout=0.15),
+    )
+    with _client(server) as client:
+        response = client.get("/streaming-server/slow-playlist")
+
+    assert response.status_code == 504
+    assert response.json()["reason"] == "timeout"
+    assert "lecture" in response.json()["detail"]
+
+
+def test_streaming_proxy_keeps_upstream_failures_as_502(upstream) -> None:
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+        proxy=ProxyClient(timeout=0.5),
+    )
+    with _client(server) as client:
+        response = client.get("/streaming-server/drop")
+
+    assert response.status_code == 502
+    assert response.json()["reason"] == "upstream"
+    assert response.json()["service"] == "streaming_server"
 
 
 def test_streaming_path_classification() -> None:

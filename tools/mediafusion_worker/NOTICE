@@ -7,3 +7,8 @@ f01aba8bfbfe0c31ead9463e05f0a361ddc651fc (MIT). See `SOURCE.md` and
 
 The MediaFusion copyright notice and MIT permission notice are retained in
 `LICENSE-MediaFusion.txt` and must remain with redistributed binaries/source.
+
+A5 adds a reduced metadata module (`src/metadata.rs`) adapted from the
+MediaFusion metadata/BEP-9/file-selection ideas. The same MIT notice covers
+that adaptation; see `SOURCE.md` for the exact upstream files and the limits of
+the adaptation.

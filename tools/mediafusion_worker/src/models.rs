@@ -11,4 +11,5 @@ pub struct TorznabEndpoint {
     pub url: String,
     pub headers: Option<HashMap<String, String>>,
     pub categories: Vec<i64>,
+    pub timeout_ms: Option<u64>,
 }

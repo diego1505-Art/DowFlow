@@ -11,12 +11,16 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
 from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
+
+from .config import SHUTDOWN_GRACE_SECONDS
 
 LOGGER = logging.getLogger("dowflow.local-server.proxy")
 
@@ -51,6 +55,26 @@ HLS_TYPES = frozenset(
 )
 REWRITE_LIMIT = 4 * 1024 * 1024
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+
+
+class ProxyStreamingResponse(StreamingResponse):
+    """A proxy stream that can be aborted without waiting for the client.
+
+    Starlette's compatibility path for ASGI 2.3 starts a second task that
+    waits for ``http.disconnect``.  On an explicit server shutdown that task
+    can keep uvicorn's graceful wait alive after the upstream reader has been
+    closed.  Uvicorn cancels request tasks on disconnect, which is the ASGI 2.4
+    contract, so this response opts into the direct path.  The proxy's own
+    cancellation still closes the upstream response in ``finally``.
+    """
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") == "http":
+            scope = dict(scope)
+            asgi = dict(scope.get("asgi") or {})
+            asgi["spec_version"] = "2.4"
+            scope["asgi"] = asgi
+        await super().__call__(scope, receive, send)
 
 
 def _loopback_origins(upstream: str) -> list[str]:
@@ -139,9 +163,22 @@ def _response_headers(
 
 
 class ProxyClient:
-    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient | None = None,
+        *,
+        timeout: float = 300.0,
+    ) -> None:
         self._client = client
         self._lock = asyncio.Lock()
+        self._active_responses: set[httpx.Response] = set()
+        self._active_tasks: set[asyncio.Task] = set()
+        self._active_websockets: set[object] = set()
+        self._closing = False
+        # The Streaming Server can spend minutes probing a cold torrent before
+        # it sends the first HLS playlist. Keep that wait bounded, but make the
+        # timeout explicit instead of reporting it as a bad gateway (502).
+        self.timeout = max(0.05, float(timeout))
 
     async def client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -150,16 +187,147 @@ class ProxyClient:
             if self._client is None:
                 self._client = httpx.AsyncClient(
                     follow_redirects=False,
-                    timeout=httpx.Timeout(300.0, connect=5.0),
+                    timeout=httpx.Timeout(
+                        self.timeout, connect=min(5.0, self.timeout)
+                    ),
                 )
         return self._client
 
     async def aclose(self) -> None:
+        await self.close_active()
         if self._client is not None:
             await self._client.aclose()
             self._client = None
 
+    async def close_active(
+        self,
+        grace: float | None = None,
+        abort_clients: Callable[[], None] | None = None,
+    ) -> None:
+        """Stop readers and tasks owned by this proxy.
+
+        Closing the upstream response ends an HLS/segment stream even when the
+        browser keeps its request socket open.  Remaining request tasks are
+        cancelled after a short grace period, and the uvicorn graceful-shutdown
+        deadline is the final hard bound.
+        """
+        self._closing = True
+        responses = list(self._active_responses)
+        LOGGER.info(
+            "Proxy shutdown: %d active response(s), %d active task(s)",
+            len(responses),
+            len(self._active_tasks),
+        )
+        for response in responses:
+            # A slow client can keep a response object readable long after the
+            # upstream socket was closed.  Never let that abort the shutdown
+            # drain before the active request tasks are cancelled.
+            try:
+                await asyncio.wait_for(
+                    self._release_response(response), timeout=0.5
+                )
+            except asyncio.TimeoutError:
+                LOGGER.warning("Timed out closing an active proxy response")
+
+        websockets = list(self._active_websockets)
+        for websocket in websockets:
+            try:
+                await websocket.close(code=1001, reason="serveur en cours d'arrêt")
+            except Exception:
+                pass
+
+        current = asyncio.current_task()
+        tasks = [
+            task
+            for task in self._active_tasks
+            if task is not current and not task.done()
+        ]
+        if tasks:
+            LOGGER.info("Proxy shutdown: cancelling %d request task(s)", len(tasks))
+            await asyncio.sleep(
+                max(0.0, SHUTDOWN_GRACE_SECONDS if grace is None else grace)
+            )
+            # A slow client can be blocked in the ASGI send.  Give the
+            # transport owner a chance to abort it first, so the generator
+            # observes ``_closing`` and completes without an ASGI traceback.
+            if abort_clients is not None:
+                try:
+                    abort_clients()
+                except Exception as exc:
+                    LOGGER.warning("Client connection abort failed: %s", exc)
+            _done, pending = await asyncio.wait(tasks, timeout=0.75)
+            for task in pending:
+                if not task.done():
+                    task.cancel()
+            if pending:
+                try:
+                    # Do not await the cancellation to completion: a task
+                    # blocked in an ASGI send can swallow CancelledError until
+                    # uvicorn's global deadline.  Uvicorn owns the client
+                    # transport; the caller closes it next so drain can finish.
+                    _, still_pending = await asyncio.wait(pending, timeout=1.0)
+                    if still_pending:
+                        LOGGER.warning(
+                            "%d request task(s) still draining after cancellation",
+                            len(still_pending),
+                        )
+                except Exception as exc:
+                    LOGGER.warning("Request task drain failed: %s", exc)
+
+    async def _release_response(self, response: httpx.Response) -> None:
+        self._active_responses.discard(response)
+        try:
+            await response.aclose()
+        except Exception:
+            pass
+
+    async def _stream_response(self, response: httpx.Response):
+        task = asyncio.current_task()
+        if task is not None:
+            self._active_tasks.add(task)
+        try:
+            async for chunk in response.aiter_raw():
+                if self._closing:
+                    break
+                yield chunk
+        finally:
+            if task is not None:
+                self._active_tasks.discard(task)
+            await self._release_response(response)
+
     async def forward(
+        self,
+        request: Request,
+        upstream: str,
+        *,
+        strip_prefix: str = "",
+        public_prefix: str = "",
+        public_base: str,
+        service: str = "",
+        rewrite: bool = True,
+    ) -> Response:
+        if self._closing:
+            return self._proxy_error(
+                503, service, "shutdown", "serveur en cours d'arrêt"
+            )
+        task = asyncio.current_task()
+        if task is not None:
+            self._active_tasks.add(task)
+        try:
+            return await self._forward(
+                request,
+                upstream,
+                strip_prefix=strip_prefix,
+                public_prefix=public_prefix,
+                public_base=public_base,
+                service=service,
+                rewrite=rewrite,
+            )
+        finally:
+            if task is not None:
+                self._active_tasks.discard(task)
+
+    async def _forward(
         self,
         request: Request,
         upstream: str,
@@ -185,6 +353,7 @@ class ProxyClient:
         ]
         content = request.stream() if request.method in BODY_METHODS else None
         client = await self.client()
+        started = time.monotonic()
         try:
             outbound = client.build_request(
                 request.method,
@@ -193,17 +362,24 @@ class ProxyClient:
                 content=content,
             )
             response = await client.send(outbound, stream=True)
+            self._active_responses.add(response)
+        except httpx.TimeoutException as exc:
+            elapsed = time.monotonic() - started
+            LOGGER.warning(
+                "Proxy to %s timed out after %.1fs: %s",
+                service or upstream,
+                elapsed,
+                type(exc).__name__,
+            )
+            return self._proxy_error(
+                504,
+                service,
+                "timeout",
+                f"{type(exc).__name__} après {elapsed:.1f}s (limite {self.timeout:g}s)",
+            )
         except httpx.HTTPError as exc:
             LOGGER.warning("Proxy to %s failed: %s", service or upstream, exc)
-            return JSONResponse(
-                {
-                    "error": "moteur local indisponible",
-                    "service": service or None,
-                    "detail": str(exc),
-                },
-                status_code=502,
-                headers={"Cache-Control": "no-store"},
-            )
+            return self._proxy_error(502, service, "upstream", str(exc))
 
         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         is_hls = content_type in HLS_TYPES or path.lower().endswith(".m3u8")
@@ -214,8 +390,27 @@ class ProxyClient:
             and (content_type in JSON_TYPES or is_hls)
         )
         if should_rewrite:
-            body = await response.aread()
-            await response.aclose()
+            try:
+                body = await response.aread()
+            except httpx.TimeoutException as exc:
+                await self._release_response(response)
+                LOGGER.warning(
+                    "Proxy to %s timed out while reading %s: %s",
+                    service or upstream,
+                    path,
+                    type(exc).__name__,
+                )
+                return self._proxy_error(
+                    504,
+                    service,
+                    "timeout",
+                    f"{type(exc).__name__} pendant la lecture (limite {self.timeout:g}s)",
+                )
+            except httpx.HTTPError as exc:
+                await self._release_response(response)
+                LOGGER.warning("Proxy to %s failed while reading: %s", service or upstream, exc)
+                return self._proxy_error(502, service, "upstream", str(exc))
+            await self._release_response(response)
             if len(body) <= REWRITE_LIMIT:
                 text = body.decode("utf-8", "replace")
                 text = rewrite_public_urls(
@@ -246,16 +441,61 @@ class ProxyClient:
             public_prefix=public_prefix,
         )
         if request.method == "HEAD":
-            await response.aclose()
+            await self._release_response(response)
             return Response(status_code=response.status_code, headers=dict(headers))
-        return StreamingResponse(
-            response.aiter_raw(),
+        return ProxyStreamingResponse(
+            self._stream_response(response),
             status_code=response.status_code,
             headers=dict(headers),
-            background=BackgroundTask(response.aclose),
+            background=BackgroundTask(self._release_response, response),
+        )
+
+    @staticmethod
+    def _proxy_error(
+        status_code: int,
+        service: str,
+        reason: str,
+        detail: str,
+    ) -> JSONResponse:
+        return JSONResponse(
+            {
+                "error": "moteur local indisponible",
+                "service": service or None,
+                "reason": reason,
+                "detail": detail,
+            },
+            status_code=status_code,
+            headers={"Cache-Control": "no-store"},
         )
 
     async def forward_websocket(
+        self,
+        websocket,
+        upstream: str,
+        *,
+        strip_prefix: str = "",
+        service: str = "",
+    ) -> None:
+        if self._closing:
+            await websocket.close(code=1001, reason="serveur en cours d'arrêt")
+            return
+        task = asyncio.current_task()
+        self._active_websockets.add(websocket)
+        if task is not None:
+            self._active_tasks.add(task)
+        try:
+            await self._forward_websocket(
+                websocket,
+                upstream,
+                strip_prefix=strip_prefix,
+                service=service,
+            )
+        finally:
+            self._active_websockets.discard(websocket)
+            if task is not None:
+                self._active_tasks.discard(task)
+
+    async def _forward_websocket(
         self,
         websocket,
         upstream: str,

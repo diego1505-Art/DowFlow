@@ -115,6 +115,36 @@ code { color:#b7d7ff; }
   </div>
 
   <div class="card">
+    <h2>Hash lists DMM</h2>
+    <p class="small">Colle une URL <code>debridmediamanager.com/hashlist#…</code>, son fragment lz-string, le JSON de la liste ou le HTML d'une page publiée. Le contenu reste dans <code>dowflow-sources.db</code> : aucun serveur DMM n'est requis pour rechercher un hash.</p>
+    <textarea id="hashlist-text" placeholder="https://debridmediamanager.com/hashlist#…&#10;ou {&quot;title&quot;:&quot;…&quot;,&quot;torrents&quot;:[…]}"></textarea>
+    <div class="row">
+      <div>
+        <label for="hashlist-key">Clé API DMM (optionnelle, pour hash → IMDb)</label>
+        <input type="password" id="hashlist-key" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
+      </div>
+      <div style="align-self:end">
+        <label style="display:flex;gap:8px;align-items:center;margin:0 0 9px"><input type="checkbox" id="hashlist-enabled" checked style="width:auto"> Activer la source DMM Hashlist</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0 0 9px"><input type="checkbox" id="hashlist-identify" style="width:auto"> Identifier IMDb après import</label>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="hashlist-import" type="button">Importer la hash list</button>
+      <button id="hashlist-identify-button" class="secondary" type="button">Identifier les hashes</button>
+    </div>
+    <div class="row">
+      <div>
+        <label for="hashlist-lists">Listes importées</label>
+        <select id="hashlist-lists"><option value="">—</option></select>
+      </div>
+      <div style="align-self:end">
+        <button id="hashlist-delete" class="danger" type="button">Supprimer cette liste</button>
+      </div>
+    </div>
+    <div id="hashlist-message" class="message"></div>
+  </div>
+
+  <div class="card">
     <div class="topbar">
       <h2 style="margin:0">Sources</h2>
       <div class="spacer"></div>
@@ -130,6 +160,7 @@ code { color:#b7d7ff; }
       <tbody id="sources-body"><tr><td colspan="5" class="small">Chargement…</td></tr></tbody>
     </table>
     <div id="links-output" class="links"></div>
+    <div id="files-output" class="links"></div>
   </div>
 
   <div class="card">
@@ -165,11 +196,15 @@ async function api(path, options) {
   var data = {};
   try { data = await response.json(); } catch (error) { data = {}; }
   if (!response.ok) {
-    throw new Error(data.detail || ('HTTP ' + response.status));
+    var detail = data.detail || ('HTTP ' + response.status);
+    if (detail && typeof detail === 'object') {
+      detail = detail.message || detail.code || JSON.stringify(detail);
+    }
+    throw new Error(detail);
   }
   return data;
 }
-var state = { status: null, sources: [], collections: [], players: {} };
+var state = { status: null, sources: [], collections: [], players: {}, hashlists: [] };
 
 function renderStatus(data) {
   state.status = data;
@@ -180,6 +215,10 @@ function renderStatus(data) {
     'Débrideur : ' + data.provider +
     ' · configurés : ' + ((data.configured_providers || []).join(', ') || 'aucun') +
     ' · ' + (data.stats ? data.stats.sources + ' source(s), ' + data.stats.collections + ' collection(s)' : '');
+  if (data.stats && data.stats.hashlist_items) {
+    document.getElementById('status-text').textContent +=
+      ' · ' + data.stats.hashlist_items + ' hash list (' + data.stats.hashlist_mapped + ' IMDb)';
+  }
 }
 
 function renderLinks(files) {
@@ -267,6 +306,7 @@ function renderSources(sources) {
       '<td>' + item.file_count + ' <span class="small">(' + item.video_count + ' vidéo)</span></td>' +
       '<td>' + item.link_count + '</td>' +
       '<td><div class="actions">' +
+        '<button type="button" class="secondary" data-action="metadata" data-id="' + item.id + '">Fichiers</button>' +
         '<button type="button" data-action="resolve" data-id="' + item.id + '">Débrider</button>' +
         '<button type="button" class="secondary" data-action="add" data-id="' + item.id + '">Collection</button>' +
         '<button type="button" class="danger" data-action="delete" data-id="' + item.id + '">Supprimer</button>' +
@@ -274,6 +314,46 @@ function renderSources(sources) {
     '</tr>';
   }
   body.innerHTML = html;
+}
+
+function formatBytes(value) {
+  var size = Number(value) || 0;
+  if (size <= 0) return '';
+  var units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  var index = 0;
+  while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
+  return size.toFixed(index ? 1 : 0) + ' ' + units[index];
+}
+
+function renderFiles(result) {
+  var box = document.getElementById('files-output');
+  box.textContent = '';
+  var files = (result && result.files) || [];
+  var selected = (result && result.selected) || {};
+  if (!files.length) {
+    box.textContent = 'Aucun fichier retourné par les métadonnées.';
+    return;
+  }
+  for (var i = 0; i < files.length; i += 1) {
+    var file = files[i] || {};
+    var row = document.createElement('div');
+    row.className = 'link-row';
+    var info = document.createElement('div');
+    var path = document.createElement('div');
+    path.className = 'link-path';
+    path.textContent = '#' + file.index + ' · ' + (file.path || 'fichier');
+    var meta = document.createElement('div');
+    meta.className = 'small';
+    var bits = [];
+    if (file.size_bytes) bits.push(formatBytes(file.size_bytes));
+    bits.push(file.is_video ? 'vidéo' : 'non vidéo');
+    if (String(file.index) === String(selected.index)) bits.push('sélectionné');
+    meta.textContent = bits.join(' · ');
+    info.appendChild(path);
+    info.appendChild(meta);
+    row.appendChild(info);
+    box.appendChild(row);
+  }
 }
 
 function renderCollections(collections) {
@@ -301,6 +381,20 @@ function renderCollections(collections) {
   filter.value = selected;
 }
 
+function renderHashlists(lists) {
+  state.hashlists = lists;
+  var select = document.getElementById('hashlist-lists');
+  var selected = select.value;
+  var html = '<option value="">—</option>';
+  for (var i = 0; i < lists.length; i += 1) {
+    var item = lists[i];
+    html += '<option value="' + esc(item.list_key) + '">' +
+      esc(item.title || item.source_url || item.list_key) + ' (' + item.count + ')</option>';
+  }
+  select.innerHTML = html;
+  select.value = selected;
+}
+
 async function refresh() {
   try {
     var status = await api('/api/sources/status');
@@ -316,11 +410,13 @@ async function refresh() {
     var results = await Promise.all([
       api('/api/sources' + query),
       api('/api/collections'),
-      api('/api/player/status')
+      api('/api/player/status'),
+      api('/api/sources/hashlist/lists')
     ]);
     state.players = results[2].players || {};
     renderCollections(results[1].collections || []);
     renderSources(results[0].sources || []);
+    renderHashlists(results[3].lists || []);
     text('sources-message', '');
   } catch (error) {
     text('sources-message', error.message, 'bad');
@@ -372,6 +468,87 @@ document.getElementById('import-button').addEventListener('click', async functio
   }
 });
 
+async function saveHashlistConfig() {
+  var key = document.getElementById('hashlist-key').value.trim();
+  var enabled = document.getElementById('hashlist-enabled').checked;
+  var sources = {enabled: true};
+  if (key) sources.dmm_api_key = key;
+  await api('/api/config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      sources: sources,
+      engines: {local_sources: {dmm_hashlist_enabled: enabled}}
+    })
+  });
+  document.getElementById('hashlist-key').value = '';
+}
+
+document.getElementById('hashlist-import').addEventListener('click', async function () {
+  var textarea = document.getElementById('hashlist-text');
+  if (!textarea.value.trim()) { text('hashlist-message', 'Colle une hash list DMM.', 'bad'); return; }
+  text('hashlist-message', 'Import de la hash list…');
+  try {
+    await saveHashlistConfig();
+    var result = await api('/api/sources/hashlist', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        text: textarea.value,
+        identify: document.getElementById('hashlist-identify').checked
+      })
+    });
+    var message = result.parsed + ' torrent(s), ' + result.imported + ' nouveau(x), ' +
+      result.duplicates + ' doublon(s), ' + result.invalid + ' invalide(s).';
+    if (result.removed) message += ' ' + result.removed + ' obsolète(s) retiré(s).';
+    if (result.identify) {
+      message += result.identify.ok
+        ? ' ' + result.identify.identified + ' IMDb identifié(s).'
+        : ' IMDb : ' + (result.identify.message || result.identify.kind);
+    }
+    text('hashlist-message', message, result.identify && result.identify.ok === false ? 'bad' : '');
+    textarea.value = '';
+    await refresh();
+  } catch (error) {
+    text('hashlist-message', error.message, 'bad');
+  }
+});
+
+document.getElementById('hashlist-delete').addEventListener('click', async function () {
+  var select = document.getElementById('hashlist-lists');
+  var key = select.value;
+  if (!key) { text('hashlist-message', 'Choisis une liste importée.', 'bad'); return; }
+  if (!confirm('Supprimer cette liste et retirer ses hashes de la recherche ?')) return;
+  text('hashlist-message', 'Suppression de la liste…');
+  try {
+    var result = await api('/api/sources/hashlist', {
+      method: 'DELETE',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({list_key: key})
+    });
+    text('hashlist-message', result.deleted + ' hash(s) retiré(s).');
+    await refresh();
+  } catch (error) {
+    text('hashlist-message', error.message, 'bad');
+  }
+});
+
+document.getElementById('hashlist-identify-button').addEventListener('click', async function () {
+  text('hashlist-message', 'Identification IMDb…');
+  try {
+    await saveHashlistConfig();
+    var result = await api('/api/sources/hashlist/identify', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({})
+    });
+    text('hashlist-message', result.identified + ' hash(s) identifié(s) sur ' + result.requested + '.', '');
+    await refresh();
+  } catch (error) {
+    text('hashlist-message', error.message, 'bad');
+  }
+});
+
 document.getElementById('sources-body').addEventListener('click', async function (event) {
   var button = event.target.closest('button[data-action]');
   if (!button) return;
@@ -407,6 +584,20 @@ document.getElementById('sources-body').addEventListener('click', async function
       });
       renderLinks(result.files || []);
       text('sources-message', (result.files || []).length + ' lien(s) vidéo débloqué(s).');
+      button.disabled = false;
+      await refresh();
+      return;
+    }
+    if (action === 'metadata') {
+      button.disabled = true;
+      text('sources-message', 'Récupération des métadonnées BEP-9…');
+      var metadata = await api('/api/sources/' + id + '/metadata', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({})
+      });
+      renderFiles(metadata);
+      text('sources-message', (metadata.files || []).length + ' fichier(s) métadonnée(s).');
       button.disabled = false;
       await refresh();
     }
@@ -449,6 +640,13 @@ document.getElementById('collections-body').addEventListener('click', async func
   }
 });
 
+api('/api/config').then(function (data) {
+  var local = (data.engines || {}).local_sources || {};
+  document.getElementById('hashlist-enabled').checked = !!local.dmm_hashlist_enabled;
+  var sources = data.sources || {};
+  document.getElementById('hashlist-key').placeholder =
+    sources.dmm_configured ? 'clé conservée' : 'optionnelle';
+}).catch(function () {});
 refresh();
 </script>
 </body>

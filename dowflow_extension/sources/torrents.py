@@ -179,12 +179,74 @@ class TorrentParseError(ValueError):
     """A .torrent file is malformed or has no v1 info dictionary."""
 
 
-def _bdecode(data: bytes, position: int = 0, *, top: bool = False, info_span=None):
+MAX_TORRENT_BYTES = 5 * 1024 * 1024
+MAX_TORRENT_FILES = 5_000
+MAX_TORRENT_PATH = 1_024
+_BENCODE_DEPTH = 64
+_BENCODE_LENGTH = re.compile(rb"0|[1-9][0-9]*")
+_SXXE = re.compile(
+    r"(?i)(?:s(\d{1,2})[ ._-]?e(\d{1,3})|(\d{1,2})x(\d{1,3}))"
+)
+
+
+@dataclass(frozen=True)
+class TorrentFile:
+    """One physical file in a torrent, using the BEP-3 file index."""
+
+    index: int
+    path: str
+    size_bytes: int
+    is_video: bool
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "path": self.path,
+            "size_bytes": self.size_bytes,
+            "is_video": self.is_video,
+        }
+
+
+@dataclass(frozen=True)
+class TorrentMetadata:
+    """Parsed v1 metainfo, including the physical file list."""
+
+    infohash: str
+    name: str
+    total_size: int
+    trackers: tuple[str, ...]
+    files: tuple[TorrentFile, ...]
+    magnet_uri: str
+
+    @property
+    def display_name(self) -> str:
+        return self.name or self.infohash
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "infohash": self.infohash,
+            "name": self.display_name,
+            "total_size": self.total_size,
+            "trackers": list(self.trackers),
+            "files": [file.public() for file in self.files],
+        }
+
+
+def _bdecode(
+    data: bytes,
+    position: int = 0,
+    *,
+    top: bool = False,
+    info_span=None,
+    depth: int = 0,
+):
     """Decode one bencoded value and return ``(value, next_position)``.
 
     Only the top-level ``info`` value needs its original byte span because the
     v1 infohash is SHA-1 over exactly those bytes, not over a re-encoding.
     """
+    if depth > _BENCODE_DEPTH:
+        raise TorrentParseError("bencode trop profond")
     if position >= len(data):
         raise TorrentParseError("fichier torrent tronqué")
     marker = data[position : position + 1]
@@ -193,27 +255,33 @@ def _bdecode(data: bytes, position: int = 0, *, top: bool = False, info_span=Non
         if end < 0:
             raise TorrentParseError("entier bencode incomplet")
         raw = data[position + 1 : end]
-        if not re.fullmatch(rb"-?(0|[1-9][0-9]*)", raw):
+        if not raw or len(raw) > 20:
+            raise TorrentParseError("entier bencode invalide")
+        if not re.fullmatch(rb"(0|-?[1-9][0-9]*)", raw):
             raise TorrentParseError("entier bencode invalide")
         return int(raw), end + 1
     if marker in {b"l", b"d"}:
         position += 1
         items: list = []
         result: dict = {}
+        seen_keys: set[bytes] = set()
         while position < len(data) and data[position : position + 1] != b"e":
             if marker == b"l":
-                value, position = _bdecode(data, position)
+                value, position = _bdecode(data, position, depth=depth + 1)
                 items.append(value)
                 continue
-            key, position = _bdecode(data, position)
+            key, position = _bdecode(data, position, depth=depth + 1)
             if not isinstance(key, bytes):
                 raise TorrentParseError("clé bencode non textuelle")
+            if key in seen_keys:
+                raise TorrentParseError("clé bencode dupliquée")
+            seen_keys.add(key)
             value_start = position
             if top and key == b"info" and info_span is not None:
-                value, position = _bdecode(data, position)
+                value, position = _bdecode(data, position, depth=depth + 1)
                 info_span.append((value_start, position))
             else:
-                value, position = _bdecode(data, position)
+                value, position = _bdecode(data, position, depth=depth + 1)
             result[key] = value
         if position >= len(data):
             raise TorrentParseError("dictionnaire bencode incomplet")
@@ -223,41 +291,18 @@ def _bdecode(data: bytes, position: int = 0, *, top: bool = False, info_span=Non
     colon = data.find(b":", position)
     if colon < 0:
         raise TorrentParseError("chaîne bencode invalide")
-    try:
-        length = int(data[position:colon])
-    except ValueError as exc:
-        raise TorrentParseError("longueur bencode invalide") from exc
+    raw_length = data[position:colon]
+    if not raw_length or len(raw_length) > 20:
+        raise TorrentParseError("longueur bencode invalide")
+    if not _BENCODE_LENGTH.fullmatch(raw_length):
+        raise TorrentParseError("longueur bencode invalide")
+    length = int(raw_length)
     if length < 0 or colon + 1 + length > len(data):
         raise TorrentParseError("chaîne bencode tronquée")
     return data[colon + 1 : colon + 1 + length], colon + 1 + length
 
 
-def parse_torrent_bytes(data: bytes) -> TorrentInput:
-    """Extract the v1 infohash, name and trackers from a .torrent file."""
-    if not isinstance(data, (bytes, bytearray)) or not data:
-        raise TorrentParseError("fichier torrent vide")
-    if len(data) > 5 * 1024 * 1024:
-        raise TorrentParseError("fichier torrent trop volumineux")
-    raw = bytes(data)
-    span: list[tuple[int, int]] = []
-    try:
-        decoded, _ = _bdecode(raw, 0, top=True, info_span=span)
-    except (IndexError, RecursionError) as exc:
-        raise TorrentParseError("fichier torrent illisible") from exc
-    if not isinstance(decoded, dict):
-        raise TorrentParseError("racine torrent invalide")
-    info = decoded.get(b"info")
-    if not isinstance(info, dict):
-        raise TorrentParseError("dictionnaire info absent")
-    if len(span) != 1:
-        raise TorrentParseError("span info torrent invalide")
-    infohash = hashlib.sha1(raw[span[0][0] : span[0][1]]).hexdigest()
-    name = info.get(b"name")
-    display_name = (
-        name.decode("utf-8", "replace").strip()[:500]
-        if isinstance(name, bytes)
-        else ""
-    )
+def _torrent_trackers(decoded: dict) -> tuple[str, ...]:
     trackers: list[str] = []
     candidates = [decoded.get(b"announce")]
     announce_list = decoded.get(b"announce-list")
@@ -271,14 +316,201 @@ def parse_torrent_bytes(data: bytes) -> TorrentInput:
         tracker = candidate.decode("utf-8", "replace").strip()
         if tracker.startswith(("http://", "https://", "udp://")) and tracker not in trackers:
             trackers.append(tracker[:2000])
-    parameters = []
-    if display_name:
+    return tuple(trackers)
+
+
+def _torrent_path(value: object) -> str:
+    """Join the path components exactly as BEP-3 declares them."""
+    if not isinstance(value, list):
+        return ""
+    parts: list[str] = []
+    for part in value:
+        if not isinstance(part, bytes):
+            continue
+        text = part.decode("utf-8", "replace").replace("\\", "/").strip()
+        if text:
+            parts.append(text)
+    return "/".join(parts)[:MAX_TORRENT_PATH]
+
+
+def parse_torrent_metadata(data: bytes) -> TorrentMetadata:
+    """Parse a v1 .torrent into infohash, name, trackers and physical files.
+
+    The infohash remains SHA-1 over the exact bytes of the ``info`` value.  File
+    indexes are the original BEP-3 list indexes, so they can be handed to the
+    Stremio Streaming Server unchanged.
+    """
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise TorrentParseError("fichier torrent vide")
+    if len(data) > MAX_TORRENT_BYTES:
+        raise TorrentParseError("fichier torrent trop volumineux")
+    raw = bytes(data)
+    span: list[tuple[int, int]] = []
+    try:
+        decoded, end = _bdecode(raw, 0, top=True, info_span=span)
+    except (IndexError, RecursionError) as exc:
+        raise TorrentParseError("fichier torrent illisible") from exc
+    if end != len(raw):
+        raise TorrentParseError("octets après le torrent")
+    if not isinstance(decoded, dict):
+        raise TorrentParseError("racine torrent invalide")
+    info = decoded.get(b"info")
+    if not isinstance(info, dict):
+        raise TorrentParseError("dictionnaire info absent")
+    if len(span) != 1:
+        raise TorrentParseError("span info torrent invalide")
+    infohash = hashlib.sha1(raw[span[0][0] : span[0][1]]).hexdigest()
+    name_value = info.get(b"name")
+    name = (
+        name_value.decode("utf-8", "replace").strip()[:500]
+        if isinstance(name_value, bytes)
+        else ""
+    )
+    display_name = name or infohash
+
+    files: list[TorrentFile] = []
+    raw_files = info.get(b"files")
+    if raw_files is not None:
+        if not isinstance(raw_files, list):
+            raise TorrentParseError("liste de fichiers torrent invalide")
+        if len(raw_files) > MAX_TORRENT_FILES:
+            raise TorrentParseError("trop de fichiers dans le torrent")
+        for index, entry in enumerate(raw_files):
+            if not isinstance(entry, dict):
+                continue
+            size = entry.get(b"length")
+            if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                continue
+            path = _torrent_path(entry.get(b"path"))
+            if not path:
+                continue
+            files.append(
+                TorrentFile(
+                    index=index,
+                    path=path,
+                    size_bytes=size,
+                    is_video=is_video_path(path),
+                )
+            )
+    else:
+        size = info.get(b"length")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise TorrentParseError("taille du fichier torrent absente")
+        files.append(
+            TorrentFile(
+                index=0,
+                path=display_name[:MAX_TORRENT_PATH],
+                size_bytes=size,
+                is_video=is_video_path(display_name),
+            )
+        )
+    if not files:
+        raise TorrentParseError("aucun fichier valide dans le torrent")
+
+    trackers = _torrent_trackers(decoded)
+    parameters: list[tuple[str, str]] = []
+    if display_name != infohash:
         parameters.append(("dn", display_name))
     parameters.extend(("tr", tracker) for tracker in trackers)
     magnet = f"magnet:?xt=urn:btih:{infohash}"
     if parameters:
         magnet += "&" + urlencode(parameters)
-    return TorrentInput("magnet", magnet, infohash)
+    return TorrentMetadata(
+        infohash=infohash,
+        name=display_name,
+        total_size=sum(file.size_bytes for file in files),
+        trackers=trackers,
+        files=tuple(files),
+        magnet_uri=magnet,
+    )
+
+
+def parse_torrent_bytes(data: bytes) -> TorrentInput:
+    """Extract the v1 infohash, name and trackers from a .torrent file."""
+    metadata = parse_torrent_metadata(data)
+    return TorrentInput("magnet", metadata.magnet_uri, metadata.infohash)
+
+
+def _file_view(file: TorrentFile | dict[str, Any]) -> dict[str, Any] | None:
+    if isinstance(file, TorrentFile):
+        return file.public()
+    if not isinstance(file, dict):
+        return None
+    try:
+        index = int(file.get("index", file.get("file_index", -1)))
+        size = int(file.get("size_bytes", file.get("size", 0)))
+    except (TypeError, ValueError):
+        return None
+    path = str(file.get("path") or "").strip()[:MAX_TORRENT_PATH]
+    if index < 0 or not path:
+        return None
+    return {
+        "index": index,
+        "path": path,
+        "size_bytes": max(0, size),
+        "is_video": bool(file.get("is_video", is_video_path(path))),
+    }
+
+
+def _basename(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _file_hint(path: str) -> tuple[int, int] | None:
+    match = _SXXE.search(_basename(path))
+    if match is None:
+        return None
+    season = match.group(1) or match.group(3)
+    episode = match.group(2) or match.group(4)
+    if season is None or episode is None:
+        return None
+    return int(season), int(episode)
+
+
+def select_torrent_file(
+    files: list[TorrentFile] | tuple[TorrentFile, ...] | list[dict[str, Any]],
+    *,
+    season: int | None = None,
+    episode: int | None = None,
+    filename: str = "",
+    file_index: int | None = None,
+) -> dict[str, Any] | None:
+    """Choose one video file, never a subtitle/sample/readme.
+
+    An explicit ``file_index`` wins only when it points at a video.  Filename
+    and season/episode matches come next, then the largest video file.  The
+    returned ``index`` is directly usable as Stremio ``fileIdx``.
+    """
+    normalized = [view for file in files if (view := _file_view(file)) is not None]
+    videos = [file for file in normalized if file["is_video"]]
+    if not videos:
+        return None
+
+    if file_index is not None:
+        try:
+            requested = int(file_index)
+        except (TypeError, ValueError):
+            requested = -1
+        for file in videos:
+            if file["index"] == requested:
+                return {**file, "reason": "requested"}
+
+    wanted = (filename or "").strip().casefold()
+    if wanted:
+        for file in videos:
+            if _basename(file["path"]).casefold() == wanted:
+                return {**file, "reason": "filename"}
+
+    if season is not None and episode is not None:
+        for file in videos:
+            if _file_hint(file["path"]) == (int(season), int(episode)):
+                return {**file, "reason": "season_episode"}
+
+    largest = videos[0]
+    for file in videos[1:]:
+        if file["size_bytes"] > largest["size_bytes"]:
+            largest = file
+    return {**largest, "reason": "largest_video"}
 
 
 def is_video_path(path: str) -> bool:
@@ -302,7 +534,9 @@ def is_video_path(path: str) -> bool:
 
 __all__ = [
     "SHA1_REGEX",
+    "TorrentFile",
     "TorrentInput",
+    "TorrentMetadata",
     "TorrentParseError",
     "display_name_from_magnet",
     "extract_hashes",
@@ -312,6 +546,8 @@ __all__ = [
     "magnet_from_hash",
     "normalize_btih",
     "parse_torrent_bytes",
+    "parse_torrent_metadata",
+    "select_torrent_file",
     "normalize_hash",
     "to_magnet_uri",
 ]

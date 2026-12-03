@@ -147,6 +147,7 @@ def test_worker_error_is_reported_without_crash() -> None:
     error, status = asyncio.run(scenario())
     assert error.kind == "worker_error"
     assert error.code == "refused"
+    assert error.status == 500
     assert status["state"] == "running"
 
 
@@ -165,6 +166,25 @@ def test_mismatched_id_invalidates_the_process() -> None:
     error, status = asyncio.run(scenario())
     assert error.kind == "invalid_response"
     assert status["state"] == "stopped"
+
+
+def test_large_single_line_response_is_read() -> None:
+    """Real Torrentio answers exceed asyncio's default 64 KiB line limit."""
+
+    async def scenario():
+        broker = SourceBroker(command=command())
+        try:
+            answer = await broker.request({"op": "search", "source": "huge"})
+            await broker.ping()
+            return answer, broker.status()
+        finally:
+            await broker.aclose()
+
+    answer, status = asyncio.run(scenario())
+    assert answer["ok"] is True
+    assert len(answer["streams"][0]["name"]) == 200_000
+    assert status["state"] == "running"
+    assert status["restarts"] == 0
 
 
 def test_missing_binary_is_unavailable(tmp_path) -> None:
@@ -230,12 +250,14 @@ def test_close_is_idempotent_and_leaves_no_process() -> None:
     assert status["pid"] is None
 
 
-def test_redact_hides_query_secrets() -> None:
-    text = redact("http://host/api?apikey=TOPSECRET&t=1 token=abc")
+def test_redact_hides_query_and_json_secrets() -> None:
+    text = redact('http://host/api?apikey=TOPSECRET&t=1 token=abc {"api_key":"JSONSECRET"}')
     assert "TOPSECRET" not in text
     assert "abc" not in text
     assert "apikey=***" in text
     assert "token=***" in text
+    assert "JSONSECRET" not in text
+    assert '"api_key":"***"' in text
 
 
 def test_find_worker_binary_prefers_explicit_env(monkeypatch, tmp_path) -> None:

@@ -6,7 +6,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     parser,
-    scrapers::{ScrapedStream, SearchMeta, StreamFile},
+    scrapers::{ScrapeFailure, ScrapeOutcome, ScrapedStream, SearchMeta, StreamFile},
     state::KeywordFilterCache,
 };
 
@@ -19,26 +19,29 @@ pub async fn scrape_search(
     season: Option<i32>,
     episode: Option<i32>,
     keyword_filters: &KeywordFilterCache,
-) -> Vec<ScrapedStream> {
+) -> Result<Vec<ScrapedStream>, ScrapeFailure> {
     let resp = client
         .post(format!("{base_url}/dmm/search"))
         .timeout(std::time::Duration::from_secs(10))
         .json(&json!({"queryText": meta.title}))
         .send()
-        .await;
-
-    let raw_items = match resp {
-        Ok(r) => parse_json_array(r).await,
-        Err(e) => {
+        .await
+        .map_err(|e| {
             tracing::debug!(
                 error_kind = crate::util::http::transport_error_kind(&e),
                 "zilean /dmm/search request error: {e}"
             );
-            vec![]
-        }
-    };
+            ScrapeFailure::transport("zilean /dmm/search", &e)
+        })?;
 
-    process_items(raw_items, media_type, season, episode, keyword_filters).await
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ScrapeFailure::http("zilean /dmm/search", status.as_u16()));
+    }
+
+    let raw_items = parse_json_array(resp, "zilean /dmm/search").await?;
+
+    Ok(process_items(raw_items, media_type, season, episode, keyword_filters).await)
 }
 
 /// GET /dmm/filtered — structured movie/series lookup.
@@ -50,7 +53,7 @@ pub async fn scrape_filtered(
     season: Option<i32>,
     episode: Option<i32>,
     keyword_filters: &KeywordFilterCache,
-) -> Vec<ScrapedStream> {
+) -> Result<Vec<ScrapedStream>, ScrapeFailure> {
     let mut filter_params: Vec<(&str, String)> = vec![("Query", meta.title.clone())];
     if media_type == "movie" {
         if let Some(y) = meta.year {
@@ -70,20 +73,23 @@ pub async fn scrape_filtered(
         .timeout(std::time::Duration::from_secs(10))
         .query(&filter_params)
         .send()
-        .await;
-
-    let raw_items = match resp {
-        Ok(r) => parse_json_array(r).await,
-        Err(e) => {
+        .await
+        .map_err(|e| {
             tracing::debug!(
                 error_kind = crate::util::http::transport_error_kind(&e),
                 "zilean /dmm/filtered request error: {e}"
             );
-            vec![]
-        }
-    };
+            ScrapeFailure::transport("zilean /dmm/filtered", &e)
+        })?;
 
-    process_items(raw_items, media_type, season, episode, keyword_filters).await
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ScrapeFailure::http("zilean /dmm/filtered", status.as_u16()));
+    }
+
+    let raw_items = parse_json_array(resp, "zilean /dmm/filtered").await?;
+
+    Ok(process_items(raw_items, media_type, season, episode, keyword_filters).await)
 }
 
 pub async fn scrape(
@@ -94,7 +100,7 @@ pub async fn scrape(
     season: Option<i32>,
     episode: Option<i32>,
     keyword_filters: &KeywordFilterCache,
-) -> Vec<ScrapedStream> {
+) -> Result<ScrapeOutcome, ScrapeFailure> {
     let (search, filtered) = tokio::join!(
         scrape_search(
             client,
@@ -115,31 +121,49 @@ pub async fn scrape(
             keyword_filters
         ),
     );
-    let mut seen = std::collections::HashSet::new();
-    search
-        .into_iter()
-        .chain(filtered)
-        .filter(|s| seen.insert(s.info_hash.clone()))
-        .collect()
+    match (search, filtered) {
+        (Ok(search), Ok(filtered)) => {
+            let mut seen = std::collections::HashSet::new();
+            Ok(ScrapeOutcome::streams(
+                search
+                    .into_iter()
+                    .chain(filtered)
+                    .filter(|s| seen.insert(s.info_hash.clone()))
+                    .collect(),
+            ))
+        }
+        // One route being down is a warning, not a source failure: the other
+        // route still returned a trustworthy answer.
+        (Ok(streams), Err(warning)) | (Err(warning), Ok(streams)) => Ok(ScrapeOutcome {
+            streams,
+            warning: Some(warning),
+            indexers: vec![],
+        }),
+        // Both routes failed: report the explicit server error first, so a
+        // broken Zilean is never mistaken for "no results".
+        (Err(first), Err(second)) => Err(if first.http_status.is_some() {
+            first
+        } else {
+            second
+        }),
+    }
 }
 
-async fn parse_json_array(resp: reqwest::Response) -> Vec<Value> {
-    match resp.text().await {
-        Ok(body) => match serde_json::from_str::<Vec<Value>>(&body) {
-            Ok(items) => items,
-            Err(e) => {
-                tracing::debug!(
-                    "zilean response parse error: {e} — body: {}",
-                    body.chars().take(500).collect::<String>()
-                );
-                vec![]
-            }
-        },
-        Err(e) => {
-            tracing::debug!("zilean response body error: {e}");
-            vec![]
-        }
-    }
+async fn parse_json_array(
+    resp: reqwest::Response,
+    source: &str,
+) -> Result<Vec<Value>, ScrapeFailure> {
+    let body = resp.text().await.map_err(|e| {
+        tracing::debug!("zilean response body error: {e}");
+        ScrapeFailure::invalid(source, e)
+    })?;
+    serde_json::from_str::<Vec<Value>>(&body).map_err(|e| {
+        tracing::debug!(
+            "zilean response parse error: {e} — body: {}",
+            body.chars().take(500).collect::<String>()
+        );
+        ScrapeFailure::invalid(source, e)
+    })
 }
 
 /// Deterministic fixture entry point. Mirrors `process_items` without the

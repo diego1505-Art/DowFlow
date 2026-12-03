@@ -5,7 +5,14 @@ The magnet parser and Debrid request flows are AGPL-3.0-only adaptations; see
 schema.
 """
 
-from .manager import SourceManager
+from .manager import HashlistIdentifyError, SourceManager
+from .hashlists import (
+    Hashlist,
+    HashlistError,
+    HashlistStoredError,
+    HashlistTorrent,
+    parse_hashlist,
+)
 from .providers import (
     AllDebridProvider,
     DebridError,
@@ -27,17 +34,26 @@ from .store import (
 )
 from .torrents import (
     TorrentInput,
+    TorrentFile,
+    TorrentMetadata,
     extract_hashes,
     extract_torrent_inputs,
     normalize_hash,
+    parse_torrent_bytes,
+    parse_torrent_metadata,
+    select_torrent_file,
     to_magnet_uri,
 )
-
 __all__ = [
     "AllDebridProvider",
     "DebridError",
     "DebridPending",
     "DebridProvider",
+    "Hashlist",
+    "HashlistError",
+    "HashlistIdentifyError",
+    "HashlistStoredError",
+    "HashlistTorrent",
     "DebridResolution",
     "RealDebridProvider",
     "ResolvedFile",
@@ -50,9 +66,15 @@ __all__ = [
     "SourceValidationError",
     "TorBoxProvider",
     "TorrentInput",
+    "TorrentFile",
+    "TorrentMetadata",
     "build_provider",
     "extract_hashes",
     "extract_torrent_inputs",
     "normalize_hash",
+    "parse_hashlist",
+    "parse_torrent_bytes",
+    "parse_torrent_metadata",
+    "select_torrent_file",
     "to_magnet_uri",
 ]

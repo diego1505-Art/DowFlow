@@ -13,6 +13,10 @@ Files copied or reduced from `backend/`:
 - `src/parser/series_identity.rs`
 - `src/ptt/*.rs`
 - `resources/json/countries.json`
+- `src/metadata.rs` — reduced, rewritten BEP-3/BEP-9/BEP-10 metadata exchange
+  and file selection. It follows the ideas of `backend/src/demagnetize.rs`,
+  `backend/src/scrapers/torrent_metadata.rs` and
+  `backend/src/providers/file_selection.rs`, without copying those modules.
 
 Files created as compatibility shims, not copied from upstream:
 
@@ -23,6 +27,23 @@ Files created as compatibility shims, not copied from upstream:
 - `src/scrapers/common.rs` — `build_series_files` extracted from `prowlarr.rs`.
 - `src/scrapers/mod.rs` — `ScrapedStream`, `SearchMeta` and `StreamFile` without `AppState`.
 - `src/protocol.rs` — JSON-lines worker, no upstream equivalent.
+
+Metadata adaptation (A5):
+
+- upstream `demagnetize.rs` is ~1 042 lines and uses its own DHT/peer state;
+  DowFlow keeps only Mainline peer discovery, bounded BEP-10 negotiation,
+  16 KiB BEP-9 pieces and a 16 MiB metadata ceiling;
+- upstream `torrent_metadata.rs` depends on `lava_torrent` and stores the file
+  list in PostgreSQL; DowFlow parses only the v1 info dictionary and persists
+  the list in the existing additive SQLite store;
+- upstream `file_selection.rs` supplies the deterministic PTT-based
+  season/episode precedence; DowFlow reuses its own PTT parser and implements
+  the same small selection rules locally;
+- no proxy, PostgreSQL, Redis, tracker request or media download is imported.
+
+New A5 dependencies: `mainline` 7 (MIT), `futures` 0.3 (MIT/Apache-2.0) and
+`sha1` 0.11 (MIT/Apache-2.0). The existing MIT notice remains applicable to the
+adapted MediaFusion logic.
 
 Imports removed from the vendored scrapers:
 

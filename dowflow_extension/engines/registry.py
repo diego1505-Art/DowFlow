@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 from ..delivery.config import EngineConfig, EnginesConfig
@@ -78,6 +79,7 @@ def build_registry(
     *,
     comet_fallback_url: str = "",
     comet_fallback_timeout: float = 25.0,
+    sources_db_path: str = "",
 ) -> EngineRegistry:
     engines: dict[str, StremioEngine] = {}
     for engine_id, engine_class in ENGINE_CLASSES.items():
@@ -96,5 +98,8 @@ def build_registry(
         engines[engine_id] = engine_class(engine_config)
     # The MediaFusion worker is not a Stremio HTTP addon: it keeps the same
     # UnifiedSearch contract but owns a local Rust process instead of a URL.
-    engines["local_sources"] = LocalSourceEngine(config.local_sources)
+    local_config = config.local_sources
+    if sources_db_path and not local_config.dmm_hashlist_db:
+        local_config = replace(local_config, dmm_hashlist_db=sources_db_path)
+    engines["local_sources"] = LocalSourceEngine(local_config)
     return EngineRegistry(engines)

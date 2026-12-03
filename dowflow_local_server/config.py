@@ -7,6 +7,7 @@ them.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,7 +18,30 @@ DEFAULT_PUBLIC_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
 
 ADDON_PREFIX = "/addon"
 STREMIO_PREFIX = "/stremio"
-STREMIO_BUILD_DIR = ROOT / "films" / "stremio-web" / "build"
+
+
+def _stremio_build_dir() -> Path:
+    """The Stremio bundle: the fork's build, or the copy bundled by PyInstaller.
+
+    In a packaged build ``__file__`` lives in ``_internal/dowflow_local_server``
+    and the spec stores the web app under ``_internal/stremio/build``, so the
+    same relative lookup works for source and frozen runs.  An explicit
+    ``DOWFLOW_STREMIO_BUILD_DIR`` keeps a custom checkout usable.
+    """
+    configured = os.environ.get("DOWFLOW_STREMIO_BUILD_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    candidates = (
+        ROOT / "films" / "stremio-web" / "build",
+        ROOT / "stremio" / "build",
+    )
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return candidates[0]
+
+
+STREMIO_BUILD_DIR = _stremio_build_dir()
 STREAMING_SERVER_URL = "http://127.0.0.1:11470"
 STREAMING_SERVER_WS = "ws://127.0.0.1:11470"
 

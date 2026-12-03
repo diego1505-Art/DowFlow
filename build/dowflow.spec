@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 # The spec lives in build/. PROJECT_ROOT is the repository checkout so that
 # templates, static assets and the temporary app_scope profile keep their
@@ -46,6 +46,9 @@ hiddenimports = [
     "dowflow_local_server.services",
     "dowflow_local_server.stremio",
 ]
+# The local server imports the addon inside a function, so PyInstaller's static
+# analysis cannot see it: without these modules a packaged /addon answered 500.
+hiddenimports += collect_submodules("dowflow_extension")
 if BUILD_SCOPE in {"all", "music"}:
     hiddenimports.append("music")
 
@@ -94,6 +97,24 @@ if os.environ.get("DOWFLOW_EMBED_PORTABLE_DATA") == "1":
 for source, target in portable_files:
     if source.is_file():
         datas.append((str(source), target))
+
+# Movies / Series: the prebuilt Stremio fork is served by the local server,
+# so the packaged application needs it exactly like a source checkout.  The
+# renderer is a static bundle; no Node.js toolchain ships with DowFlow.
+stremio_build = Path(
+    os.environ.get(
+        "DOWFLOW_STREMIO_BUILD_DIR",
+        PROJECT_ROOT / "films" / "stremio-web" / "build",
+    )
+)
+if BUILD_SCOPE in {"all", "film"}:
+    if not (stremio_build / "index.html").is_file():
+        raise SystemExit(
+            "The Stremio bundle is missing: build it with "
+            "`python scripts/build_stremio_fork.py` before packaging "
+            f"(looked in {stremio_build})."
+        )
+    datas.append((str(stremio_build), "stremio/build"))
 
 a = Analysis(
     [str(PROJECT_ROOT / "launcher.py")],

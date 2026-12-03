@@ -1,0 +1,23 @@
+DowFlow's Stremio fork — provenance and notices
+
+Upstream project: Stremio Web
+  https://github.com/Stremio/stremio-web
+  commit a7e8823471c5e753d13385cdc444f1de026423c2
+  ("Localize playback errors (#1563)", branch development)
+
+License: GNU General Public License v2.0. The upstream license text is
+reproduced verbatim in LICENSE.md and applies to this fork as a whole.
+
+Modifications: Copyright (C) 2026 DowFlow. DowFlow changes the upstream web
+application so that it can be served by the local DowFlow server on
+127.0.0.1:8765 (single origin for the app, the addon and the Streaming
+Server), installs its own addon in the profile, shares the film library with
+the DowFlow backend, and ships a reduced interface. The exact modifications
+are the patch series in patches/; nothing else in the upstream source is
+changed.
+
+The patch is distributed under the same GPL-2.0 terms as the upstream work.
+There is no warranty, as stated by that license.
+
+The build output (build/) and node_modules/ are generated locally and are not
+part of this repository.

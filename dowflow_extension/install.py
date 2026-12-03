@@ -21,56 +21,74 @@ from .settings import ROOT, load_settings
 COMET_ADDON_ID = "stremio.comet.fast"
 
 
-def install(
-    profile_path: Path,
-    manifest_url: str,
-    keep_comet: bool = False,
-) -> tuple[bool, bool]:
+def _read_profile(profile_path: Path) -> dict:
+    """Load the Stremio profile, or start an empty one for a fresh install."""
     if not profile_path.is_file():
-        raise FileNotFoundError(profile_path)
-
-    response = httpx.get(manifest_url, timeout=15.0)
-    response.raise_for_status()
-    manifest = response.json()
-    if not isinstance(manifest, dict) or manifest.get("id") != ADDON_ID:
-        raise RuntimeError(f"unexpected manifest from {manifest_url}: {manifest!r}")
-
+        return {"profile": {"addons": []}}
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    addons = profile.setdefault("profile", {}).setdefault("addons", [])
+    if not isinstance(profile, dict):
+        raise RuntimeError(f"{profile_path} is not a Stremio profile")
+    return profile
+
+
+def _addons(profile: dict) -> list:
+    block = profile.setdefault("profile", {})
+    if not isinstance(block, dict):
+        raise RuntimeError("profile is not an object")
+    addons = block.setdefault("addons", [])
     if not isinstance(addons, list):
         raise RuntimeError("profile.addons is not a list")
+    return addons
 
-    remove_ids = {ADDON_ID}
-    if not keep_comet:
-        remove_ids.add(COMET_ADDON_ID)
 
-    positions = [
-        index
-        for index, addon in enumerate(addons)
-        if isinstance(addon, dict)
-        and (addon.get("manifest") or {}).get("id") in remove_ids
-    ]
-    insert_at = positions[0] if positions else len(addons)
-    remaining = [
-        addon
-        for addon in addons
-        if not (
-            isinstance(addon, dict)
-            and (addon.get("manifest") or {}).get("id") in remove_ids
-        )
-    ]
-    descriptor = {
+def _descriptor(manifest: dict, manifest_url: str) -> dict:
+    return {
         "manifest": manifest,
         "transportUrl": manifest_url,
         "flags": {"official": False, "protected": False},
     }
-    remaining.insert(min(insert_at, len(remaining)), descriptor)
-    profile["profile"]["addons"] = remaining
 
-    backup = profile_path.with_name(
-        f"{profile_path.name}.dowflow-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+
+def _manifest_id(addon: object) -> str:
+    if not isinstance(addon, dict):
+        return ""
+    return str((addon.get("manifest") or {}).get("id") or "")
+
+
+def _upsert(addons: list, manifest: dict, manifest_url: str, keep_comet: bool) -> tuple[bool, bool]:
+    """Replace every DowFlow descriptor by exactly one at ``manifest_url``.
+
+    Returns ``(comet_removed, changed)``.  The comparison is made on the whole
+    addon list, so a second call on an already migrated profile writes nothing:
+    the migration is idempotent and never grows duplicate entries.
+    """
+    remove_ids = {ADDON_ID} if keep_comet else {ADDON_ID, COMET_ADDON_ID}
+    removed_comet = not keep_comet and any(
+        _manifest_id(addon) == COMET_ADDON_ID for addon in addons
     )
-    shutil.copy2(profile_path, backup)
+    before = json.dumps(addons, sort_keys=True, ensure_ascii=False)
+    positions = [
+        index
+        for index, addon in enumerate(addons)
+        if _manifest_id(addon) in remove_ids
+    ]
+    insert_at = positions[0] if positions else len(addons)
+    remaining = [
+        addon for addon in addons if _manifest_id(addon) not in remove_ids
+    ]
+    remaining.insert(min(insert_at, len(remaining)), _descriptor(manifest, manifest_url))
+    addons[:] = remaining
+    changed = json.dumps(addons, sort_keys=True, ensure_ascii=False) != before
+    return removed_comet, changed
+
+
+def _write_profile(profile_path: Path, profile: dict) -> None:
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    if profile_path.is_file():
+        backup = profile_path.with_name(
+            f"{profile_path.name}.dowflow-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+        )
+        shutil.copy2(profile_path, backup)
 
     temporary = profile_path.with_name(f"{profile_path.name}.dowflow-tmp")
     temporary.write_text(
@@ -78,7 +96,59 @@ def install(
         encoding="utf-8",
     )
     os.replace(temporary, profile_path)
-    return (COMET_ADDON_ID in remove_ids, True)
+
+
+def install(
+    profile_path: Path,
+    manifest_url: str,
+    keep_comet: bool = False,
+) -> tuple[bool, bool]:
+    """Install (or repair) the addon descriptor in the Stremio profile.
+
+    A missing profile is created: a fresh DowFlow install has no
+    ``film-library.json`` yet, and asking the user to produce one first made
+    the install button fail with a 500.
+    """
+    response = httpx.get(manifest_url, timeout=15.0)
+    response.raise_for_status()
+    manifest = response.json()
+    if not isinstance(manifest, dict) or manifest.get("id") != ADDON_ID:
+        raise RuntimeError(f"unexpected manifest from {manifest_url}: {manifest!r}")
+
+    profile = _read_profile(profile_path)
+    addons = _addons(profile)
+    removed_comet, changed = _upsert(addons, manifest, manifest_url, keep_comet)
+    if changed:
+        _write_profile(profile_path, profile)
+    return (removed_comet, True)
+
+
+def migrate(
+    profile_path: Path,
+    manifest_url: str,
+    manifest: dict,
+    keep_comet: bool = True,
+) -> bool:
+    """Move an existing addon entry to the URL currently served.
+
+    The old standalone addon listened on 8090, which central mode never starts:
+    a profile installed before P2.2 kept an unreachable transport and Stremio
+    answered "No addons were requested for streams!".  The manifest is passed
+    in memory, so this runs at startup without any network request.
+    """
+    if not profile_path.is_file():
+        return False
+    try:
+        profile = _read_profile(profile_path)
+        addons = _addons(profile)
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if not any(_manifest_id(addon) == ADDON_ID for addon in addons):
+        return False
+    _removed, changed = _upsert(addons, manifest, manifest_url, keep_comet)
+    if changed:
+        _write_profile(profile_path, profile)
+    return changed
 
 
 def addon_state(profile_path: Path, manifest_url: str = "") -> dict:

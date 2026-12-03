@@ -169,6 +169,7 @@ def _default_extension_app(port: int):
     from dataclasses import replace
 
     from dowflow_extension.app import create_app
+    from dowflow_extension.install import migrate as migrate_addon
     from dowflow_extension.settings import load_settings
 
     settings = replace(
@@ -177,7 +178,17 @@ def _default_extension_app(port: int):
         port=port,
         base_path=ADDON_PREFIX,
     )
-    return create_app(settings)
+    application = create_app(settings)
+    # A profile written before the central entry point still points the addon
+    # at the standalone 8090 port.  Repair it once, before Stremio is served.
+    try:
+        if migrate_addon(
+            settings.profile_path, settings.manifest_url, application.state.manifest
+        ):
+            LOGGER.info("Stremio profile addon moved to %s", settings.manifest_url)
+    except Exception as exc:  # a broken profile must not stop the server
+        LOGGER.warning("Stremio profile migration failed: %s", exc)
+    return application
 
 
 async def _forward_engine(request: Request, target, path: str):

@@ -46,6 +46,16 @@ def main() -> None:
     settings = load_settings()
     from .app import app as application
 
+    # Move a profile written for the old standalone port to the URL this
+    # instance really serves, before Stremio asks it for addons.
+    try:
+        from .install import migrate
+
+        if migrate(settings.profile_path, settings.manifest_url, application.state.manifest):
+            print(f"[addon] profil Stremio migré vers {settings.manifest_url}", flush=True)
+    except Exception as error:  # never stop the addon because of the profile
+        print(f"[addon] migration du profil impossible : {error}", flush=True)
+
     threading.Thread(
         target=_start_enabled_engines,
         args=(application,),

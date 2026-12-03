@@ -7,6 +7,7 @@ from typing import Any
 
 from ..delivery.config import EngineConfig, EnginesConfig
 from .adapters import ENGINE_CLASSES
+from .local_sources import LocalSourceEngine
 from .stremio import StremioEngine
 
 
@@ -93,4 +94,7 @@ def build_registry(
                     max_results=engine_config.max_results,
                 )
         engines[engine_id] = engine_class(engine_config)
+    # The MediaFusion worker is not a Stremio HTTP addon: it keeps the same
+    # UnifiedSearch contract but owns a local Rust process instead of a URL.
+    engines["local_sources"] = LocalSourceEngine(config.local_sources)
     return EngineRegistry(engines)

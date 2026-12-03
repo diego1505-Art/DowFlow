@@ -1128,6 +1128,13 @@ def create_app(
         configuration.preferences,
         reliability=app.state.reliability,
     )
+
+    async def _close_engines() -> None:
+        # The Rust worker has no listener: it must be shut down explicitly so
+        # that no child process survives DowFlow.
+        await app.state.engines.aclose()
+
+    app.router.add_event_handler("shutdown", _close_engines)
     app.state.metadata_cache = TTLCache(
         "metadata",
         max_entries=128,

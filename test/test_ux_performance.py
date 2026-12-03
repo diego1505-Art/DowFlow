@@ -273,6 +273,7 @@ def test_engines_api_and_origin_guard(tmp_path: Path) -> None:
         "loostream",
         "keyless",
         "mediafusion",
+        "local_sources",
     }
     for engine in payload["engines"]:
         assert "last_error" in engine

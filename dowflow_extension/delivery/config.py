@@ -435,8 +435,123 @@ class EngineConfig:
 
 
 @dataclass(frozen=True)
+class LocalSourcesConfig:
+    """MediaFusion worker and the three sources it can scrape.
+
+    Everything is opt-in: a default configuration starts no Rust process and
+    changes nothing for the existing engines.  ``worker_path`` is empty by
+    default, which means "discover the release binary in tools/ or in the
+    packaged resources".
+    """
+
+    enabled: bool = False
+    worker_path: str = ""
+    torrentio_enabled: bool = False
+    torrentio_url: str = "https://torrentio.strem.fun"
+    zilean_enabled: bool = False
+    zilean_url: str = "https://zilean.elfhosted.com"
+    torznab_enabled: bool = False
+    torznab_url: str = ""
+    torznab_name: str = "Torznab"
+    torznab_categories: tuple[int, ...] = (2000, 5000)
+    metadata_url: str = "https://v3-cinemeta.strem.io"
+    priority: int = 65
+    timeout: float = 20.0
+    source_timeout: float = 10.0
+    max_results: int = 120
+    idle_timeout: float = 300.0
+
+    @classmethod
+    def from_mapping(
+        cls, data: Mapping[str, Any], *, fallback: "LocalSourcesConfig | None" = None
+    ) -> "LocalSourcesConfig":
+        base = fallback or cls()
+        if not isinstance(data, Mapping):
+            return base
+
+        def url(name: str) -> str:
+            if name not in data:
+                return getattr(base, name)
+            return _as_url(data.get(name))
+
+        raw_categories = data.get("torznab_categories", base.torznab_categories)
+        categories: list[int] = []
+        if isinstance(raw_categories, (list, tuple, set, str)):
+            values = (
+                raw_categories.replace(",", " ").split()
+                if isinstance(raw_categories, str)
+                else raw_categories
+            )
+            for value in values:
+                try:
+                    category = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if 0 < category <= 100_000 and category not in categories:
+                    categories.append(category)
+        return cls(
+            enabled=_as_bool(data.get("enabled"), base.enabled),
+            worker_path=str(data.get("worker_path", base.worker_path) or "").strip()[:500],
+            torrentio_enabled=_as_bool(
+                data.get("torrentio_enabled"), base.torrentio_enabled
+            ),
+            torrentio_url=url("torrentio_url"),
+            zilean_enabled=_as_bool(data.get("zilean_enabled"), base.zilean_enabled),
+            zilean_url=url("zilean_url"),
+            torznab_enabled=_as_bool(
+                data.get("torznab_enabled"), base.torznab_enabled
+            ),
+            torznab_url=url("torznab_url"),
+            torznab_name=str(data.get("torznab_name", base.torznab_name) or "")[:80]
+            or base.torznab_name,
+            torznab_categories=tuple(categories or base.torznab_categories),
+            metadata_url=url("metadata_url"),
+            priority=_as_int(data.get("priority"), base.priority, 0, 1000),
+            timeout=_as_float(data.get("timeout"), base.timeout, 1.0, 120.0),
+            source_timeout=_as_float(
+                data.get("source_timeout"), base.source_timeout, 1.0, 120.0
+            ),
+            max_results=_as_int(data.get("max_results"), base.max_results, 1, 200),
+            idle_timeout=_as_float(
+                data.get("idle_timeout"), base.idle_timeout, 30.0, 3600.0
+            ),
+        )
+
+    @property
+    def any_source_enabled(self) -> bool:
+        return bool(
+            self.torrentio_enabled or self.zilean_enabled or self.torznab_enabled
+        )
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "worker_path": self.worker_path,
+            "torrentio_enabled": self.torrentio_enabled,
+            "torrentio_url": self.torrentio_url,
+            "zilean_enabled": self.zilean_enabled,
+            "zilean_url": self.zilean_url,
+            "torznab_enabled": self.torznab_enabled,
+            "torznab_url": self.torznab_url,
+            "torznab_name": self.torznab_name,
+            "torznab_categories": list(self.torznab_categories),
+            "torznab_configured": bool(self.torznab_url),
+            "metadata_url": self.metadata_url,
+            "priority": self.priority,
+            "timeout": self.timeout,
+            "source_timeout": self.source_timeout,
+            "max_results": self.max_results,
+            "idle_timeout": self.idle_timeout,
+            "any_source_enabled": self.any_source_enabled,
+        }
+
+    def to_mapping(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class EnginesConfig:
-    """Independent engines. Only Comet is enabled by default."""
+    """Independent engines. Only Comet and Keyless are enabled by default."""
 
     comet: EngineConfig = field(
         default_factory=lambda: EngineConfig(
@@ -491,6 +606,9 @@ class EnginesConfig:
             max_results=120,
         )
     )
+    # MediaFusion Rust worker: a local, optional engine feeding Torrentio,
+    # Zilean and Torznab into the same UnifiedSearch.  Disabled by default.
+    local_sources: LocalSourcesConfig = field(default_factory=LocalSourcesConfig)
 
     @classmethod
     def from_mapping(
@@ -513,6 +631,9 @@ class EnginesConfig:
             mediafusion=EngineConfig.from_mapping(
                 data.get("mediafusion", {}), fallback=base.mediafusion
             ),
+            local_sources=LocalSourcesConfig.from_mapping(
+                data.get("local_sources", {}), fallback=base.local_sources
+            ),
         )
 
     def public_dict(self) -> dict[str, Any]:
@@ -522,6 +643,7 @@ class EnginesConfig:
             "loostream": self.loostream.public_dict(),
             "keyless": self.keyless.public_dict(),
             "mediafusion": self.mediafusion.public_dict(),
+            "local_sources": self.local_sources.public_dict(),
         }
 
     def to_mapping(self) -> dict[str, Any]:
@@ -531,6 +653,7 @@ class EnginesConfig:
             "loostream": self.loostream.to_mapping(),
             "keyless": self.keyless.to_mapping(),
             "mediafusion": self.mediafusion.to_mapping(),
+            "local_sources": self.local_sources.to_mapping(),
         }
 
 

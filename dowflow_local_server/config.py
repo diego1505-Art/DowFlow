@@ -17,7 +17,7 @@ DEFAULT_PORT = 8765
 DEFAULT_PUBLIC_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
 
 
-def _shutdown_seconds(name: str, default: float, minimum: float) -> float:
+def _env_seconds(name: str, default: float, minimum: float) -> float:
     try:
         value = float(os.environ.get(name, "").strip() or default)
     except ValueError:
@@ -28,13 +28,25 @@ def _shutdown_seconds(name: str, default: float, minimum: float) -> float:
 # Uvicorn stops accepting connections immediately, then gives active HTTP/HLS
 # responses this long to finish.  The proxy closes its upstream readers at the
 # same time; the timeout is the hard bound when a client keeps a socket open.
-SHUTDOWN_TIMEOUT_SECONDS = _shutdown_seconds(
+SHUTDOWN_TIMEOUT_SECONDS = _env_seconds(
     "DOWFLOW_SHUTDOWN_TIMEOUT", 8.0, 1.0
 )
 # How long the proxy lets a stream close naturally before its request task is
 # cancelled.  This is deliberately shorter than the uvicorn deadline.
-SHUTDOWN_GRACE_SECONDS = _shutdown_seconds(
+SHUTDOWN_GRACE_SECONDS = _env_seconds(
     "DOWFLOW_SHUTDOWN_GRACE", 2.0, 0.1
+)
+
+# The Stremio Streaming Server (11470) has no request timeout of its own: a
+# request for a torrent with no peer can stay open indefinitely.  DowFlow's
+# central server is therefore the only enforced bound.  It limits how long the
+# upstream may stay silent before the first byte and between two chunks; the
+# total duration of a stream is deliberately not limited, so a long film keeps
+# playing.  The legacy film proxy reads the same variable so both HTTP surfaces
+# agree on one value.
+PROXY_TIMEOUT_SECONDS = _env_seconds("DOWFLOW_PROXY_TIMEOUT", 60.0, 1.0)
+PROXY_CONNECT_TIMEOUT_SECONDS = _env_seconds(
+    "DOWFLOW_PROXY_CONNECT_TIMEOUT", 5.0, 0.5
 )
 
 ADDON_PREFIX = "/addon"

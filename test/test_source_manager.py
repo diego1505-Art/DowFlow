@@ -241,8 +241,17 @@ class SourceManagerTests(unittest.TestCase):
                 added["added"][0]["metadata"]["trackers"], ["https://tracker.test"]
             )
             source_id = added["added"][0]["id"]
+            # B2.1a: the BEP-3 list must exist and stay authoritative; a magnet
+            # alone has no file index a provider link could be mapped to.
+            manager.store.apply_metadata(
+                source_id,
+                name="Movie",
+                total_size=9,
+                files=[{"index": 0, "path": "Movie.mkv", "size_bytes": 9}],
+                metadata={"metadata_source": "bep9"},
+            )
             provider = RealDebridProvider("test-token", client=_client_with(handler))
-            with patch("dowflow_extension.sources.manager.build_provider", return_value=provider):
+            with patch("dowflow_extension.sources.debrid.build_provider", return_value=provider):
                 resolved = manager.resolve(source_id)
             self.assertEqual(resolved["files"][0]["path"], "Movie.mkv")
             self.assertEqual(len(manager.links(source_id)), 1)
@@ -361,6 +370,7 @@ class SourceApiTests(unittest.TestCase):
                 (DebridError("quota", kind="rate_limit", retry_after=7), 429, "7"),
                 (DebridError("réseau", kind="network"), 503, None),
                 (DebridError("amont", kind="upstream"), 502, None),
+                (DebridError("association requise", kind="mapping"), 422, None),
                 (DebridPending("préparation", retry_after=3), 409, "3"),
             ]
             for exc, expected, retry_after in cases:

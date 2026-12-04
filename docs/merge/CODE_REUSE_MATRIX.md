@@ -76,7 +76,6 @@ DowFlow est AGPL-3.0-only depuis le 2 décembre 2026. La réutilisation du code 
 | Preload / IPC | `src/preload/` | MIT | **Rejeter le modèle large** | Preload Liner + allowlist | 2 | Allowlist conservée, canal ajouté |
 | Plugins | `src/preload/ui/mod/modController.ts` | MIT | **Rejeter l'exécution** | `desktop/electron/plugins` isolé | 5 | Audité |
 | Marketplace | `src/core/ModManager.ts` | MIT | **Adapter le concept** | Registre signé | 5 | Non intégré (pas de signature) |
-| Thèmes CSS | `src/preload/api/applyTheme.ts` | MIT | **Adapter avec sanitisation** | `film_ui.py` + `static/film-themes/` | 2 | **4 thèmes intégrés, injection locale testée** |
 | Discord RPC | `src/core/DiscordPresence.ts` | MIT | **Adapter** | Processus principal Liner | 2 | **Déjà présent pour DowFlow Music ; pas encore relié à la vidéo** |
 | Streaming Server | `src/utils/StreamingServer.ts` | MIT | **Rejeter le doublon** | ServiceManager DowFlow | — | Audité |
 | Lecteurs externes | `src/controllers/externalPlayerController.ts` | MIT | **Adapter** | `dowflow_extension/external_players.py` | 2 | **VLC/MPV intégrés sans shell ; lancement réel non testé** |

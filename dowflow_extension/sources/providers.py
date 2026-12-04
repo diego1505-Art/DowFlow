@@ -9,7 +9,7 @@ by the API.  See ``NOTICE`` in this package.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -19,6 +19,32 @@ from .torrents import is_video_path, to_magnet_uri
 DEFAULT_TIMEOUT = 30.0
 MAX_FILES = 100
 MAX_ERROR_BODY = 300
+
+# Job states shared with the Source Manager's bounded state machine.
+STATE_ADDING = "adding"
+STATE_MAGNET_CONVERSION = "magnet_conversion"
+STATE_WAITING_FILES_SELECTION = "waiting_files_selection"
+STATE_SELECTING = "selecting"
+STATE_DOWNLOADING = "downloading"
+STATE_DOWNLOADED = "downloaded"
+STATE_RESOLVING_LINKS = "resolving_links"
+STATE_READY = "ready"
+STATE_FAILED = "failed"
+STATE_CANCELLED = "cancelled"
+
+JOB_STATES = (
+    STATE_ADDING,
+    STATE_MAGNET_CONVERSION,
+    STATE_WAITING_FILES_SELECTION,
+    STATE_SELECTING,
+    STATE_DOWNLOADING,
+    STATE_DOWNLOADED,
+    STATE_RESOLVING_LINKS,
+    STATE_READY,
+    STATE_FAILED,
+    STATE_CANCELLED,
+)
+TERMINAL_STATES = frozenset({STATE_READY, STATE_FAILED, STATE_CANCELLED})
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -48,24 +74,67 @@ class DebridError(RuntimeError):
 class DebridPending(DebridError):
     """The provider accepted the magnet but its files are not ready yet."""
 
-    def __init__(self, message: str = "contenu encore en préparation", retry_after: int = 5):
+    def __init__(
+        self,
+        message: str = "contenu encore en préparation",
+        retry_after: int = 5,
+        *,
+        state: str = "",
+        job_id: str = "",
+    ):
         super().__init__(message, kind="pending", retry_after=retry_after)
+        self.state = state
+        self.job_id = job_id
 
 
 @dataclass(frozen=True)
 class ResolvedFile:
+    """One unlocked file.
+
+    ``index`` is the position in the provider's own file/selection list, never
+    a Stremio ``fileIdx``.  ``provider_file_id`` is the provider's identifier;
+    the mapping to the BEP-3 index is computed separately and stored.
+    """
+
     index: int
     path: str
     size_bytes: int
     url: str
+    provider_file_id: str = ""
 
     def public(self) -> dict[str, Any]:
         return {
             "index": self.index,
+            "provider_file_id": self.provider_file_id,
             "path": self.path,
             "size_bytes": self.size_bytes,
             "url": self.url,
         }
+
+
+@dataclass(frozen=True)
+class ProviderFile:
+    """One file as the provider describes it."""
+
+    provider_file_id: str
+    path: str
+    size_bytes: int
+    is_video: bool
+    selected: bool = True
+    # Provider-hosted link (Real-Debrid/AllDebrid) that must be unrestricted.
+    link: str = ""
+
+
+@dataclass(frozen=True)
+class ProviderSnapshot:
+    """A provider's current view of one torrent, in job-state vocabulary."""
+
+    state: str
+    provider_id: str = ""
+    files: tuple[ProviderFile, ...] = field(default_factory=tuple)
+    message: str = ""
+    retry_after: int = 0
+    error_kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,6 +155,10 @@ class DebridProvider:
     name = ""
     base_url = ""
     auth_header = "Authorization"
+    # A stepwise provider exposes add/snapshot/select/unlock so the Source
+    # Manager can persist and resume every phase.  A one-shot provider keeps
+    # its historical ``resolve`` and is executed in a single bounded step.
+    stepwise = False
 
     def __init__(
         self,
@@ -183,24 +256,54 @@ class DebridProvider:
         return payload
 
     @staticmethod
-    def _video(index: int, path: str, size: Any, url: str) -> ResolvedFile | None:
+    def _video(
+        index: int,
+        path: str,
+        size: Any,
+        url: str,
+        provider_file_id: str = "",
+    ) -> ResolvedFile | None:
         if not is_video_path(path):
             return None
         try:
             size_bytes = max(0, int(size or 0))
         except (TypeError, ValueError):
             size_bytes = 0
-        return ResolvedFile(index=index, path=path[:2000], size_bytes=size_bytes, url=url)
+        return ResolvedFile(
+            index=index,
+            path=path[:2000],
+            size_bytes=size_bytes,
+            url=url,
+            provider_file_id=provider_file_id,
+        )
 
     def resolve(self, magnet: str, *, max_files: int = MAX_FILES) -> DebridResolution:
         raise NotImplementedError
+
+    # ── stepwise contract (Real-Debrid) ────────────────────────────────
+    def add_magnet(self, magnet: str) -> str:
+        raise NotImplementedError(f"{self.name} ne gère pas l'ajout étape par étape")
+
+    def snapshot(self, provider_id: str) -> ProviderSnapshot:
+        raise NotImplementedError(f"{self.name} ne gère pas le suivi étape par étape")
+
+    def select_files(self, provider_id: str) -> None:
+        raise NotImplementedError(f"{self.name} ne gère pas la sélection")
+
+    def unlock(
+        self, snapshot: ProviderSnapshot, *, max_files: int = MAX_FILES
+    ) -> tuple[ResolvedFile, ...]:
+        raise NotImplementedError(f"{self.name} ne gère pas le déblocage étape par étape")
 
 
 class RealDebridProvider(DebridProvider):
     name = "realdebrid"
     base_url = "https://api.real-debrid.com/rest/1.0"
+    stepwise = True
 
-    def resolve(self, magnet: str, *, max_files: int = MAX_FILES) -> DebridResolution:
+    FAILED_STATUSES = frozenset({"magnet_error", "error", "virus", "dead"})
+
+    def add_magnet(self, magnet: str) -> str:
         added = self._json(
             self._request(
                 "POST",
@@ -209,88 +312,191 @@ class RealDebridProvider(DebridProvider):
                 expected=(201,),
             )
         )
-        torrent_id = str(added.get("id") or "")
+        torrent_id = str(added.get("id") or "").strip()
         if not torrent_id:
             raise DebridError("Real-Debrid n'a pas renvoyé d'identifiant")
-        self._request(
-            "POST",
-            f"{self.base_url}/torrents/selectFiles/{torrent_id}",
-            data={"files": "all"},
-            # 202 means the files were already selected, which is normal when
-            # the same source is resolved a second time.
-            expected=(200, 201, 202, 204),
-        )
-        info = self._json(
-            self._request("GET", f"{self.base_url}/torrents/info/{torrent_id}")
-        )
-        status = str(info.get("status") or "")
+        return torrent_id
+
+    def snapshot(self, provider_id: str) -> ProviderSnapshot:
+        """Read the torrent state without ever selecting files implicitly.
+
+        Real-Debrid answers ``404 parameter_missing`` while a magnet is still
+        being converted.  That is a temporary state: it is reported as
+        ``magnet_conversion`` so the bounded state machine can retry instead of
+        turning it into a provider failure.
+        """
+        try:
+            info = self._json(
+                self._request(
+                    "GET", f"{self.base_url}/torrents/info/{provider_id}"
+                )
+            )
+        except DebridError as exc:
+            if exc.status_code == 404:
+                return ProviderSnapshot(
+                    STATE_MAGNET_CONVERSION,
+                    provider_id,
+                    (),
+                    "magnet en conversion",
+                    5,
+                )
+            raise
+
+        status = str(info.get("status") or "").strip()
+        raw_files = info.get("files")
+        files: list[ProviderFile] = []
+        if isinstance(raw_files, list):
+            for item in raw_files:
+                if not isinstance(item, dict):
+                    continue
+                path = str(item.get("path") or item.get("name") or "")
+                files.append(
+                    ProviderFile(
+                        provider_file_id=str(item.get("id") or ""),
+                        path=path,
+                        size_bytes=_safe_int(item.get("bytes") or item.get("size")),
+                        is_video=is_video_path(path),
+                        selected=item.get("selected") == 1,
+                    )
+                )
+        selected = [file for file in files if file.selected]
         raw_links = info.get("links")
-        if not isinstance(raw_links, list):
-            # A string here is an API/proxy failure, not a playable link.
-            # Never iterate its characters and manufacture provider requests.
-            raise DebridPending("Real-Debrid : liens indisponibles")
+        # A string here is an API/proxy failure, never a playable link list.
+        raw_links = raw_links if isinstance(raw_links, list) else []
         links = [
             link
             for link in raw_links
-            if isinstance(link, str)
-            and link.startswith(("http://", "https://"))
+            if isinstance(link, str) and link.startswith(("http://", "https://"))
         ]
-        if not links:
-            if status in {"magnet_error", "error", "virus", "dead"}:
-                raise DebridError(f"Real-Debrid : {status}")
-            raise DebridPending(
-                f"Real-Debrid : {status or 'en attente'}"
-                if status
-                else "Real-Debrid : liens indisponibles"
-            )
-
-        raw_files = info.get("files")
-        files = [
-            item for item in raw_files if isinstance(item, dict)
-        ] if isinstance(raw_files, list) else []
-        selected = [
-            item
-            for item in files
-            if item.get("selected") == 1
-            and is_video_path(str(item.get("path") or item.get("name") or ""))
-        ]
-        if not selected:
+        # Real-Debrid's ``links`` follow the order of the selected files.  The
+        # link is kept on the provider file it belongs to, so the selection
+        # order can never be confused with a BEP-3 index.
+        if links and selected:
             selected = [
-                item
-                for item in files
-                if is_video_path(str(item.get("path") or item.get("name") or ""))
+                replace(file, link=links[position])
+                if position < len(links)
+                else file
+                for position, file in enumerate(selected)
             ]
+
+        if status in self.FAILED_STATUSES:
+            return ProviderSnapshot(
+                STATE_FAILED, provider_id, tuple(selected), status, 0, "provider"
+            )
+        if status == "waiting_files_selection":
+            return ProviderSnapshot(
+                STATE_WAITING_FILES_SELECTION, provider_id, tuple(selected), status
+            )
+        if not selected and files and status == "downloaded":
+            # A downloaded torrent without a selected file still needs an
+            # explicit selection; never assume Real-Debrid selected it.
+            return ProviderSnapshot(
+                STATE_WAITING_FILES_SELECTION,
+                provider_id,
+                tuple(files),
+                "waiting_files_selection",
+            )
+        if status == "downloaded":
+            if len(links) < len(selected):
+                return ProviderSnapshot(
+                    STATE_DOWNLOADING,
+                    provider_id,
+                    tuple(selected),
+                    "liens en préparation",
+                    3,
+                )
+            return ProviderSnapshot(
+                STATE_DOWNLOADED, provider_id, tuple(selected), status
+            )
+        if status in {"magnet_conversion", "queued", ""}:
+            return ProviderSnapshot(
+                STATE_MAGNET_CONVERSION,
+                provider_id,
+                tuple(selected),
+                status or "en préparation",
+                5,
+            )
+        # downloading, uploading, compressing and any unknown intermediate
+        # state stay temporary: they must never become a 502.
+        return ProviderSnapshot(
+            STATE_DOWNLOADING,
+            provider_id,
+            tuple(selected),
+            status or "en préparation",
+            5,
+        )
+
+    def select_files(self, provider_id: str) -> None:
+        """Select every file, once the provider is ready to accept it."""
+        try:
+            self._request(
+                "POST",
+                f"{self.base_url}/torrents/selectFiles/{provider_id}",
+                data={"files": "all"},
+                # 202 means the files were already selected, which is normal
+                # when a job is resumed after a restart.
+                expected=(200, 201, 202, 204),
+            )
+        except DebridError as exc:
+            if exc.status_code == 404:
+                raise DebridPending(
+                    "Real-Debrid : sélection pas encore possible",
+                    retry_after=3,
+                    state=STATE_WAITING_FILES_SELECTION,
+                ) from exc
+            raise
+
+    def unlock(
+        self, snapshot: ProviderSnapshot, *, max_files: int = MAX_FILES
+    ) -> tuple[ResolvedFile, ...]:
         resolved: list[ResolvedFile] = []
-        for position, item in enumerate(selected[: max(1, min(max_files, MAX_FILES))]):
-            if position >= len(links):
-                break
+        videos = [
+            file
+            for file in snapshot.files
+            if file.selected and file.is_video and file.link
+        ]
+        for position, item in enumerate(videos[: max(1, min(max_files, MAX_FILES))]):
             unrestricted = self._json(
                 self._request(
                     "POST",
                     f"{self.base_url}/unrestrict/link",
-                    data={"link": links[position]},
+                    data={"link": item.link},
                 )
             )
             download = str(unrestricted.get("download") or "")
             if not download:
                 continue
-            path = str(
-                unrestricted.get("filename")
-                or item.get("path")
-                or item.get("name")
-                or f"file-{position}"
-            )
+            path = str(unrestricted.get("filename") or item.path or f"file-{position}")
             file = self._video(
-                _safe_int(item.get("id"), position),
+                position,
                 path,
-                unrestricted.get("filesize") or item.get("bytes") or item.get("size"),
+                unrestricted.get("filesize") or item.size_bytes,
                 download,
+                provider_file_id=item.provider_file_id,
             )
             if file:
                 resolved.append(file)
+        return tuple(resolved)
+
+    def resolve(self, magnet: str, *, max_files: int = MAX_FILES) -> DebridResolution:
+        """One-shot compatibility path built on the stepwise operations."""
+        provider_id = self.add_magnet(magnet)
+        snapshot = self.snapshot(provider_id)
+        if snapshot.state == STATE_WAITING_FILES_SELECTION:
+            self.select_files(provider_id)
+            snapshot = self.snapshot(provider_id)
+        if snapshot.state != STATE_DOWNLOADED:
+            if snapshot.state == STATE_FAILED:
+                raise DebridError(f"Real-Debrid : {snapshot.message or 'échec'}")
+            raise DebridPending(
+                f"Real-Debrid : {snapshot.message or snapshot.state or 'en attente'}",
+                retry_after=snapshot.retry_after or 5,
+                state=snapshot.state,
+            )
+        resolved = self.unlock(snapshot, max_files=max_files)
         if not resolved:
             raise DebridPending("Real-Debrid : aucun fichier vidéo débloqué", retry_after=3)
-        return DebridResolution(self.name, torrent_id, tuple(resolved))
+        return DebridResolution(self.name, provider_id, resolved)
 
 
 class AllDebridProvider(DebridProvider):
@@ -381,6 +587,7 @@ class AllDebridProvider(DebridProvider):
                 str(unlocked.get("filename") or item.get("n") or f"file-{position}"),
                 unlocked.get("filesize") or item.get("s"),
                 url,
+                provider_file_id=str(item.get("id") or ""),
             )
             if file:
                 resolved.append(file)
@@ -487,6 +694,7 @@ class TorBoxProvider(DebridProvider):
                 str(item.get("name") or item.get("path") or f"file-{position}"),
                 item.get("size") or item.get("bytes"),
                 url,
+                provider_file_id=str(file_id),
             )
             if file:
                 resolved.append(file)
@@ -523,9 +731,23 @@ __all__ = [
     "DebridPending",
     "DebridProvider",
     "DebridResolution",
+    "JOB_STATES",
     "PROVIDERS",
+    "ProviderFile",
+    "ProviderSnapshot",
     "RealDebridProvider",
     "ResolvedFile",
+    "STATE_ADDING",
+    "STATE_CANCELLED",
+    "STATE_DOWNLOADED",
+    "STATE_DOWNLOADING",
+    "STATE_FAILED",
+    "STATE_MAGNET_CONVERSION",
+    "STATE_READY",
+    "STATE_RESOLVING_LINKS",
+    "STATE_SELECTING",
+    "STATE_WAITING_FILES_SELECTION",
+    "TERMINAL_STATES",
     "TorBoxProvider",
     "build_provider",
 ]

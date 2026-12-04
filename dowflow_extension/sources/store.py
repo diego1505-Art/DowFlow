@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -21,9 +22,10 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
+from .providers import JOB_STATES
 from .torrents import is_video_path, normalize_hash, to_magnet_uri
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_TEXT = 500
 
 
@@ -186,6 +188,7 @@ class SourceStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._backup_before_schema_v3()
+        self._backup_before_schema_v4()
         self._initialize()
 
     def _backup_before_schema_v3(self) -> None:
@@ -214,6 +217,63 @@ class SourceStore:
 
         backup = self.path.with_name(
             f"{self.path.name}.bak-a41-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        )
+        try:
+            with closing(sqlite3.connect(str(self.path), timeout=10)) as source:
+                with closing(sqlite3.connect(str(backup), timeout=10)) as destination:
+                    source.backup(destination)
+                    integrity = destination.execute(
+                        "PRAGMA integrity_check"
+                    ).fetchone()
+            valid = bool(integrity and integrity[0] == "ok")
+        except (OSError, sqlite3.Error) as exc:
+            valid = False
+            error = exc
+        else:
+            error = None
+        if not valid:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError:
+                pass
+            detail = f" ({error})" if error else ""
+            raise SourceError(
+                f"sauvegarde de la base des sources impossible ou invalide{detail}"
+            )
+        try:
+            os.chmod(backup, 0o600)
+        except OSError:
+            pass
+
+    def _backup_before_schema_v4(self) -> None:
+        """Back up and verify a database before adding B2.1a tables.
+
+        ``debrid_files`` and ``debrid_jobs`` are additive, but an existing
+        database may already hold resolved URLs.  A consistent SQLite backup
+        (including WAL content) is taken once; the migration is refused if the
+        copy does not pass ``integrity_check``.
+        """
+        if not self.path.is_file():
+            return
+        try:
+            with closing(sqlite3.connect(str(self.path), timeout=10)) as connection:
+                sources = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'sources'"
+                ).fetchone()
+                exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'debrid_files'"
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise SourceError(
+                f"base des sources illisible avant migration ({exc})"
+            ) from exc
+        if sources is None or exists is not None:
+            return
+
+        backup = self.path.with_name(
+            f"{self.path.name}.bak-b21a-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
         )
         try:
             with closing(sqlite3.connect(str(self.path), timeout=10)) as source:
@@ -321,6 +381,42 @@ class SourceStore:
                 );
                 CREATE INDEX IF NOT EXISTS debrid_links_source
                     ON debrid_links(source_id, provider);
+                CREATE TABLE IF NOT EXISTS debrid_files (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_id INTEGER NOT NULL
+                        REFERENCES sources(id) ON DELETE CASCADE,
+                    provider TEXT NOT NULL,
+                    provider_file_id TEXT NOT NULL,
+                    path TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    bep3_index INTEGER,
+                    mapping TEXT NOT NULL DEFAULT 'unmatched',
+                    reason TEXT NOT NULL DEFAULT '',
+                    url TEXT NOT NULL DEFAULT '',
+                    expires_at REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(source_id, provider, provider_file_id)
+                );
+                CREATE INDEX IF NOT EXISTS debrid_files_source
+                    ON debrid_files(source_id, provider, bep3_index);
+                CREATE TABLE IF NOT EXISTS debrid_jobs (
+                    id TEXT PRIMARY KEY,
+                    source_id INTEGER NOT NULL
+                        REFERENCES sources(id) ON DELETE CASCADE,
+                    provider TEXT NOT NULL,
+                    provider_id TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    wait_until REAL NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL DEFAULT '',
+                    error_kind TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(source_id, provider)
+                );
+                CREATE INDEX IF NOT EXISTS debrid_jobs_source
+                    ON debrid_jobs(source_id, provider);
                 CREATE TABLE IF NOT EXISTS dmm_hashlist (
                     infohash TEXT PRIMARY KEY,
                     filename TEXT NOT NULL DEFAULT '',
@@ -603,15 +699,19 @@ class SourceStore:
             cursor = connection.execute(
                 "DELETE FROM sources WHERE id = ?", (int(source_id),)
             )
-            if self._origin_is_hashlist(str(row["metadata_json"] or "")):
-                infohash = str(row["infohash"])
-                connection.execute(
-                    "DELETE FROM dmm_hashlist_memberships WHERE infohash = ?",
-                    (infohash,),
-                )
-                connection.execute(
-                    "DELETE FROM dmm_hashlist WHERE infohash = ?", (infohash,)
-                )
+            # A source can be imported as a magnet first and then belong to a
+            # DMM list.  Its metadata_json does not necessarily say
+            # ``origin=dmm_hashlist`` in that order, so the index rows must be
+            # removed independently of that marker.  Otherwise a deleted
+            # source remained searchable through hash/IMDb.
+            infohash = str(row["infohash"])
+            connection.execute(
+                "DELETE FROM dmm_hashlist_memberships WHERE infohash = ?",
+                (infohash,),
+            )
+            connection.execute(
+                "DELETE FROM dmm_hashlist WHERE infohash = ?", (infohash,)
+            )
         return cursor.rowcount > 0
 
     @staticmethod
@@ -749,60 +849,209 @@ class SourceStore:
             for row in rows
         ]
 
-    def save_links(
+    def find_source_by_hash(self, infohash: str) -> SourceRecord | None:
+        """Return the source owning ``infohash`` without raising when absent.
+
+        The stream path asks this for every hash it sees, so a missing hash is
+        a normal answer, not an error.
+        """
+        normalized = normalize_hash(infohash)
+        if not normalized:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM sources WHERE infohash = ?", (normalized,)
+            ).fetchone()
+        return self._record(row) if row is not None else None
+
+    def hash_references(self, infohash: str) -> dict[str, int]:
+        """Count every DowFlow row that still points at one infohash.
+
+        Used before destroying a Streaming Server engine: a hash kept by an
+        imported DMM list is still playable even when its source row is gone.
+        """
+        normalized = normalize_hash(infohash)
+        if not normalized:
+            return {"sources": 0, "hashlist": 0, "hashlist_memberships": 0}
+        with self._connect() as connection:
+            sources = connection.execute(
+                "SELECT COUNT(*) FROM sources WHERE infohash = ?", (normalized,)
+            ).fetchone()[0]
+            listed = connection.execute(
+                "SELECT COUNT(*) FROM dmm_hashlist WHERE infohash = ?", (normalized,)
+            ).fetchone()[0]
+            memberships = connection.execute(
+                "SELECT COUNT(*) FROM dmm_hashlist_memberships WHERE infohash = ?",
+                (normalized,),
+            ).fetchone()[0]
+        return {
+            "sources": int(sources),
+            "hashlist": int(listed),
+            "hashlist_memberships": int(memberships),
+        }
+
+    def set_selected_file(self, source_id: int, file_index: int) -> SourceRecord:
+        """Persist one explicit BEP-3 file choice without a schema migration.
+
+        The choice lives in ``metadata_json`` because the original file index is
+        already the stable identity in ``source_files``.  A non-video or missing
+        index is refused rather than silently selecting the largest video.
+        """
+        try:
+            index = int(file_index)
+        except (TypeError, ValueError) as exc:
+            raise SourceValidationError("index de fichier invalide") from exc
+        if index < 0:
+            raise SourceValidationError("index de fichier invalide")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_source(connection, source_id)
+            file = connection.execute(
+                "SELECT file_index, is_video FROM source_files "
+                "WHERE source_id = ? AND file_index = ?",
+                (int(source_id), index),
+            ).fetchone()
+            if file is None:
+                raise SourceValidationError("fichier introuvable pour cette source")
+            if not bool(file["is_video"]):
+                raise SourceValidationError("le fichier sélectionné n'est pas une vidéo")
+            row = connection.execute(
+                "SELECT * FROM sources WHERE id = ?", (int(source_id),)
+            ).fetchone()
+            try:
+                metadata = json.loads(row["metadata_json"] or "{}")
+            except (TypeError, ValueError):
+                metadata = {}
+            if not isinstance(metadata, dict):
+                metadata = {}
+            metadata["selected_file_index"] = index
+            connection.execute(
+                "UPDATE sources SET metadata_json = ?, last_seen_at = ? WHERE id = ?",
+                (_metadata(metadata), time.time(), int(source_id)),
+            )
+            row = connection.execute(
+                "SELECT * FROM sources WHERE id = ?", (int(source_id),)
+            ).fetchone()
+        return self._record(row)
+
+    def save_provider_files(
         self,
         source_id: int,
         provider: str,
-        links: Iterable[dict[str, Any]],
+        files: Iterable[dict[str, Any]],
         *,
-        expires_at: float = 0,
+        replace: bool = True,
     ) -> int:
-        self.require_source(source_id)
+        """Persist the provider's own file list and its BEP-3 mapping.
+
+        This table is deliberately separate from ``source_files``: the BEP-3
+        list stays authoritative and a provider id is never written into it.
+        A manual (``explicit``) mapping is preserved while the provider file's
+        path and size are unchanged, so a re-resolve does not undo the user's
+        choice.
+        """
         provider_name = _safe_text(provider, 40).lower()
         if not provider_name:
             raise SourceValidationError("provider requis")
-        saved = 0
         now = time.time()
+        saved = 0
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             self._require_source(connection, source_id)
-            for link in links:
-                if not isinstance(link, dict):
+            existing = {
+                str(row["provider_file_id"]): row
+                for row in connection.execute(
+                    "SELECT * FROM debrid_files WHERE source_id = ? AND provider = ?",
+                    (int(source_id), provider_name),
+                ).fetchall()
+            }
+            incoming: set[str] = set()
+            for file in files:
+                if not isinstance(file, dict):
                     continue
-                url = _safe_text(link.get("url"), 20_000)
+                provider_file_id = _safe_text(
+                    file.get("provider_file_id")
+                    or file.get("id")
+                    or file.get("index"),
+                    120,
+                )
+                if not provider_file_id:
+                    continue
+                path = _safe_text(file.get("path") or file.get("name"), 2_000)
+                size_bytes = _safe_size(file.get("size_bytes") or file.get("size"))
+                index = _optional_index(file.get("bep3_index", file.get("file_index")))
+                mapping = _safe_text(file.get("mapping") or "", 40).lower() or "unmatched"
+                reason = _safe_text(file.get("reason") or "", 300)
+                prior = existing.get(provider_file_id)
+                if (
+                    prior is not None
+                    and str(prior["mapping"]) == "explicit"
+                    and prior["bep3_index"] is not None
+                    and str(prior["path"]) == path
+                    and int(prior["size_bytes"] or 0) == size_bytes
+                ):
+                    index = int(prior["bep3_index"])
+                    mapping = "explicit"
+                    reason = ""
+                url = _safe_text(file.get("url"), 20_000)
                 if not url.startswith(("http://", "https://")):
-                    continue
+                    url = ""
                 try:
-                    index = int(link.get("index", link.get("file_index", -1)))
+                    expiry = max(0.0, float(file.get("expires_at") or 0))
                 except (TypeError, ValueError):
-                    continue
-                if index < 0:
-                    continue
+                    expiry = 0.0
                 connection.execute(
                     """
-                    INSERT INTO debrid_links(
-                        source_id, provider, file_index, url, size_bytes,
-                        expires_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(source_id, provider, file_index) DO UPDATE SET
-                        url = excluded.url,
+                    INSERT INTO debrid_files(
+                        source_id, provider, provider_file_id, path, size_bytes,
+                        bep3_index, mapping, reason, url, expires_at,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_id, provider, provider_file_id) DO UPDATE SET
+                        path = excluded.path,
                         size_bytes = excluded.size_bytes,
+                        bep3_index = excluded.bep3_index,
+                        mapping = excluded.mapping,
+                        reason = excluded.reason,
+                        url = excluded.url,
                         expires_at = excluded.expires_at,
-                        created_at = excluded.created_at
+                        updated_at = excluded.updated_at
                     """,
                     (
                         int(source_id),
                         provider_name,
+                        provider_file_id,
+                        path,
+                        size_bytes,
                         index,
+                        mapping,
+                        reason,
                         url,
-                        _safe_size(link.get("size_bytes") or link.get("size")),
-                        max(0.0, float(expires_at or 0)),
+                        expiry,
+                        now,
                         now,
                     ),
                 )
+                incoming.add(provider_file_id)
                 saved += 1
+            if replace:
+                if incoming:
+                    placeholders = ",".join("?" for _ in incoming)
+                    connection.execute(
+                        f"DELETE FROM debrid_files WHERE source_id = ? "
+                        f"AND provider = ? AND provider_file_id NOT IN ({placeholders})",
+                        (int(source_id), provider_name, *sorted(incoming)),
+                    )
+                else:
+                    connection.execute(
+                        "DELETE FROM debrid_files WHERE source_id = ? AND provider = ?",
+                        (int(source_id), provider_name),
+                    )
         return saved
 
-    def get_links(self, source_id: int, provider: str = "") -> list[dict[str, Any]]:
+    def get_provider_files(
+        self, source_id: int, provider: str = ""
+    ) -> list[dict[str, Any]]:
         self.require_source(source_id)
         clauses = ["source_id = ?"]
         parameters: list[Any] = [int(source_id)]
@@ -812,20 +1061,437 @@ class SourceStore:
             parameters.append(provider_name)
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM debrid_links WHERE {' AND '.join(clauses)} "
-                "ORDER BY file_index",
+                f"SELECT * FROM debrid_files WHERE {' AND '.join(clauses)} "
+                "ORDER BY provider, (bep3_index IS NULL), bep3_index, path",
                 parameters,
             ).fetchall()
-        return [
-            {
-                "index": int(row["file_index"]),
-                "provider": str(row["provider"]),
-                "url": str(row["url"]),
-                "size_bytes": int(row["size_bytes"] or 0),
-                "expires_at": _iso(float(row["expires_at"])) if row["expires_at"] else "",
-            }
-            for row in rows
-        ]
+        return [self._provider_file(row) for row in rows]
+
+    @staticmethod
+    def _provider_file(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "provider": str(row["provider"]),
+            "provider_file_id": str(row["provider_file_id"]),
+            "path": str(row["path"]),
+            "size_bytes": int(row["size_bytes"] or 0),
+            "file_index": (
+                int(row["bep3_index"]) if row["bep3_index"] is not None else None
+            ),
+            "mapping": str(row["mapping"]),
+            "reason": str(row["reason"]),
+            "url": str(row["url"]),
+            "expires_at": (
+                _iso(float(row["expires_at"])) if row["expires_at"] else ""
+            ),
+            "is_video": is_video_path(str(row["path"])),
+            "confirmed": str(row["mapping"])
+            in {"path_size", "suffix_size", "basename_size", "path", "explicit"}
+            and row["bep3_index"] is not None,
+        }
+
+    def set_provider_file_mapping(
+        self,
+        source_id: int,
+        provider: str,
+        provider_file_id: str,
+        file_index: int,
+        *,
+        url: str = "",
+        expires_at: float = 0,
+    ) -> dict[str, Any]:
+        """Bind one provider file to one authoritative BEP-3 video index."""
+        provider_name = _safe_text(provider, 40).lower()
+        provider_file_id = _safe_text(provider_file_id, 120)
+        try:
+            index = int(file_index)
+        except (TypeError, ValueError) as exc:
+            raise SourceValidationError("index de fichier invalide") from exc
+        if not provider_name:
+            raise SourceValidationError("provider requis")
+        if not provider_file_id:
+            raise SourceValidationError("fichier provider requis")
+        if index < 0:
+            raise SourceValidationError("index de fichier invalide")
+        now = time.time()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_source(connection, source_id)
+            target = connection.execute(
+                "SELECT file_index, is_video FROM source_files "
+                "WHERE source_id = ? AND file_index = ?",
+                (int(source_id), index),
+            ).fetchone()
+            if target is None:
+                raise SourceValidationError("fichier introuvable pour cette source")
+            if not bool(target["is_video"]):
+                raise SourceValidationError("le fichier sélectionné n'est pas une vidéo")
+            file_row = connection.execute(
+                "SELECT * FROM debrid_files WHERE source_id = ? AND provider = ? "
+                "AND provider_file_id = ?",
+                (int(source_id), provider_name, provider_file_id),
+            ).fetchone()
+            if file_row is None:
+                raise SourceValidationError("fichier provider introuvable")
+            # One BEP-3 index has one confirmed provider file: any other claim
+            # becomes ambiguous instead of silently winning by row order.
+            connection.execute(
+                "UPDATE debrid_files SET bep3_index = NULL, mapping = 'ambiguous', "
+                "reason = 'index déjà associé à un autre fichier provider', "
+                "updated_at = ? WHERE source_id = ? AND provider = ? "
+                "AND bep3_index = ? AND provider_file_id <> ?",
+                (now, int(source_id), provider_name, index, provider_file_id),
+            )
+            link = _safe_text(url or file_row["url"], 20_000)
+            if not link.startswith(("http://", "https://")):
+                link = ""
+            try:
+                expiry = max(0.0, float(expires_at or file_row["expires_at"] or 0))
+            except (TypeError, ValueError):
+                expiry = 0.0
+            connection.execute(
+                "UPDATE debrid_files SET bep3_index = ?, mapping = 'explicit', "
+                "reason = '', url = ?, expires_at = ?, updated_at = ? "
+                "WHERE source_id = ? AND provider = ? AND provider_file_id = ?",
+                (
+                    index,
+                    link,
+                    expiry,
+                    now,
+                    int(source_id),
+                    provider_name,
+                    provider_file_id,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM debrid_files WHERE source_id = ? AND provider = ? "
+                "AND provider_file_id = ?",
+                (int(source_id), provider_name, provider_file_id),
+            ).fetchone()
+        return self._provider_file(row)
+
+    def best_debrid_link(
+        self, source_id: int, file_index: int, preferred: str = ""
+    ) -> dict[str, Any] | None:
+        """The most suitable confirmed, unexpired link for one BEP-3 index."""
+        try:
+            index = int(file_index)
+        except (TypeError, ValueError):
+            return None
+        if index < 0:
+            return None
+        order: list[str] = []
+        for name in (preferred, "realdebrid", "alldebrid", "torbox"):
+            candidate = (name or "").strip().lower()
+            if candidate and candidate not in order:
+                order.append(candidate)
+        now = time.time()
+        with self._connect() as connection:
+            for provider_name in order:
+                rows = connection.execute(
+                    "SELECT * FROM debrid_files WHERE source_id = ? AND provider = ? "
+                    "AND bep3_index = ? AND url <> '' ORDER BY updated_at DESC",
+                    (int(source_id), provider_name, index),
+                ).fetchall()
+                for row in rows:
+                    if str(row["mapping"]) not in {
+                        "path_size",
+                        "suffix_size",
+                        "basename_size",
+                        "path",
+                        "explicit",
+                    }:
+                        continue
+                    expiry = float(row["expires_at"] or 0)
+                    if expiry and expiry <= now:
+                        continue
+                    return {
+                        "index": index,
+                        "provider": str(row["provider"]),
+                        "provider_file_id": str(row["provider_file_id"]),
+                        "path": str(row["path"]),
+                        "size_bytes": int(row["size_bytes"] or 0),
+                        "url": str(row["url"]),
+                        "expires_at": (
+                            _iso(expiry) if expiry else ""
+                        ),
+                    }
+        return None
+
+    def save_links(
+        self,
+        source_id: int,
+        provider: str,
+        links: Iterable[dict[str, Any]],
+        *,
+        expires_at: float = 0,
+    ) -> int:
+        """Store confirmed BEP-3 links (index is already a ``fileIdx``)."""
+        self.require_source(source_id)
+        provider_name = _safe_text(provider, 40).lower()
+        if not provider_name:
+            raise SourceValidationError("provider requis")
+        entries: list[dict[str, Any]] = []
+        for link in links:
+            if not isinstance(link, dict):
+                continue
+            url = _safe_text(link.get("url"), 20_000)
+            if not url.startswith(("http://", "https://")):
+                continue
+            try:
+                index = int(link.get("index", link.get("file_index", -1)))
+            except (TypeError, ValueError):
+                continue
+            if index < 0:
+                continue
+            expiry = link.get("expires_at") if link.get("expires_at") is not None else expires_at
+            try:
+                expiry = max(0.0, float(expiry or 0))
+            except (TypeError, ValueError):
+                expiry = max(0.0, float(expires_at or 0))
+            entries.append(
+                {
+                    "provider_file_id": str(
+                        link.get("provider_file_id") or f"link:{index}"
+                    )[:120],
+                    "path": _safe_text(link.get("path"), 2_000),
+                    "size_bytes": link.get("size_bytes") or link.get("size"),
+                    "bep3_index": index,
+                    "mapping": "explicit",
+                    "url": url,
+                    "expires_at": expiry,
+                }
+            )
+        return self.save_provider_files(
+            source_id, provider_name, entries, replace=False
+        )
+
+    def get_links(self, source_id: int, provider: str = "") -> list[dict[str, Any]]:
+        self.require_source(source_id)
+        clauses = ["source_id = ?", "url <> ''"]
+        parameters: list[Any] = [int(source_id)]
+        provider_name = _safe_text(provider, 40).lower()
+        if provider_name:
+            clauses.append("provider = ?")
+            parameters.append(provider_name)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM debrid_files WHERE {' AND '.join(clauses)}",
+                parameters,
+            ).fetchall()
+            legacy_clauses = ["source_id = ?"]
+            legacy_parameters: list[Any] = [int(source_id)]
+            if provider_name:
+                legacy_clauses.append("provider = ?")
+                legacy_parameters.append(provider_name)
+            legacy = connection.execute(
+                f"SELECT * FROM debrid_links WHERE {' AND '.join(legacy_clauses)}",
+                legacy_parameters,
+            ).fetchall()
+        links: list[dict[str, Any]] = []
+        confirmed: set[tuple[str, int]] = set()
+        for row in rows:
+            index = int(row["bep3_index"]) if row["bep3_index"] is not None else None
+            if index is not None:
+                confirmed.add((str(row["provider"]), index))
+            links.append(
+                {
+                    "index": index,
+                    "provider": str(row["provider"]),
+                    "url": str(row["url"]),
+                    "size_bytes": int(row["size_bytes"] or 0),
+                    "expires_at": (
+                        _iso(float(row["expires_at"])) if row["expires_at"] else ""
+                    ),
+                    "path": str(row["path"]),
+                    "provider_file_id": str(row["provider_file_id"]),
+                    "mapping": str(row["mapping"]),
+                    "legacy": False,
+                }
+            )
+        # Rows written before B2.1a are kept readable but never resolved as a
+        # BEP-3 index: their ``file_index`` was a provider identifier.
+        for row in legacy:
+            key = (str(row["provider"]), int(row["file_index"]))
+            if key in confirmed:
+                continue
+            links.append(
+                {
+                    "index": None,
+                    "provider": str(row["provider"]),
+                    "url": str(row["url"]),
+                    "size_bytes": int(row["size_bytes"] or 0),
+                    "expires_at": (
+                        _iso(float(row["expires_at"])) if row["expires_at"] else ""
+                    ),
+                    "path": "",
+                    "provider_file_id": "",
+                    "mapping": "legacy",
+                    "legacy": True,
+                }
+            )
+        links.sort(
+            key=lambda item: (
+                item["index"] is None,
+                item["index"] if item["index"] is not None else -1,
+                item["provider"],
+            )
+        )
+        return links
+
+    # ── resolution jobs ───────────────────────────────────────────────
+    def save_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        job_id = _safe_text(job.get("id"), 64)
+        provider_name = _safe_text(job.get("provider"), 40).lower()
+        state = _safe_text(job.get("state"), 40).lower()
+        if not job_id:
+            raise SourceValidationError("identifiant de job requis")
+        if not provider_name:
+            raise SourceValidationError("provider requis")
+        if state not in JOB_STATES:
+            raise SourceValidationError("état de job invalide")
+        try:
+            source_id = int(job.get("source_id"))
+            attempts = max(0, int(job.get("attempts") or 0))
+        except (TypeError, ValueError) as exc:
+            raise SourceValidationError("job invalide") from exc
+        try:
+            wait_until = float(job.get("wait_until") or 0)
+        except (TypeError, ValueError):
+            wait_until = 0.0
+        now = time.time()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_source(connection, source_id)
+            existing = connection.execute(
+                "SELECT created_at FROM debrid_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            created_at = float(existing["created_at"]) if existing else now
+            connection.execute(
+                """
+                INSERT INTO debrid_jobs(
+                    id, source_id, provider, provider_id, state, attempts,
+                    wait_until, message, error_kind, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    provider_id = excluded.provider_id,
+                    state = excluded.state,
+                    attempts = excluded.attempts,
+                    wait_until = excluded.wait_until,
+                    message = excluded.message,
+                    error_kind = excluded.error_kind,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    job_id,
+                    source_id,
+                    provider_name,
+                    _safe_text(job.get("provider_id"), 120),
+                    state,
+                    attempts,
+                    wait_until,
+                    _safe_text(job.get("message"), 500),
+                    _safe_text(job.get("error_kind"), 40),
+                    created_at,
+                    now,
+                ),
+            )
+        return self.get_job(job_id)  # type: ignore[return-value]
+
+    @staticmethod
+    def _job(row: sqlite3.Row) -> dict[str, Any]:
+        now = time.time()
+        wait_until = float(row["wait_until"] or 0)
+        return {
+            "id": str(row["id"]),
+            "source_id": int(row["source_id"]),
+            "provider": str(row["provider"]),
+            "provider_id": str(row["provider_id"]),
+            "state": str(row["state"]),
+            "attempts": int(row["attempts"] or 0),
+            "wait_until": wait_until,
+            "retry_after": (
+                max(1, int(math.ceil(wait_until - now))) if wait_until > now else 0
+            ),
+            "message": str(row["message"]),
+            "error_kind": str(row["error_kind"]),
+            "created_at": _iso(float(row["created_at"])),
+            "updated_at": _iso(float(row["updated_at"])),
+        }
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        normalized = _safe_text(job_id, 64)
+        if not normalized:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM debrid_jobs WHERE id = ?", (normalized,)
+            ).fetchone()
+        return self._job(row) if row is not None else None
+
+    def claim_job(
+        self, job_id: str, *, lease_seconds: float = 900.0
+    ) -> dict[str, Any] | None:
+        """Atomically lease one job to a single advancing request.
+
+        Two concurrent resolve calls must not add the same magnet twice.  The
+        lease reuses ``wait_until``: a claim succeeds only when the job is due,
+        and the winner holds it until the step persists its next state.  If the
+        process dies mid-step, the lease expires and the job can be resumed.
+        """
+        normalized = _safe_text(job_id, 64)
+        if not normalized:
+            return None
+        now = time.time()
+        lease_until = now + max(5.0, float(lease_seconds))
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE debrid_jobs SET wait_until = ?, updated_at = ? "
+                "WHERE id = ? AND wait_until <= ? "
+                "AND state NOT IN ('ready', 'failed', 'cancelled')",
+                (lease_until, now, normalized, now),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = connection.execute(
+                "SELECT * FROM debrid_jobs WHERE id = ?", (normalized,)
+            ).fetchone()
+        return self._job(row) if row is not None else None
+
+    def find_job(self, source_id: int, provider: str) -> dict[str, Any] | None:
+        provider_name = _safe_text(provider, 40).lower()
+        if not provider_name:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM debrid_jobs WHERE source_id = ? AND provider = ?",
+                (int(source_id), provider_name),
+            ).fetchone()
+        return self._job(row) if row is not None else None
+
+    def list_jobs(self, source_id: int | None = None) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            if source_id is None:
+                rows = connection.execute(
+                    "SELECT * FROM debrid_jobs ORDER BY updated_at DESC"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM debrid_jobs WHERE source_id = ? "
+                    "ORDER BY updated_at DESC",
+                    (int(source_id),),
+                ).fetchall()
+        return [self._job(row) for row in rows]
+
+    def delete_job(self, job_id: str) -> bool:
+        normalized = _safe_text(job_id, 64)
+        if not normalized:
+            return False
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM debrid_jobs WHERE id = ?", (normalized,)
+            )
+        return cursor.rowcount > 0
 
     def create_collection(self, name: str, description: str = "") -> tuple[dict[str, Any], bool]:
         clean_name = _safe_text(name, 100)
@@ -881,8 +1547,12 @@ class SourceStore:
         ]
 
     def add_to_collection(self, collection_id: int, source_id: int) -> bool:
-        self.require_source(source_id)
+        # Check both rows inside the write transaction.  Checking the source
+        # on a separate connection left a race where a concurrent delete
+        # produced a raw foreign-key error instead of SourceNotFound.
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_source(connection, source_id)
             collection = connection.execute(
                 "SELECT id FROM collections WHERE id = ?", (int(collection_id),)
             ).fetchone()
@@ -896,6 +1566,22 @@ class SourceStore:
                 (int(collection_id), int(source_id), time.time()),
             )
         return cursor.rowcount > 0
+
+    def collections_for_source(self, source_id: int) -> list[dict[str, Any]]:
+        """Return the collections that currently contain one source."""
+        self.require_source(source_id)
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT c.*
+                FROM collections c
+                JOIN collection_sources cs ON cs.collection_id = c.id
+                WHERE cs.source_id = ?
+                ORDER BY c.name COLLATE NOCASE
+                """,
+                (int(source_id),),
+            ).fetchall()
+        return [self._collection(row) for row in rows]
 
     def remove_from_collection(self, collection_id: int, source_id: int) -> bool:
         with self._connect() as connection:
@@ -1297,7 +1983,12 @@ class SourceStore:
             sources = connection.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
             files = connection.execute("SELECT COUNT(*) FROM source_files").fetchone()[0]
             collections = connection.execute("SELECT COUNT(*) FROM collections").fetchone()[0]
-            links = connection.execute("SELECT COUNT(*) FROM debrid_links").fetchone()[0]
+            links = connection.execute(
+                "SELECT COUNT(*) FROM debrid_files WHERE url <> ''"
+            ).fetchone()[0]
+            legacy_links = connection.execute(
+                "SELECT COUNT(*) FROM debrid_links"
+            ).fetchone()[0]
             hashlist_items = connection.execute(
                 "SELECT COUNT(*) FROM dmm_hashlist"
             ).fetchone()[0]
@@ -1308,7 +1999,7 @@ class SourceStore:
             "sources": int(sources),
             "files": int(files),
             "collections": int(collections),
-            "links": int(links),
+            "links": int(links) + int(legacy_links),
             "hashlist_items": int(hashlist_items),
             "hashlist_mapped": int(hashlist_mapped),
         }

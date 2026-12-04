@@ -96,6 +96,28 @@ def test_crash_is_detected_and_restart_works() -> None:
     assert status["restarts"] == 1
 
 
+def test_metadata_works_after_a_worker_crash() -> None:
+    async def scenario():
+        broker = SourceBroker(command=command(), restart_backoff=0)
+        try:
+            try:
+                await broker.request({"op": "search", "source": "crash"}, timeout=5)
+            except SourceBrokerError:
+                pass
+            else:
+                raise AssertionError("le crash aurait dû lever")
+            answer = await broker.request({"op": "metadata", "info_hash": "a" * 40})
+            return answer, broker.status()
+        finally:
+            await broker.aclose()
+
+    answer, status = asyncio.run(scenario())
+    assert answer["ok"] is True
+    assert answer["metadata"]["files"][0]["index"] == 0
+    assert status["state"] == "running"
+    assert status["restarts"] == 1
+
+
 def test_restart_budget_stops_the_loop() -> None:
     async def scenario():
         broker = SourceBroker(command=command(), restart_backoff=0, max_restarts=2)

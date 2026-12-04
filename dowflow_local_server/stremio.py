@@ -31,6 +31,50 @@ self.addEventListener('activate', (event) => {
 });
 """
 
+# Runs before the Stremio bundle.  Old DowFlow versions left the legacy
+# ``5001/film`` and ``8080`` streaming-server entries in the Stremio profile;
+# the fork only appended the current URL, so those dead entries stayed in the
+# settings list.  Replace the list with the central proxy and make sure the
+# bundle receives the local API/streaming parameters even when /stremio is
+# opened directly (the Close button used to do exactly that).
+LOCAL_CONFIG_SCRIPT = """<script>
+(function () {
+  try {
+    var server = location.origin + '/streaming-server';
+    var params = new URLSearchParams(location.search);
+    try {
+      var stored = JSON.parse(localStorage.getItem('streaming_server_urls') || 'null');
+      var items = stored && stored.items;
+      var urls = items ? Object.keys(items) : [];
+      if (!items || urls.length !== 1 || urls[0] !== server) {
+        var next = {uid: null, items: {}};
+        next.items[server] = new Date().toISOString();
+        localStorage.setItem('streaming_server_urls', JSON.stringify(next));
+      }
+    } catch (storageError) { /* the app keeps its stored profile */ }
+    if (params.get('dowflowApi') !== location.origin || params.get('streamingServerUrl') !== server) {
+      var target = new URL(location.href);
+      target.searchParams.set('dowflowApi', location.origin);
+      target.searchParams.set('streamingServerUrl', server);
+      location.replace(target.toString());
+    }
+  } catch (error) { /* the app still loads with the profile URL */ }
+})();
+</script>"""
+
+
+def _index_response(index: Path) -> Response:
+    """Serve the Stremio shell with the local configuration bootstrap."""
+    try:
+        page = index.read_text(encoding="utf-8")
+    except OSError:
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    if "<body>" in page:
+        page = page.replace("<body>", "<body>" + LOCAL_CONFIG_SCRIPT, 1)
+    else:
+        page += LOCAL_CONFIG_SCRIPT
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
 
 def _safe_file(root: Path, relative: str) -> Path | None:
     if not relative:
@@ -73,7 +117,7 @@ def create_stremio_app(build_dir: Path, *, ensure=None) -> Starlette:
                     status_code=503,
                     headers={"Cache-Control": "no-store"},
                 )
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+            return _index_response(index)
 
         if relative == "service-worker.js":
             return Response(
@@ -90,7 +134,7 @@ def create_stremio_app(build_dir: Path, *, ensure=None) -> Starlette:
         if "." not in relative.rsplit("/", 1)[-1]:
             await ensure_once()
             if index.is_file():
-                return FileResponse(index, headers={"Cache-Control": "no-cache"})
+                return _index_response(index)
         return Response("Not found", status_code=404)
 
     routes = [Route("/{path:path}", page, methods=["GET", "HEAD"])]

@@ -108,7 +108,17 @@ def test_addon_close_button_uses_central_stremio(tmp_path: Path, monkeypatch) ->
     client = TestClient(create_app(settings))
     page = client.get("/configure")
     assert page.status_code == 200
-    assert "http://127.0.0.1:8765/stremio/#/addons" in page.text
+    assert (
+        "http://127.0.0.1:8765/stremio/?dowflowApi=http%3A%2F%2F127.0.0.1%3A8765"
+        in page.text
+    )
+    assert (
+        "streamingServerUrl=http%3A%2F%2F127.0.0.1%3A8765%2Fstreaming-server"
+        in page.text
+    )
+    assert "&streamingServerUrl=" in page.text
+    assert "&amp;streamingServerUrl" not in page.text
+    assert "#/addons" in page.text
     assert "http://127.0.0.1:8080" not in page.text
 
 

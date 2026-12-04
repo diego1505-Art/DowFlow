@@ -13,7 +13,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 from string import Template
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -89,6 +89,7 @@ from .sources import (
     SourceValidationError,
 )
 from .sources.page import SOURCES_PAGE
+from .sources.streaming import StreamingEngineCache, invalidate_stream_engine
 from .worker.broker import redact
 
 LOGGER = logging.getLogger("dowflow_extension")
@@ -665,7 +666,7 @@ function nativeCloseApi() {
 }
 
 // En mode central, Stremio Web est servi sous /stremio sur le serveur local.
-const STREMIO_ADDONS_URL = '$stremio_addons_url';
+const STREMIO_ADDONS_URL = $stremio_addons_url;
 
 function stremioAddonsUrl() {
   try {
@@ -685,7 +686,7 @@ function tryClose() {
   if (nativeCloseApi()) { openAddons(); return; }
   // Onglet ouvert par Stremio (window.open) : le fermer ramène à sa page des
   // addons ; s'il refuse, la page des addons est ouverte dans cet onglet.
-  window.close();
+  try { window.close(); } catch (error) { /* le repli ci-dessous prend le relais */ }
   window.setTimeout(openAddons, 350);
 }
 
@@ -1052,7 +1053,7 @@ async function toggleIndexer(indexer, enabled) {
 }
 
 async function deleteIndexer(indexer) {
-  if (!window.confirm('Supprimer l\'indexeur « ' + (indexer.name || indexer.id) + ' » ?')) { return; }
+  if (!window.confirm("Supprimer l'indexeur « " + (indexer.name || indexer.id) + " » ?")) { return; }
   try {
     const response = await fetch('/api/indexers/' + encodeURIComponent(indexer.id), {method: 'DELETE'});
     const data = await response.json();
@@ -1110,13 +1111,25 @@ def _stremio_addons_url(settings: Settings) -> str:
     Central mode serves Stremio Web at /stremio on the same origin, so no
     interface link exposes 8080.  The standalone addon keeps its historical
     Stremio page as an explicit rollback.
+
+    The Stremio fork installs (or migrates) the local addon from the
+    ``dowflowApi`` parameter.  Without it the fork falls back to the
+    standalone 8090 port, which central mode never starts, so the addon never
+    appears in that Stremio profile.
     """
     public = os.environ.get("DOWFLOW_STREMIO_PUBLIC_URL", "").strip().rstrip("/")
     if not public and settings.base_path:
         public = f"{settings.origin}/stremio"
-    if public:
-        return f"{public}/#/addons"
-    return "http://127.0.0.1:8080/#/addons"
+    if not public:
+        return "http://127.0.0.1:8080/#/addons"
+    parameters = {"dowflowApi": settings.origin}
+    if settings.base_path or public.startswith(settings.origin):
+        parameters["streamingServerUrl"] = f"{settings.origin}/streaming-server"
+    base, _separator, existing = public.partition("?")
+    query = urlencode(parameters)
+    if existing:
+        query = f"{existing}&{query}"
+    return f"{base.rstrip('/')}/?{query}#/addons"
 
 
 def _manifest(settings: Settings) -> dict:
@@ -1311,6 +1324,11 @@ def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
         comet_fallback_timeout=app.state.settings.comet_timeout,
         sources_db_path=str(app.state.settings.resolved_sources_db_path),
     )
+    # A rebuilt registry must keep the Source Manager bridge: without it a
+    # configuration save would silently revert streams to fileIdx 0.
+    local_engine = app.state.engines.get("local_sources")
+    if local_engine is not None and hasattr(local_engine, "set_selection_resolver"):
+        local_engine.set_selection_resolver(app.state.sources.selection_for_hash)
     app.state.unified.update(app.state.engines, config.preferences)
     app.state.delivery.update_config(config.delivery)
     app.state.sources.update_config(config.sources)
@@ -1368,9 +1386,20 @@ def _raise_source_error(exc: Exception) -> None:
     if isinstance(exc, SourceNotFound):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(exc, DebridPending):
+        detail: object = str(exc)
+        state = str(getattr(exc, "state", "") or "")
+        job_id = str(getattr(exc, "job_id", "") or "")
+        if state or job_id:
+            # The client can show the exact phase without guessing, and a
+            # retry always resumes the persisted job instead of re-adding it.
+            detail = {"message": str(exc)}
+            if state:
+                detail["state"] = state  # type: ignore[index]
+            if job_id:
+                detail["job_id"] = job_id  # type: ignore[index]
         raise HTTPException(
             status_code=409,
-            detail=str(exc),
+            detail=detail,
             headers={"Retry-After": str(max(1, exc.retry_after))},
         ) from exc
     if isinstance(exc, DebridError):
@@ -1380,6 +1409,12 @@ def _raise_source_error(exc: Exception) -> None:
             status = 429
         elif exc.kind == "network":
             status = 503
+        elif exc.kind == "mapping":
+            # Links exist but need an explicit BEP-3 association: a client
+            # action, not an upstream failure.
+            status = 422
+        elif exc.kind == "cancelled":
+            status = 409
         else:
             status = 502
         headers = {"Retry-After": str(max(1, exc.retry_after))} if exc.retry_after else None
@@ -1566,6 +1601,15 @@ def create_app(
         settings.resolved_sources_db_path,
         configuration.sources,
     )
+    # The engine builds every stream's fileIdx: give it the Source Manager's
+    # persisted choice instead of letting each consumer guess.  The resolver
+    # is read-only and evaluated again on every search.
+    local_engine = app.state.engines.get("local_sources")
+    if local_engine is not None and hasattr(local_engine, "set_selection_resolver"):
+        local_engine.set_selection_resolver(app.state.sources.selection_for_hash)
+    app.state.streaming_cache = StreamingEngineCache()
+
+    app.router.add_event_handler("shutdown", app.state.streaming_cache.close)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -2040,6 +2084,33 @@ def create_app(
             raise
         except (ValueError, SourceValidationError) as exc:
             _raise_source_error(exc)
+        # Refreshed files can move or remove the selected index: rebuild the
+        # stream list instead of serving the old one.
+        request.app.state.unified.clear_cache()
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/sources/{source_id}/select")
+    async def api_source_select(source_id: int, request: Request):
+        """Persist the BEP-3 file index the player must use as fileIdx."""
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request, max_bytes=64 * 1024)
+        raw = payload.get("file_index", payload.get("fileIdx"))
+        try:
+            file_index = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="file_index invalide") from exc
+        if file_index < 0:
+            raise HTTPException(status_code=400, detail="file_index invalide")
+        try:
+            result = await asyncio.to_thread(
+                manager.select_file, source_id, file_index
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        # A cached stream list still carries the previous fileIdx; the next
+        # search must rebuild it from the new selection.
+        request.app.state.unified.clear_cache()
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sources/hashlist")
@@ -2152,12 +2223,27 @@ def create_app(
         _require_own_origin(request, settings)
         manager: SourceManager = request.app.state.sources
         try:
+            source = await asyncio.to_thread(manager.get_source, source_id)
             deleted = await asyncio.to_thread(manager.delete_source, source_id)
+        except SourceNotFound:
+            raise HTTPException(status_code=404, detail="source introuvable")
         except (ValueError, SourceValidationError) as exc:
             _raise_source_error(exc)
         if not deleted:
             raise HTTPException(status_code=404, detail="source introuvable")
-        return JSONResponse({"deleted": True}, headers={"Cache-Control": "no-store"})
+        # The SQLite row is gone; destroy the Streaming Server engine and its
+        # cache only when nothing else in DowFlow still references the hash.
+        invalidation = await asyncio.to_thread(
+            invalidate_stream_engine,
+            manager,
+            request.app.state.streaming_cache,
+            str(source.get("infohash") or ""),
+        )
+        request.app.state.unified.clear_cache()
+        return JSONResponse(
+            {"deleted": True, "stream_cache": invalidation},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/sources/{source_id}/links")
     async def api_source_links(source_id: int, request: Request):
@@ -2175,6 +2261,57 @@ def create_app(
             {"links": links},
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/api/sources/{source_id}/debrid")
+    async def api_source_debrid(source_id: int, request: Request):
+        """Provider files, explicit mapping and the persisted job state."""
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            source = await asyncio.to_thread(manager.get_source, source_id)
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(
+            {
+                "source_id": source_id,
+                "infohash": source.get("infohash"),
+                "provider": source.get("provider") or manager.config.provider,
+                "job": source.get("debrid_job"),
+                "provider_files": source.get("provider_files") or [],
+                "links": source.get("links") or [],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/sources/{source_id}/debrid/map")
+    async def api_source_debrid_map(source_id: int, request: Request):
+        """Bind an ambiguous provider file to an explicit BEP-3 index."""
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        payload = await _read_json(request, max_bytes=64 * 1024)
+        provider = payload.get("provider", "")
+        provider_file_id = payload.get("provider_file_id", "")
+        if not isinstance(provider, str) or not isinstance(provider_file_id, str):
+            raise HTTPException(status_code=400, detail="provider invalide")
+        if not provider_file_id.strip():
+            raise HTTPException(status_code=400, detail="provider_file_id requis")
+        try:
+            file_index = int(payload.get("file_index", payload.get("fileIdx")))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="file_index invalide") from exc
+        try:
+            result = await asyncio.to_thread(
+                manager.map_provider_file,
+                source_id,
+                provider=provider,
+                provider_file_id=provider_file_id,
+                file_index=file_index,
+            )
+        except (ValueError, SourceValidationError) as exc:
+            _raise_source_error(exc)
+        # A newly mapped link changes the streams of this hash.
+        request.app.state.unified.clear_cache()
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sources/{source_id}/resolve")
     async def api_source_resolve(source_id: int, request: Request):
@@ -2195,6 +2332,9 @@ def create_app(
             )
         except (DebridError, ValueError, SourceValidationError) as exc:
             _raise_source_error(exc)
+        # A resolved link changes the stream this hash must produce; a cached
+        # torrent-only answer must not survive the next Stremio request.
+        request.app.state.unified.clear_cache()
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/player/status")
@@ -2936,7 +3076,7 @@ def create_app(
         page = CONFIG_PAGE.safe_substitute(
             version=html.escape(__version__),
             addon_name=html.escape(ADDON_NAME),
-            stremio_addons_url=html.escape(_stremio_addons_url(settings), quote=True),
+            stremio_addons_url=json.dumps(_stremio_addons_url(settings)),
             load_error_html=load_error_html,
             direct_checked=_checked(delivery["direct_enabled"]),
             http_checked=_checked(delivery["http_enabled"]),

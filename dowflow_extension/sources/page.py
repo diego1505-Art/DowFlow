@@ -62,6 +62,36 @@ code { color:#b7d7ff; }
 .small { font-size:12px; color:var(--muted); }
 .topbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }
 .spacer { flex:1; }
+.filters { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.filters label { margin:0; }
+.filters input[type=search] { flex:1 1 200px; max-width:280px; font-family:system-ui,"Segoe UI",sans-serif; }
+.filters select { width:auto; min-width:140px; }
+.filter-group { display:flex; align-items:center; gap:6px; }
+.table-scroll { max-width:100%; overflow-x:auto; }
+.detail { border:1px solid var(--line); border-radius:10px; padding:14px 16px;
+          margin-top:14px; background:#101722; }
+.detail h3 { margin:0; font-size:18px; }
+.detail h4 { margin:16px 0 4px; font-size:14px; }
+.detail-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+               gap:8px 18px; margin-top:12px; }
+.detail-grid dt { color:var(--muted); font-size:12px; }
+.detail-grid dd { margin:2px 0 0; overflow-wrap:anywhere; }
+.badge { display:inline-block; border:1px solid var(--line); border-radius:999px;
+         padding:1px 7px; margin-left:6px; color:var(--muted); font-size:11px; }
+.badge.selected { color:var(--ok); border-color:#1e5c34; background:#0f2418; }
+.collection-tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.collection-tag { display:flex; align-items:center; gap:6px; border:1px solid var(--line);
+                  border-radius:999px; padding:3px 7px 3px 10px; font-size:12px; }
+.collection-tag button { padding:2px 6px; font-size:11px; }
+@media (max-width:760px) {
+  .source-table thead { display:none; }
+  .source-table, .source-table tbody, .source-table tr, .source-table td { display:block; width:100%; }
+  .source-table tr { padding:10px 0; border-bottom:1px solid var(--line); }
+  .source-table td { border:0; padding:2px 0; }
+  .source-table td[data-label]::before { content:attr(data-label) " · "; color:var(--muted); font-size:12px; }
+  .source-table td:first-child { padding-bottom:6px; }
+  .source-table .actions { margin-top:6px; flex-wrap:wrap; }
+}
 </style>
 </head>
 <body>
@@ -148,19 +178,32 @@ code { color:#b7d7ff; }
     <div class="topbar">
       <h2 style="margin:0">Sources</h2>
       <div class="spacer"></div>
-      <label for="source-filter" style="margin:0">Collection</label>
-      <select id="source-filter" style="width:auto;min-width:160px">
-        <option value="">Toutes</option>
-      </select>
-      <button id="refresh-button" class="secondary" type="button">Rafraîchir</button>
+      <div class="filters">
+        <input id="source-search" type="search" placeholder="Nom, hash ou fichier" aria-label="Rechercher une source" autocomplete="off">
+        <div class="filter-group">
+          <label for="source-filter">Collection</label>
+          <select id="source-filter">
+            <option value="">Toutes</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <label for="collection-target">Ajouter à</label>
+          <select id="collection-target">
+            <option value="">Aucune collection</option>
+          </select>
+        </div>
+        <button id="refresh-button" class="secondary" type="button">Rafraîchir</button>
+      </div>
     </div>
     <div id="sources-message" class="message"></div>
-    <table>
-      <thead><tr><th>Nom</th><th>Infohash</th><th>Fichiers</th><th>Liens</th><th>Actions</th></tr></thead>
-      <tbody id="sources-body"><tr><td colspan="5" class="small">Chargement…</td></tr></tbody>
-    </table>
+    <div class="table-scroll">
+      <table class="source-table">
+        <thead><tr><th>Nom</th><th>Infohash</th><th>Fichiers</th><th>Liens</th><th>Actions</th></tr></thead>
+        <tbody id="sources-body"><tr><td colspan="5" class="small">Chargement…</td></tr></tbody>
+      </table>
+    </div>
+    <div id="files-output" class="detail" hidden></div>
     <div id="links-output" class="links"></div>
-    <div id="files-output" class="links"></div>
   </div>
 
   <div class="card">
@@ -171,10 +214,12 @@ code { color:#b7d7ff; }
       <div style="align-self:end"><button id="collection-button" type="button">Créer</button></div>
     </div>
     <div id="collections-message" class="message"></div>
-    <table>
-      <thead><tr><th>Collection</th><th>Sources</th><th>Actions</th></tr></thead>
-      <tbody id="collections-body"><tr><td colspan="3" class="small">Chargement…</td></tr></tbody>
-    </table>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Collection</th><th>Sources</th><th>Actions</th></tr></thead>
+        <tbody id="collections-body"><tr><td colspan="3" class="small">Chargement…</td></tr></tbody>
+      </table>
+    </div>
   </div>
 
   <p class="footer small">DowFlow $version · stockage local uniquement · les URL débridées sont temporaires.</p>
@@ -197,14 +242,24 @@ async function api(path, options) {
   try { data = await response.json(); } catch (error) { data = {}; }
   if (!response.ok) {
     var detail = data.detail || ('HTTP ' + response.status);
+    var jobState = '';
+    var jobId = '';
     if (detail && typeof detail === 'object') {
+      jobState = detail.state || '';
+      jobId = detail.job_id || '';
       detail = detail.message || detail.code || JSON.stringify(detail);
     }
-    throw new Error(detail);
+    var failure = new Error(detail);
+    failure.status = response.status;
+    failure.retryAfter = Number(response.headers.get('Retry-After')) || 0;
+    failure.jobState = jobState;
+    failure.jobId = jobId;
+    throw failure;
   }
   return data;
 }
-var state = { status: null, sources: [], collections: [], players: {}, hashlists: [] };
+var state = { status: null, sources: [], collections: [], players: {}, hashlists: [],
+              detailId: null, query: '', refreshSeq: 0 };
 
 function renderStatus(data) {
   state.status = data;
@@ -236,17 +291,21 @@ function renderLinks(files) {
     var info = document.createElement('div');
     var path = document.createElement('div');
     path.className = 'link-path';
-    path.textContent = file.path || ('Fichier ' + (i + 1));
+    var mapped = (file.index === null || file.index === undefined)
+      ? (file.mapping === 'ambiguous' ? ' · ambigu (sélection requise)' : ' · non associé')
+      : ' · index BEP-3 ' + file.index;
+    path.textContent = (file.path || ('Fichier ' + (i + 1))) + mapped +
+      (file.provider ? ' · ' + file.provider : '');
     var url = document.createElement('div');
     url.className = 'link-url';
-    url.textContent = file.url;
+    url.textContent = file.redacted ? 'URL masquée (jeton provider)' : file.url;
     info.appendChild(path);
     info.appendChild(url);
     var actions = document.createElement('div');
     actions.className = 'link-actions';
     ['vlc', 'mpv'].forEach(function (player) {
       var availability = state.players[player] || {};
-      if (!availability.available) return;
+      if (!availability.available || file.redacted) return;
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'secondary';
@@ -280,35 +339,39 @@ async function openExternal(player, url) {
   }
 }
 
-function collectionOptions(selected) {
-  var html = '<option value="">—</option>';
-  for (var i = 0; i < state.collections.length; i += 1) {
-    var item = state.collections[i];
-    html += '<option value="' + item.id + '"' + (String(selected) === String(item.id) ? ' selected' : '') + '>' +
-      esc(item.name) + '</option>';
-  }
-  return html;
-}
-
 function renderSources(sources) {
   state.sources = sources;
   var body = document.getElementById('sources-body');
   if (!sources.length) {
-    body.innerHTML = '<tr><td colspan="5" class="small">Aucune source. Importe un magnet pour commencer.</td></tr>';
+    var filtered = state.query || document.getElementById('source-filter').value;
+    var message = filtered
+      ? 'Aucune source ne correspond à cette recherche ou à ce filtre.'
+      : 'Aucune source. Importe un magnet ou un fichier .torrent pour commencer.';
+    body.innerHTML = '<tr><td colspan="5" class="small"><div>' + esc(message) + '</div>' +
+      (filtered ? '<button type="button" class="secondary" data-action="clear-filters">Afficher toutes les sources</button>' : '') +
+      '</td></tr>';
     return;
   }
   var html = '';
   for (var i = 0; i < sources.length; i += 1) {
     var item = sources[i];
+    var meta = [];
+    var size = formatBytes(item.size_bytes);
+    if (size) meta.push(size);
+    if (item.provider) meta.push(item.provider);
+    var kind = item.metadata && item.metadata.metadata_source;
+    if (kind) meta.push(kind === 'bep9' ? 'BEP-9' : kind);
     html += '<tr>' +
-      '<td><strong>' + esc(item.display_name) + '</strong><div class="small">' + esc(item.magnet_uri.slice(0, 110)) + '…</div></td>' +
-      '<td><code>' + esc(item.infohash.slice(0, 12)) + '…</code></td>' +
-      '<td>' + item.file_count + ' <span class="small">(' + item.video_count + ' vidéo)</span></td>' +
-      '<td>' + item.link_count + '</td>' +
+      '<td><strong>' + esc(item.display_name) + '</strong><div class="small">' + esc(item.magnet_uri.slice(0, 110)) + '…</div>' +
+        (meta.length ? '<div class="small">' + esc(meta.join(' · ')) + '</div>' : '') + '</td>' +
+      '<td data-label="Infohash"><code title="' + esc(item.infohash) + '">' + esc(item.infohash.slice(0, 12)) + '…</code></td>' +
+      '<td data-label="Fichiers">' + item.file_count + ' <span class="small">(' + item.video_count + ' vidéo)</span></td>' +
+      '<td data-label="Liens">' + item.link_count + '</td>' +
       '<td><div class="actions">' +
-        '<button type="button" class="secondary" data-action="metadata" data-id="' + item.id + '">Fichiers</button>' +
+        '<button type="button" class="secondary" data-action="details" data-id="' + item.id + '">Détails</button>' +
+        '<button type="button" class="secondary" data-action="metadata" data-id="' + item.id + '" title="Récupérer les fichiers via BEP-9">BEP-9</button>' +
+        '<button type="button" class="secondary" data-action="add" data-id="' + item.id + '" title="Ajouter à la collection cible">Collection</button>' +
         '<button type="button" data-action="resolve" data-id="' + item.id + '">Débrider</button>' +
-        '<button type="button" class="secondary" data-action="add" data-id="' + item.id + '">Collection</button>' +
         '<button type="button" class="danger" data-action="delete" data-id="' + item.id + '">Supprimer</button>' +
       '</div></td>' +
     '</tr>';
@@ -325,17 +388,112 @@ function formatBytes(value) {
   return size.toFixed(index ? 1 : 0) + ' ' + units[index];
 }
 
-function renderFiles(result) {
+function formatDate(value) {
+  if (!value) return '';
+  var date = new Date(value);
+  return isNaN(date.getTime()) ? String(value) : date.toLocaleString('fr-FR');
+}
+
+function renderDetail(source) {
   var box = document.getElementById('files-output');
   box.textContent = '';
-  var files = (result && result.files) || [];
-  var selected = (result && result.selected) || {};
-  if (!files.length) {
-    box.textContent = 'Aucun fichier retourné par les métadonnées.';
+  if (!source) {
+    box.hidden = true;
+    state.detailId = null;
+    document.getElementById('links-output').textContent = '';
     return;
   }
-  for (var i = 0; i < files.length; i += 1) {
-    var file = files[i] || {};
+  state.detailId = source.id;
+  box.hidden = false;
+  var metadata = source.metadata || {};
+
+  var head = document.createElement('div');
+  head.className = 'topbar';
+  var title = document.createElement('h3');
+  title.textContent = source.display_name || source.infohash;
+  var close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'secondary';
+  close.textContent = 'Fermer';
+  close.addEventListener('click', function () { renderDetail(null); });
+  head.appendChild(title);
+  head.appendChild(document.createElement('div')).className = 'spacer';
+  head.appendChild(close);
+  box.appendChild(head);
+
+  var grid = document.createElement('dl');
+  grid.className = 'detail-grid';
+  function field(label, value, code) {
+    var dt = document.createElement('dt');
+    dt.textContent = label;
+    var dd = document.createElement('dd');
+    if (code) {
+      var node = document.createElement('code');
+      node.textContent = value || '—';
+      dd.appendChild(node);
+    } else {
+      dd.textContent = value || '—';
+    }
+    grid.appendChild(dt);
+    grid.appendChild(dd);
+  }
+  field('Infohash', source.infohash, true);
+  field('Magnet', source.magnet_uri, true);
+  field('Taille', formatBytes(source.size_bytes) || 'inconnue');
+  field('Débrideur', source.provider || 'défaut');
+  if (source.debrid_job) {
+    field('Job Debrid', source.debrid_job.state +
+      (source.debrid_job.message ? ' · ' + source.debrid_job.message : ''));
+  }
+  field('Métadonnées', [metadata.metadata_source, formatDate(metadata.metadata_at)].filter(Boolean).join(' · ') || 'aucune');
+  if (Array.isArray(metadata.trackers) && metadata.trackers.length) {
+    field('Trackers', metadata.trackers.join(' · '));
+  }
+  field('Ajoutée', formatDate(source.created_at));
+  field('Dernière activité', formatDate(source.last_seen_at));
+  box.appendChild(grid);
+
+  var collectionTitle = document.createElement('h4');
+  collectionTitle.textContent = 'Collections';
+  box.appendChild(collectionTitle);
+  var collections = source.collections || [];
+  if (!collections.length) {
+    var none = document.createElement('div');
+    none.className = 'small';
+    none.textContent = 'Aucune collection.';
+    box.appendChild(none);
+  } else {
+    var tags = document.createElement('div');
+    tags.className = 'collection-tags';
+    collections.forEach(function (collection) {
+      var tag = document.createElement('span');
+      tag.className = 'collection-tag';
+      tag.appendChild(document.createTextNode(collection.name));
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger';
+      remove.textContent = 'Retirer';
+      remove.title = 'Retirer de ' + collection.name;
+      remove.setAttribute('data-remove-collection', collection.id);
+      remove.setAttribute('data-collection-name', collection.name);
+      tag.appendChild(remove);
+      tags.appendChild(tag);
+    });
+    box.appendChild(tags);
+  }
+
+  var files = source.files || [];
+  var selected = source.selected || {};
+  var fileTitle = document.createElement('h4');
+  fileTitle.textContent = 'Fichiers (' + files.length + ')';
+  box.appendChild(fileTitle);
+  if (!files.length) {
+    var empty = document.createElement('div');
+    empty.className = 'small';
+    empty.textContent = 'Aucune liste locale. Le bouton BEP-9 peut interroger un pair distant.';
+    box.appendChild(empty);
+  }
+  files.forEach(function (file) {
     var row = document.createElement('div');
     row.className = 'link-row';
     var info = document.createElement('div');
@@ -347,13 +505,109 @@ function renderFiles(result) {
     var bits = [];
     if (file.size_bytes) bits.push(formatBytes(file.size_bytes));
     bits.push(file.is_video ? 'vidéo' : 'non vidéo');
-    if (String(file.index) === String(selected.index)) bits.push('sélectionné');
     meta.textContent = bits.join(' · ');
     info.appendChild(path);
     info.appendChild(meta);
     row.appendChild(info);
+    if (String(file.index) === String(selected.index)) {
+      var badge = document.createElement('span');
+      badge.className = 'badge selected';
+      badge.textContent = 'sélectionné';
+      row.appendChild(badge);
+    } else if (file.is_video) {
+      var choose = document.createElement('button');
+      choose.type = 'button';
+      choose.className = 'secondary';
+      choose.textContent = 'Sélectionner';
+      choose.title = 'Utiliser index ' + file.index + ' comme fileIdx';
+      choose.setAttribute('data-select-file', file.index);
+      row.appendChild(choose);
+    }
     box.appendChild(row);
+  });
+  var providerFiles = source.provider_files || [];
+  if (providerFiles.length) {
+    var providerTitle = document.createElement('h4');
+    providerTitle.textContent = 'Fichiers provider (' + providerFiles.length + ') · associer explicitement';
+    box.appendChild(providerTitle);
+    var videos = files.filter(function (file) { return file.is_video; });
+    providerFiles.forEach(function (file) {
+      var row = document.createElement('div');
+      row.className = 'link-row';
+      var info = document.createElement('div');
+      var path = document.createElement('div');
+      path.className = 'link-path';
+      path.textContent = (file.path || file.provider_file_id) + ' · ' + file.provider +
+        (file.file_index === null || file.file_index === undefined
+          ? ' · ' + (file.mapping || 'non associé')
+          : ' · index BEP-3 ' + file.file_index);
+      info.appendChild(path);
+      if (file.reason) {
+        var reason = document.createElement('div');
+        reason.className = 'small';
+        reason.textContent = file.reason;
+        info.appendChild(reason);
+      }
+      row.appendChild(info);
+      if ((file.file_index === null || file.file_index === undefined) &&
+          file.url && videos.length) {
+        var chooser = document.createElement('select');
+        videos.forEach(function (video) {
+          var option = document.createElement('option');
+          option.value = String(video.index);
+          option.textContent = '#' + video.index + ' · ' + (video.path || 'vidéo');
+          chooser.appendChild(option);
+        });
+        var assign = document.createElement('button');
+        assign.type = 'button';
+        assign.className = 'secondary';
+        assign.textContent = 'Associer';
+        assign.title = 'Utiliser cet index BEP-3 pour ce fichier provider';
+        assign.addEventListener('click', async function () {
+          assign.disabled = true;
+          try {
+            await api('/api/sources/' + source.id + '/debrid/map', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({
+                provider: file.provider,
+                provider_file_id: file.provider_file_id,
+                file_index: Number(chooser.value)
+              })
+            });
+            await loadDetail(source.id, true);
+            text('sources-message', 'Fichier provider associé à l’index BEP-3 ' + chooser.value + '.');
+          } catch (error) {
+            text('sources-message', error.message, 'bad');
+            assign.disabled = false;
+          }
+        });
+        row.appendChild(chooser);
+        row.appendChild(assign);
+      }
+      box.appendChild(row);
+    });
   }
+  renderLinks(source.links || []);
+}
+
+async function loadDetail(sourceId, quiet) {
+  var source = await api('/api/sources/' + sourceId);
+  renderDetail(source);
+  if (!quiet) text('sources-message', 'Détails chargés.');
+  return source;
+}
+
+function renderCollectionTargets(collections) {
+  var select = document.getElementById('collection-target');
+  var previous = select.value;
+  var html = '<option value="">Aucune collection</option>';
+  for (var i = 0; i < collections.length; i += 1) {
+    html += '<option value="' + collections[i].id + '">' + esc(collections[i].name) + '</option>';
+  }
+  select.innerHTML = html;
+  var exists = collections.some(function (item) { return String(item.id) === String(previous); });
+  select.value = exists ? previous : (collections.length ? String(collections[0].id) : '');
 }
 
 function renderCollections(collections) {
@@ -379,6 +633,7 @@ function renderCollections(collections) {
   }
   filter.innerHTML = filterHtml;
   filter.value = selected;
+  renderCollectionTargets(collections);
 }
 
 function renderHashlists(lists) {
@@ -395,36 +650,72 @@ function renderHashlists(lists) {
   select.value = selected;
 }
 
+function setSourceControlsEnabled(enabled) {
+  [
+    'import-text', 'import-file', 'import-file-button', 'import-button',
+    'hashlist-text', 'hashlist-key', 'hashlist-enabled', 'hashlist-identify',
+    'hashlist-import', 'hashlist-identify-button', 'hashlist-lists', 'hashlist-delete',
+    'source-search', 'source-filter', 'collection-target', 'collection-name',
+    'collection-description', 'collection-button'
+  ].forEach(function (id) {
+    var node = document.getElementById(id);
+    if (node) node.disabled = !enabled;
+  });
+}
+
 async function refresh() {
+  var sequence = ++state.refreshSeq;
   try {
     var status = await api('/api/sources/status');
+    if (sequence !== state.refreshSeq) return;
     renderStatus(status);
     if (!status.enabled) {
+      setSourceControlsEnabled(false);
       text('sources-message', 'Active le Source Manager dans la configuration pour importer des sources.', 'bad');
       document.getElementById('sources-body').innerHTML = '<tr><td colspan="5" class="small">Source Manager désactivé.</td></tr>';
       document.getElementById('collections-body').innerHTML = '<tr><td colspan="3" class="small">Source Manager désactivé.</td></tr>';
       return;
     }
+    setSourceControlsEnabled(true);
     var filter = document.getElementById('source-filter').value;
-    var query = filter ? '?collection_id=' + encodeURIComponent(filter) : '';
+    var params = new URLSearchParams();
+    state.query = document.getElementById('source-search').value.trim();
+    if (state.query) params.set('q', state.query);
+    if (filter) params.set('collection_id', filter);
+    var query = params.toString() ? '?' + params.toString() : '';
     var results = await Promise.all([
       api('/api/sources' + query),
       api('/api/collections'),
       api('/api/player/status'),
       api('/api/sources/hashlist/lists')
     ]);
+    if (sequence !== state.refreshSeq) return;
     state.players = results[2].players || {};
     renderCollections(results[1].collections || []);
     renderSources(results[0].sources || []);
+    var visible = (results[0].sources || []).some(function (item) {
+      return String(item.id) === String(state.detailId);
+    });
+    if (!visible) renderDetail(null);
     renderHashlists(results[3].lists || []);
     text('sources-message', '');
   } catch (error) {
-    text('sources-message', error.message, 'bad');
+    if (sequence === state.refreshSeq) text('sources-message', error.message, 'bad');
   }
 }
 
+var searchTimer = null;
 document.getElementById('refresh-button').addEventListener('click', refresh);
 document.getElementById('source-filter').addEventListener('change', refresh);
+document.getElementById('source-search').addEventListener('input', function () {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(refresh, 250);
+});
+document.getElementById('source-search').addEventListener('keydown', function (event) {
+  if (event.key !== 'Enter') return;
+  clearTimeout(searchTimer);
+  refresh();
+});
 
 document.getElementById('import-file-button').addEventListener('click', async function () {
   var input = document.getElementById('import-file');
@@ -555,37 +846,74 @@ document.getElementById('sources-body').addEventListener('click', async function
   var id = button.getAttribute('data-id');
   var action = button.getAttribute('data-action');
   try {
-    if (action === 'delete') {
-      if (!confirm('Supprimer cette source et ses liens locaux ?')) return;
-      await api('/api/sources/' + id, {method: 'DELETE'});
-      text('sources-message', 'Source supprimée.');
+    if (action === 'clear-filters') {
+      document.getElementById('source-search').value = '';
+      document.getElementById('source-filter').value = '';
       await refresh();
       return;
     }
+    if (action === 'details') {
+      button.disabled = true;
+      await loadDetail(id);
+      button.disabled = false;
+      return;
+    }
+    if (action === 'delete') {
+      if (!confirm('Supprimer cette source, ses liens locaux et ses entrées de hash list ?')) return;
+      await api('/api/sources/' + id, {method: 'DELETE'});
+      if (String(state.detailId) === String(id)) renderDetail(null);
+      await refresh();
+      text('sources-message', 'Source supprimée.');
+      return;
+    }
     if (action === 'add') {
-      var collection = document.getElementById('source-filter').value;
-      if (!collection) { text('sources-message', 'Choisis une collection dans le filtre.', 'bad'); return; }
+      var target = document.getElementById('collection-target');
+      var collection = target.value;
+      if (!collection) { text('sources-message', 'Crée d’abord une collection, puis choisis-la dans « Ajouter à ».', 'bad'); return; }
       await api('/api/collections/' + collection + '/sources', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({source_id: Number(id)})
       });
-      text('sources-message', 'Ajoutée à la collection.');
       await refresh();
+      if (String(state.detailId) === String(id)) await loadDetail(id, true);
+      var name = target.options[target.selectedIndex].textContent;
+      text('sources-message', 'Ajoutée à « ' + name + ' ».');
       return;
     }
     if (action === 'resolve') {
       button.disabled = true;
       text('sources-message', 'Débridage en cours…');
-      var result = await api('/api/sources/' + id + '/resolve', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({})
-      });
-      renderLinks(result.files || []);
-      text('sources-message', (result.files || []).length + ' lien(s) vidéo débloqué(s).');
+      var attempt = 0;
+      while (attempt < 30) {
+        attempt += 1;
+        try {
+          var result = await api('/api/sources/' + id + '/resolve', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({})
+          });
+          await refresh();
+          if (String(state.detailId) === String(id)) await loadDetail(id, true);
+          var mapped = (result.links || []).filter(function (link) {
+            return link.index !== null && link.index !== undefined;
+          }).length;
+          text('sources-message', (result.files || []).length + ' fichier(s) BEP-3 · ' +
+            mapped + ' lien(s) associé(s).');
+          button.disabled = false;
+          return;
+        } catch (error) {
+          // A temporary provider state is a 409: keep the same persisted job
+          // and poll it instead of adding the magnet again.
+          if (error.status !== 409 || attempt >= 30) throw error;
+          text('sources-message', 'Débridage : ' +
+            (error.jobState || 'en préparation') + '… (' + attempt + '/30)');
+          await new Promise(function (resolve) {
+            setTimeout(resolve, Math.min(10000, (error.retryAfter || 3) * 1000));
+          });
+        }
+      }
       button.disabled = false;
-      await refresh();
       return;
     }
     if (action === 'metadata') {
@@ -596,14 +924,51 @@ document.getElementById('sources-body').addEventListener('click', async function
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({})
       });
-      renderFiles(metadata);
+      await refresh();
+      await loadDetail(id, true);
       text('sources-message', (metadata.files || []).length + ' fichier(s) métadonnée(s).');
       button.disabled = false;
-      await refresh();
     }
   } catch (error) {
     button.disabled = false;
     text('sources-message', error.message, 'bad');
+  }
+});
+
+document.getElementById('files-output').addEventListener('click', async function (event) {
+  var choose = event.target.closest('button[data-select-file]');
+  if (choose) {
+    if (!state.detailId) return;
+    choose.disabled = true;
+    try {
+      await api('/api/sources/' + state.detailId + '/select', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({file_index: Number(choose.getAttribute('data-select-file'))})
+      });
+      await loadDetail(state.detailId, true);
+      text('sources-message', 'Fichier sélectionné : index BEP-3 ' + choose.getAttribute('data-select-file') + '.');
+    } catch (error) {
+      text('sources-message', error.message, 'bad');
+      choose.disabled = false;
+    }
+    return;
+  }
+  var button = event.target.closest('button[data-remove-collection]');
+  if (!button) return;
+  var collectionId = button.getAttribute('data-remove-collection');
+  var name = button.getAttribute('data-collection-name') || 'cette collection';
+  if (!state.detailId) return;
+  if (!confirm('Retirer cette source de « ' + name + ' » ?')) return;
+  button.disabled = true;
+  try {
+    await api('/api/collections/' + collectionId + '/sources/' + state.detailId, {method: 'DELETE'});
+    await refresh();
+    await loadDetail(state.detailId, true);
+    text('sources-message', 'Source retirée de « ' + name + ' ».');
+  } catch (error) {
+    text('sources-message', error.message, 'bad');
+    button.disabled = false;
   }
 });
 
@@ -633,8 +998,9 @@ document.getElementById('collections-body').addEventListener('click', async func
   if (!confirm('Supprimer cette collection ? Les sources restent dans la bibliothèque.')) return;
   try {
     await api('/api/collections/' + button.getAttribute('data-id'), {method: 'DELETE'});
-    text('collections-message', 'Collection supprimée.');
     await refresh();
+    if (state.detailId) await loadDetail(state.detailId, true);
+    text('collections-message', 'Collection supprimée.');
   } catch (error) {
     text('collections-message', error.message, 'bad');
   }

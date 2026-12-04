@@ -159,6 +159,8 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert '<details class="card" id="engines-card" open>' in html
     assert "<summary>Recherche et qualité</summary>" in html
     assert "#/addons" in html
+    assert 'window.confirm("Supprimer l\'indexeur « "' in html
+    assert "confirm('Supprimer l'indexeur" not in html
     assert "beforeunload" in html
     # No autosave: the page only posts from the explicit save button.
     assert "sessionStorage" in html

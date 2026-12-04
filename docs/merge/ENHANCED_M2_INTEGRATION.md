@@ -23,27 +23,7 @@ fonctions de bureau d'Enhanced, avec de meilleurs réglages de sécurité :
 
 ## 2. Fonctionnalités M2 réellement intégrées
 
-### 2.1 Thèmes Stremio locaux
-
-- `film_ui.py` définit quatre thèmes **intégrés** : `default`, `amoled`,
-  `midnight`, `glass`.
-- Les feuilles sont dans `static/film-themes/` et ne contiennent ni `@import`,
-  ni `url()` distant, ni script.
-- `film_web_server.py` injecte une seule balise locale
-  `<link id="dowflow-theme" href="/dowflow-theme.css">` dans `index.html`
-  avant de servir le bundle Stremio. Le CSS est servi par le même serveur
-  loopback sur `127.0.0.1:8080`.
-- Le choix est stocké dans `film-ui.json` (donnée utilisateur, ignorée par
-  Git), via `GET/POST /api/film-ui` sur Flask. Les mutations refusent une
-  origine non loopback.
-- La page `/film` expose un bouton **Appearance**, un sélecteur et applique le
-  thème après rechargement du cadre Stremio.
-
-Limite : le thème n'est injecté que lorsque DowFlow sert le **bundle
-précompilé** avec `film_web_server.py`. Le fallback webpack dev server ne
-reçoit pas l'injection. Aucun CSS fourni par l'utilisateur n'est accepté.
-
-### 2.2 Lecteurs externes VLC/MPV
+### 2.1 Lecteurs externes VLC/MPV
 
 - `dowflow_extension/external_players.py` détecte VLC et MPV aux emplacements
   Windows/macOS/Linux connus, avec surcharge explicite
@@ -59,7 +39,7 @@ reçoit pas l'injection. Aucun CSS fourni par l'utilisateur n'est accepté.
 Non repris : le suivi de position par socket MPV / HTTP VLC d'Enhanced, la
 reprise de lecture et les sous-titres externes automatiques.
 
-### 2.3 Déjà présent, conservé
+### 2.2 Déjà présent, conservé
 
 - Toujours au premier plan via IPC gardé.
 - Discord RPC du shell musical.
@@ -82,8 +62,8 @@ reprise de lecture et les sous-titres externes automatiques.
 
 - Enhanced est MIT ; le texte et le copyright sont conservés dans
   `third_party/licenses/Stremio-Enhanced-MIT.txt`.
-- Aucun fichier Enhanced n'a été copié : les thèmes et le lanceur sont des
-  réimplémentations DowFlow à partir des concepts audités.
+- Aucun fichier Enhanced n'a été copié : le lanceur est une
+  réimplémentation DowFlow à partir des concepts audités.
 - DowFlow reste AGPL-3.0-only ; les obligations de source et de notices
   s'appliquent.
 
@@ -91,21 +71,13 @@ reprise de lecture et les sous-titres externes automatiques.
 
 | Vérification | Résultat |
 |---|---|
-| `pytest -q test/test_enhanced_m2.py` | **8 passés** |
-| Écriture/lecture/validation du thème | passées |
-| Injection réelle dans un serveur `film_web_server` lancé sur un port loopback temporaire | passée : lien présent, CSS servi |
-| `GET/POST /api/film-ui` Flask avec origine étrangère | 403 ; thème valide écrit dans un dossier temporaire |
+| `pytest -q test/test_enhanced_m2.py` | **4 passés** |
 | Validation d'URL lecteur | HTTP(S) seulement ; FTP, `javascript:`, credentials et caractères de contrôle refusés |
 | Lancement Popen | testé avec un faux exécutable et `Popen` simulé ; **aucun vrai VLC/MPV lancé** |
 | VLC/MPV installés sur cette machine | **non détectés** |
-| Thème visuel dans Stremio | **non inspecté dans un navigateur** ; seul le HTML/CSS servi a été vérifié |
 
 ## 6. Reste à faire pour M2
 
 - Installer VLC ou MPV pour un test réel de lancement.
-- Vérifier visuellement les quatre thèmes dans Stremio Web et corriger les
-  sélecteurs propres à certaines pages.
-- Décider si le fallback webpack doit aussi recevoir un thème (nécessiterait
-  une injection dans le dev server ou un proxy local).
 - Ne pas ajouter de plugins tant qu'un hôte isolé, signé et à permissions
   explicites n'existe pas.

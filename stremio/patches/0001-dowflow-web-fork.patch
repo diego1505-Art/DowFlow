@@ -8455,7 +8455,7 @@ index 3505c75..7919959 100644
                              query={query}
                              onQueryChange={onQueryChange}
 diff --git a/src/routes/Settings/Streaming/Streaming.tsx b/src/routes/Settings/Streaming/Streaming.tsx
-index 0ac6de3..bcca142 100644
+index 0ac6de3..3bdb2ce 100644
 --- a/src/routes/Settings/Streaming/Streaming.tsx
 +++ b/src/routes/Settings/Streaming/Streaming.tsx
 @@ -1,8 +1,9 @@
@@ -8469,7 +8469,7 @@ index 0ac6de3..bcca142 100644
  import { Group, Row, RowButton } from '../components';
  import URLsManager from './URLsManager';
  import useStreamingOptions from './useStreamingOptions';
-@@ -16,10 +17,54 @@ type Props = {
+@@ -16,10 +17,46 @@ type Props = {
  const Streaming = ({ profile, streamingServer }: Props) => {
      const { t } = useTranslation();
      const toast = useToast();
@@ -8480,28 +8480,20 @@ index 0ac6de3..bcca142 100644
 +    const togglePlayInStremioWeb = useCallback(() => {
 +        setPlayInStremioWeb(!playInStremioWeb);
 +    }, [playInStremioWeb]);
-+    // The app is served over HTTPS: a direct fetch to the streaming server's
-+    // http://127.0.0.1:11470 is blocked (mixed content and no CORS headers), so
-+    // the core reports the server as unreachable even when it runs. Each URL is
-+    // checked for real here: the streaming server through the origin proxy and
-+    // the DowFlow page with an opaque request.
++    // The central proxy keeps the streaming API on the app's origin; 11470 is
++    // the same streaming server as a direct fallback. Both entries come from
++    // the central proxy probe, so no mixed-content or CORS request is needed.
 +    const [serverStatuses, setServerStatuses] = React.useState<Record<string, boolean | null>>({});
 +    const probeServers = React.useCallback(() => {
 +        let cancelled = false;
 +        const checks: [string, Promise<boolean>][] = [
 +            [
-+                'http://127.0.0.1:11470/',
++                'http://127.0.0.1:8765/streaming-server',
 +                fetch(`${window.location.origin}/streaming-server/settings`, { cache: 'no-store' }).then((response) => response.ok),
 +            ],
 +            [
-+                'http://127.0.0.1:5001/film',
-+                fetch('http://127.0.0.1:5001/film', { mode: 'no-cors', cache: 'no-store' }).then(() => true),
-+            ],
-+            [
-+                // Stremio web, i.e. the page being displayed: probing the
-+                // origin also proves its streaming endpoints proxy is up.
-+                'https://127.0.0.1:8080/',
-+                fetch(`${window.location.origin}/`, { mode: 'no-cors', cache: 'no-store' }).then(() => true),
++                'http://127.0.0.1:11470/',
++                fetch(`${window.location.origin}/streaming-server/settings`, { cache: 'no-store' }).then((response) => response.ok),
 +            ],
 +        ];
 +
@@ -8525,7 +8517,7 @@ index 0ac6de3..bcca142 100644
          cacheSizeSelect,
          cacheLocationSelect,
          cacheLocationError,
-@@ -43,7 +88,28 @@ const Streaming = ({ profile, streamingServer }: Props) => {
+@@ -43,7 +80,28 @@ const Streaming = ({ profile, streamingServer }: Props) => {
      return (
          <React.Fragment>
              <Group rowId={'urls'} title={t('SETTINGS_GROUP_STREAMING_SERVER')} padded={true}>
@@ -8555,7 +8547,7 @@ index 0ac6de3..bcca142 100644
              </Group>
              {
                  streamingServerRemoteUrlInput.value !== null &&
-@@ -59,12 +125,6 @@ const Streaming = ({ profile, streamingServer }: Props) => {
+@@ -59,12 +117,6 @@ const Streaming = ({ profile, streamingServer }: Props) => {
                          title={t('SETTINGS_GROUP_SERVER_OPTIONS')}
                          description={streamingServerRemoteUrlInput.value !== null ? t('SETTINGS_SERVER_OPTIONS_REMOTE_DESC') : undefined}
                      >
@@ -8568,12 +8560,12 @@ index 0ac6de3..bcca142 100644
                          {
                              cacheSizeSelect !== null &&
                                  <Row rowId={'cache'} label={t('SETTINGS_SERVER_CACHE_SIZE')} control={'wide'}>
-@@ -95,7 +155,7 @@ const Streaming = ({ profile, streamingServer }: Props) => {
+@@ -95,7 +147,7 @@ const Streaming = ({ profile, streamingServer }: Props) => {
                      </Group>
              }
              {
 -                streamingServer.settings?.type === 'Err' &&
-+                serverStatuses['http://127.0.0.1:11470/'] === false &&
++                serverStatuses['http://127.0.0.1:8765/streaming-server'] === false &&
                      <Group>
                          <div className={styles['notice']} role={'status'}>
                              <Icon className={styles['icon']} name={'warning'} />
@@ -8972,10 +8964,10 @@ index 3c7702d..8916aaa 100644
          .reload {
              display: flex;
 diff --git a/src/routes/Settings/Streaming/URLsManager/URLsManager.tsx b/src/routes/Settings/Streaming/URLsManager/URLsManager.tsx
-index 358fdc4..3911be9 100644
+index 358fdc4..2cd4069 100644
 --- a/src/routes/Settings/Streaming/URLsManager/URLsManager.tsx
 +++ b/src/routes/Settings/Streaming/URLsManager/URLsManager.tsx
-@@ -1,36 +1,45 @@
+@@ -1,36 +1,42 @@
  // Copyright (C) 2017-2024 Smart code 203358507
  
 -import React, { useCallback, useState } from 'react';
@@ -9003,25 +8995,22 @@ index 358fdc4..3911be9 100644
 -    const onAdd = () => {
 -        setAddMode(true);
 -    };
-+// DowFlow runs a single local stack: the streaming server, listed next to the
-+// DowFlow page. The list is fixed so no other URL or port can be added and
-+// none can be removed.
++// DowFlow runs a single local stack. The central proxy keeps the player on
++// the same origin; 11470 is the streaming server itself as a direct fallback.
++// The list is fixed so no other URL or port can be added and none can be
++// removed.
 +const STREAMING_SERVER_URLS = [
++    'http://127.0.0.1:8765/streaming-server',
 +    'http://127.0.0.1:11470/',
-+    'http://127.0.0.1:5001/film',
-+    // Stremio web itself: its dev server relays the streaming endpoints
-+    // (/streaming-server, /hlsv2, /stats.json, /<infoHash>/<fileIdx>) to
-+    // 11470, so the same API answers over HTTPS on the app's own origin.
-+    'https://127.0.0.1:8080/',
 +];
  
 -    const onCancel = () => {
 -        setAddMode(false);
 -    };
 +const normalize = (url: string | null | undefined) => String(url || '').replace(/\/+$/, '');
-+// The app talks to the server through its own origin proxy (required over
-+// HTTPS), which is the same server as the loopback entry below.
-+const ACTIVE_URL = 'http://127.0.0.1:11470';
++// The app plays through the central proxy; it is also the selected URL in the
++// profile.
++const ACTIVE_URL = 'http://127.0.0.1:8765/streaming-server';
  
 -    const handleAddUrl = useCallback((url: string) => {
 -        addServerUrl(url);
@@ -9038,7 +9027,7 @@ index 358fdc4..3911be9 100644
  
      return (
          <div className={styles['wrapper']}>
-@@ -40,29 +49,21 @@ const URLsManager = ({ selectedUrl, settings }: Props) => {
+@@ -40,29 +46,21 @@ const URLsManager = ({ selectedUrl, settings }: Props) => {
              </div>
              <div className={styles['content']}>
                  {

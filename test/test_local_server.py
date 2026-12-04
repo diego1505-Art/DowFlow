@@ -16,7 +16,11 @@ from fastapi.testclient import TestClient
 
 from dowflow_extension.settings import Settings
 from dowflow_local_server.app import _streaming_path, create_local_server
-from dowflow_local_server.config import ENGINES
+from dowflow_local_server.config import (
+    ENGINES,
+    PROXY_CONNECT_TIMEOUT_SECONDS,
+    PROXY_TIMEOUT_SECONDS,
+)
 from dowflow_local_server.proxy import ProxyClient
 from dowflow_local_server.services import ServiceRegistry
 
@@ -178,6 +182,12 @@ def test_central_health_and_status(central) -> None:
         assert payload["addon_manifest"] == "http://127.0.0.1:8765/addon/manifest.json"
         assert payload["stremio"] == "http://127.0.0.1:8765/stremio/"
         assert set(payload["engines"]) == {"comet", "wastream", "loostream", "keyless", "mediafusion"}
+        # 11470 has no timeout of its own: 8765 is the enforced, visible bound.
+        assert payload["proxy"]["timeout_seconds"] == PROXY_TIMEOUT_SECONDS
+        assert (
+            payload["proxy"]["connect_timeout_seconds"]
+            == PROXY_CONNECT_TIMEOUT_SECONDS
+        )
         assert client.get("/api/server/services").status_code == 200
 
 
@@ -267,9 +277,12 @@ def test_stremio_bundle_is_mounted(tmp_path) -> None:
         index = client.get("/stremio/")
         assert index.status_code == 200
         assert "Stremio" in index.text
+        assert "streaming_server_urls" in index.text
+        assert "/streaming-server" in index.text
         spa = client.get("/stremio/board/discover")
         assert spa.status_code == 200
         assert "Stremio" in spa.text
+        assert "streaming_server_urls" in spa.text
 
 
 def test_streaming_proxy_preserves_an_upstream_500(upstream) -> None:
@@ -339,6 +352,20 @@ def test_streaming_proxy_keeps_upstream_failures_as_502(upstream) -> None:
     assert response.status_code == 502
     assert response.json()["reason"] == "upstream"
     assert response.json()["service"] == "streaming_server"
+
+
+def test_proxy_timeout_values_are_bounded_and_coherent() -> None:
+    assert 1.0 <= PROXY_TIMEOUT_SECONDS <= 120.0
+    assert 0.5 <= PROXY_CONNECT_TIMEOUT_SECONDS < PROXY_TIMEOUT_SECONDS
+
+
+def test_film_proxy_uses_the_same_bounded_timeout(monkeypatch) -> None:
+    import film_web_server
+
+    monkeypatch.setenv("DOWFLOW_PROXY_TIMEOUT", "42")
+    assert film_web_server._upstream_timeout() == 42.0
+    monkeypatch.setenv("DOWFLOW_PROXY_TIMEOUT", "not-a-number")
+    assert film_web_server._upstream_timeout() == 60.0
 
 
 def test_streaming_path_classification() -> None:

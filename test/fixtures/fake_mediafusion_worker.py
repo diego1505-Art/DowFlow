@@ -41,6 +41,25 @@ def main() -> int:
         if operation == "ping":
             emit({"id": request_id, "ok": True, "elapsed_ms": 0})
             continue
+        if operation == "metadata":
+            emit(
+                {
+                    "id": request_id,
+                    "ok": True,
+                    "source": "torrent_metadata",
+                    "elapsed_ms": 1,
+                    "metadata": {
+                        "info_hash": request.get("info_hash", "a" * 40),
+                        "name": "fake.mkv",
+                        "total_size": 123,
+                        "files": [
+                            {"index": 0, "path": "fake.mkv", "size": 123, "is_video": True}
+                        ],
+                        "selected": {"index": 0, "path": "fake.mkv", "reason": "largest_video"},
+                    },
+                }
+            )
+            continue
         if source == "crash":
             return 3
         if source == "slow":

@@ -34,6 +34,8 @@ from .config import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     ENGINES,
+    PROXY_CONNECT_TIMEOUT_SECONDS,
+    PROXY_TIMEOUT_SECONDS,
     STREAMING_ROOT_PATHS,
     STREAMING_SERVER_URL,
     STREAMING_TARGET,
@@ -237,7 +239,10 @@ def create_local_server(
     flask_app = flask_app or _default_flask_app()
     extension_app = extension_app or _default_extension_app(port)
     registry = registry or ServiceRegistry()
-    proxy = proxy or ProxyClient()
+    proxy = proxy or ProxyClient(
+        timeout=PROXY_TIMEOUT_SECONDS,
+        connect_timeout=PROXY_CONNECT_TIMEOUT_SECONDS,
+    )
     started_at = time.monotonic()
 
     @asynccontextmanager
@@ -326,6 +331,14 @@ def create_local_server(
                 for name, target in targets.items()
             },
             "streaming_server": f"{public_base}{STREAMING_TARGET.prefix}",
+            "proxy": {
+                "timeout_seconds": proxy.timeout,
+                "connect_timeout_seconds": proxy.connect_timeout,
+                "scope": (
+                    "silence avant le premier octet et entre deux chunks ; "
+                    "la durée totale d'un flux n'est pas limitée"
+                ),
+            },
             "services": registry_status.get("services", registry_status),
             "started_by_server": registry_status.get("started", []),
         }

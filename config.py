@@ -97,7 +97,6 @@ RUNTIME_SOURCE_FILES = (
     "database.py",
     "download_manager.py",
     "film_service.py",
-    "film_ui.py",
     "film_web_server.py",
     "folder_picker.py",
     "franime_extractor.py",

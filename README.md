@@ -91,7 +91,7 @@ Stremio's Configure button opens the local page directly:
 http://127.0.0.1:8765/configure
 ```
 
-There is no separate dashboard: `/configure` is the single administration page, and `/` redirects to it. It has collapsed sections for the Delivery Engine, Engines, search settings, performance, integrations and diagnostics. Engine rows show their real state, latency and result count; the action button restarts or starts the local service. **Fermer** returns to Stremio's addons page (`http://127.0.0.1:8765/stremio/#/addons`); a tab opened by Stremio is simply closed when the browser allows it.
+There is no separate dashboard: `/configure` is the single administration page, and `/` redirects to it. It has collapsed sections for the Delivery Engine, Engines, search settings, performance, integrations and diagnostics. Engine rows show their real state, latency and result count; the action button restarts or starts the local service. **Fermer** returns to Stremio's addons page with the local `dowflowApi` and `streamingServerUrl` parameters, so the DowFlow addon is installed in that Stremio profile; a tab opened by Stremio is simply closed when the browser allows it.
 
 ### Engines
 
@@ -121,11 +121,15 @@ Start it directly with `python -m keyless_core`; diagnose it on `http://127.0.0.
 
 The Source Manager is local and disabled by default. Enable it in
 `/configure`, choose a Debrid provider and add its key, then open
-`http://127.0.0.1:8765/sources` to paste magnets or SHA-1 hashes. Sources are
+`http://127.0.0.1:8765/sources` to paste magnets, SHA-1 hashes or upload
+`.torrent` files; DMM hash lists can be imported from the same page. Sources are
 deduplicated by infohash and stored in the separate
 `dowflow-sources.db` (next to `dowflow.db`); `dowflow.db` and the Stremio library are never
-migrated. Collections, file lists and unlocked links are local. A `.torrent`
-file upload, Premiumize and the DMM Cast addons are not implemented yet.
+migrated. The page can search by name, infohash or file path, filter by
+collection, show local files and trackers, remove a source from a collection,
+and request BEP-9 metadata explicitly. Collections, file lists and unlocked
+links are local. BEP-9 still needs reachable peers; Premiumize and the DMM Cast
+addons are not implemented yet.
 
 ### Local catalog
 

@@ -14,94 +14,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import app as dowflow_flask
-import film_ui
 import film_web_server
 from dowflow_extension import external_players
 from dowflow_extension.app import create_app
 from dowflow_extension.settings import Settings
-
-
-def test_theme_is_written_atomically_and_unknown_values_fall_back() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "film-ui.json"
-        assert film_ui.read_theme(path) == "default"
-        assert film_ui.write_theme("midnight", path) == "midnight"
-        assert film_ui.read_theme(path) == "midnight"
-        assert film_ui.write_theme("../../etc/passwd", path) == "default"
-        assert film_ui.read_theme(path) == "default"
-
-
-def test_theme_injection_is_local_and_skips_default() -> None:
-    document = "<html><head><title>x</title></head><body>x</body></html>"
-    assert film_ui.inject_theme(document, "default") == document
-    themed = film_ui.inject_theme(document, "amoled")
-    assert themed != document
-    assert 'href="/dowflow-theme.css"' in themed
-    assert "http://" not in themed and "https://" not in themed
-    assert themed.index("dowflow-theme") < themed.index("</head>")
-
-
-def test_theme_css_path_rejects_traversal_and_missing_files() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        themes = Path(tmp)
-        (themes / "glass.css").write_text(":root{--primary-accent-color:#fff}", encoding="utf-8")
-        # theme_css_path resolves its input; on a Windows runner TEMP can use
-        # an 8.3 short name (RUNNER~1), so compare the resolved form too.
-        assert film_ui.theme_css_path("glass", themes) == (themes / "glass.css").resolve()
-        assert film_ui.theme_css_path("../glass", themes) is None
-        assert film_ui.theme_css_path("missing", themes) is None
-        assert film_ui.theme_css_path("default", themes) is None
-
-
-def test_film_ui_flask_api_is_loopback_and_writes_a_builtin_theme(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(dowflow_flask, "get_data_root", lambda: tmp_path)
-    client = dowflow_flask.app.test_client()
-    assert client.get("/api/film-ui").get_json()["theme"] == "default"
-    assert client.post(
-        "/api/film-ui",
-        json={"theme": "glass"},
-        headers={"Origin": "https://evil.example"},
-    ).status_code == 403
-    saved = client.post(
-        "/api/film-ui",
-        json={"theme": "glass"},
-        headers={"Origin": "http://127.0.0.1:5001"},
-    )
-    assert saved.status_code == 200
-    assert saved.get_json() == {"success": True, "theme": "glass"}
-    assert film_ui.read_theme(tmp_path / "film-ui.json") == "glass"
-
-
-def test_film_web_server_really_injects_the_selected_theme() -> None:
-    build = Path("films/stremio-web/build")
-    if not (build / "index.html").is_file():
-        pytest.skip("Stremio build is not present")
-    with tempfile.TemporaryDirectory() as tmp:
-        theme_path = Path(tmp) / "film-ui.json"
-        film_ui.write_theme("midnight", theme_path)
-
-        class ThemedHandler(film_web_server.Handler):
-            root = build
-            themes_dir = Path("static/film-themes")
-            theme_file = theme_path
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), ThemedHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
-        try:
-            with urllib.request.urlopen(base + "/", timeout=5) as response:
-                html = response.read().decode("utf-8")
-            assert 'id="dowflow-theme"' in html
-            assert 'href="/dowflow-theme.css"' in html
-            with urllib.request.urlopen(base + "/dowflow-theme.css", timeout=5) as response:
-                css = response.read().decode("utf-8")
-            assert "--primary-accent-color" in css
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5)
 
 
 def test_film_web_server_proxy_distinguishes_timeouts_from_upstream_failures() -> None:

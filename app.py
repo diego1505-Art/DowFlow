@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, send_from_directory
 from folder_picker import select_cookie_file, select_download_folder
@@ -34,7 +34,6 @@ from config import (
 from utils import has_ffmpeg, is_http_url
 from playlist import download_media
 from logger import get_logger
-import film_ui
 from jobs import start_download_job, get_job, list_jobs
 from database import download_stats
 if not IS_FROZEN or APP_SCOPE in {"all", "music"}:
@@ -393,42 +392,7 @@ def film_page():
         has_ffmpeg=has_ffmpeg(),
         app_scope=APP_SCOPE,
         stack=stack,
-        film_theme=film_ui.read_theme(get_data_root() / "film-ui.json"),
-        film_themes=film_ui.THEMES,
     )
-
-
-@app.get("/api/film-ui")
-def film_ui_settings():
-    theme = film_ui.read_theme(get_data_root() / "film-ui.json")
-    return jsonify({
-        "success": True,
-        "theme": theme,
-        "themes": [
-            {"id": key, "label": label}
-            for key, label in film_ui.THEMES.items()
-        ],
-    })
-
-
-@app.post("/api/film-ui")
-def save_film_ui_settings():
-    """Select a built-in theme; CSS files themselves are never uploaded."""
-    origin = request.headers.get("Origin", "").strip()
-    if origin:
-        try:
-            parsed = urlsplit(origin)
-        except ValueError:
-            abort(403)
-        if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
-            "127.0.0.1", "localhost", "::1"
-        }:
-            abort(403)
-    payload = request.get_json(silent=True) or {}
-    if not isinstance(payload, dict) or payload.get("theme") not in film_ui.THEMES:
-        return jsonify({"success": False, "error": "Unknown theme."}), 400
-    theme = film_ui.write_theme(payload["theme"], get_data_root() / "film-ui.json")
-    return jsonify({"success": True, "theme": theme})
 
 
 @app.get("/anime")

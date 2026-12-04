@@ -10,11 +10,13 @@ from typing import Any
 import httpx
 
 from ..delivery.config import SourcesConfig
+from .debrid import DebridJobRunner, redact_provider_url
 from .hashlists import Hashlist, HashlistError, parse_hashlist
-from .providers import DebridError, DebridPending, build_provider
+from .providers import DebridError
 from .store import SourceError, SourceNotFound, SourceStore, SourceValidationError
 from .torrents import (
     extract_torrent_inputs,
+    is_valid_hash,
     is_video_path,
     parse_torrent_metadata,
     select_torrent_file,
@@ -55,6 +57,7 @@ class SourceManager:
         self.db_path = Path(db_path)
         self.config = config or SourcesConfig()
         self._store = store
+        self.debrid = DebridJobRunner(self)
         self._hashlist_cache: dict[str, tuple[float, Hashlist]] = {}
 
     HASHLIST_CACHE_TTL = 300.0
@@ -104,6 +107,7 @@ class SourceManager:
             "providers": self.provider_names(),
             "configured_providers": configured,
             "dmm_configured": self.dmm_configured,
+            "jobs": len(self.store.list_jobs()) if self._store is not None or self.enabled else 0,
             "database": str(self.db_path),
             "stats": self.store.stats() if self._store is not None or self.enabled else {
                 "sources": 0,
@@ -525,64 +529,224 @@ class SourceManager:
     def get_source(self, source_id: int) -> dict[str, Any]:
         self.require_enabled()
         record = self.store.require_source(source_id)
+        files = self.store.get_files(source_id)
+        requested = record.metadata.get("selected_file_index")
+        try:
+            requested_index = int(requested) if requested is not None else None
+        except (TypeError, ValueError):
+            requested_index = None
+        if requested_index is not None:
+            selected = select_torrent_file(files, file_index=requested_index)
+            # An explicit choice is a promise to the player: never replace a
+            # disappeared file with another episode just because it is larger.
+            if selected is None or selected.get("reason") != "requested":
+                selected = None
+        else:
+            selected = select_torrent_file(files)
         return {
             **record.public(),
-            "files": self.store.get_files(source_id),
-            "links": self.store.get_links(source_id),
+            "files": files,
+            "links": self.links(source_id),
+            "provider_files": self.provider_files(source_id),
+            "debrid_job": self.debrid.public_job(self.debrid.current(source_id)),
+            "collections": self.store.collections_for_source(source_id),
+            # Keep one source of truth for the Streaming Server file index;
+            # the UI can show the same choice without duplicating the rules.
+            "selected": selected,
         }
+
+    def select_file(self, source_id: int, file_index: int) -> dict[str, Any]:
+        """Persist an explicit file selection and return the refreshed source."""
+        self.require_enabled()
+        self.store.set_selected_file(source_id, file_index)
+        return self.get_source(source_id)
+
+    def selection_for_hash(
+        self,
+        infohash: str,
+        *,
+        season: int | None = None,
+        episode: int | None = None,
+        filename: str = "",
+    ) -> dict[str, Any] | None:
+        """Resolve the BEP-3 file the stream for ``infohash`` must use.
+
+        This is the read-only bridge the engine calls while it builds streams.
+        It never writes: an explicit choice stays exactly as the user made it,
+        an unknown hash is simply absent, and a choice whose file disappeared
+        is reported as ``invalid`` instead of being replaced by another file.
+        """
+        if not self.enabled:
+            return None
+        normalized = (infohash or "").strip().lower()
+        if not is_valid_hash(normalized):
+            return None
+        record = self.store.find_source_by_hash(normalized)
+        if record is None:
+            return None
+        files = self.store.get_files(record.id)
+        requested = record.metadata.get("selected_file_index")
+        try:
+            requested_index = int(requested) if requested is not None else None
+        except (TypeError, ValueError):
+            requested_index = None
+        explicit = requested_index is not None
+        if explicit:
+            selected = select_torrent_file(files, file_index=requested_index)
+            # ``None`` is deliberate: the player must not be handed a
+            # different file when the chosen one vanished.
+            valid = selected is not None and selected.get("reason") == "requested"
+        else:
+            selected = select_torrent_file(
+                files, season=season, episode=episode, filename=filename
+            )
+            valid = selected is not None
+        file_index = selected["index"] if valid and selected is not None else None
+        return {
+            "info_hash": normalized,
+            "source_id": record.id,
+            "display_name": record.display_name or normalized,
+            "size_bytes": record.size_bytes,
+            "files": files,
+            "metadata_source": str(record.metadata.get("metadata_source") or ""),
+            "file_index": file_index,
+            "origin": (
+                ("explicit" if explicit else "automatic")
+                if file_index is not None
+                else None
+            ),
+            "explicit": explicit,
+            "invalid": explicit and not valid,
+            "selected": selected if valid else None,
+            # A Debrid link is only offered for this exact BEP-3 index; the
+            # engine keeps the torrent stream when it is absent or expired.
+            "debrid": (
+                self._debrid_for(record, file_index)
+                if file_index is not None
+                else None
+            ),
+        }
+
+    def _debrid_for(self, record, file_index: int) -> dict[str, Any] | None:
+        """Resolve one confirmed, unexpired provider link for a BEP-3 index."""
+        preferred = (record.provider or self.config.provider or "").strip().lower()
+        link = self.store.best_debrid_link(
+            record.id, int(file_index), preferred=preferred
+        )
+        if link is None:
+            return None
+        token = str(
+            getattr(self.config, f"{link['provider']}_token", "") or ""
+        )
+        url, redacted = redact_provider_url(link["url"], token)
+        if redacted or not url.startswith(("http://", "https://")):
+            # A URL carrying the provider token is never exposed or served.
+            return {
+                "valid": False,
+                "provider": link["provider"],
+                "file_index": int(file_index),
+                "reason": "lien contenant un jeton provider",
+            }
+        return {
+            "valid": True,
+            "provider": link["provider"],
+            "file_index": int(file_index),
+            "url": url,
+            "path": link.get("path") or "",
+            "size_bytes": int(link.get("size_bytes") or 0),
+            "expires_at": link.get("expires_at") or "",
+        }
+
+    def hash_references(self, infohash: str) -> dict[str, int]:
+        """Rows that still make ``infohash`` playable inside DowFlow."""
+        self.require_enabled()
+        return self.store.hash_references(infohash)
 
     def delete_source(self, source_id: int) -> bool:
         self.require_enabled()
+        # The job row is cascaded with the source; cancelling first keeps any
+        # in-flight state machine from reporting a provider success for it.
+        self.debrid.cancel(source_id)
         return self.store.delete_source(source_id)
 
     def resolve(self, source_id: int, *, provider: str = "") -> dict[str, Any]:
-        """Add the magnet to a Debrid account and unlock its video links."""
+        """Advance the bounded Debrid job for one source.
+
+        ``source_files`` is never written here: the BEP-3 list stays the only
+        authority for ``fileIdx``.  Provider files and links are stored apart
+        with their explicit mapping.
+        """
         self.require_enabled()
-        record = self.store.require_source(source_id)
         provider_name = (
             provider or self.config.provider or "realdebrid"
         ).strip().lower()
-        token = str(getattr(self.config, f"{provider_name}_token", "") or "")
-        if not token:
+        return self.debrid.resolve(source_id, provider_name)
+
+    def map_provider_file(
+        self,
+        source_id: int,
+        *,
+        provider: str,
+        provider_file_id: str,
+        file_index: int,
+    ) -> dict[str, Any]:
+        """Bind an ambiguous/unmatched provider file to a BEP-3 index."""
+        self.require_enabled()
+        provider_name = (provider or self.config.provider or "").strip().lower()
+        if not provider_name:
+            raise SourceValidationError("provider requis")
+        files = self.store.get_provider_files(source_id, provider_name)
+        target = next(
+            (
+                item
+                for item in files
+                if item["provider_file_id"] == str(provider_file_id)
+            ),
+            None,
+        )
+        if target is None:
+            raise SourceValidationError("fichier provider introuvable")
+        if not target["url"]:
             raise SourceValidationError(
-                f"aucune clé {provider_name} configurée pour le débridage"
+                "ce fichier provider n'a pas de lien débloqué"
             )
-        client = build_provider(
-            provider_name,
-            token,
-            timeout=float(self.config.timeout),
-        )
-        try:
-            resolution = client.resolve(record.magnet_uri)
-        finally:
-            client.close()
-        self.store.replace_files(
-            source_id,
-            [
-                {
-                    "index": item.index,
-                    "path": item.path,
-                    "size_bytes": item.size_bytes,
-                    "is_video": True,
-                }
-                for item in resolution.files
-            ],
-        )
-        self.store.save_links(
+        entry = self.store.set_provider_file_mapping(
             source_id,
             provider_name,
-            [item.public() for item in resolution.files],
+            str(provider_file_id),
+            int(file_index),
+            url=target["url"],
         )
         return {
             "source_id": source_id,
-            "infohash": record.infohash,
-            **resolution.public(),
-            "files": self.store.get_files(source_id),
+            "provider": provider_name,
+            "file": entry,
         }
 
     def links(self, source_id: int, *, provider: str = "") -> list[dict[str, Any]]:
         self.require_enabled()
-        return self.store.get_links(source_id, provider)
+        result: list[dict[str, Any]] = []
+        for link in self.store.get_links(source_id, provider):
+            token = str(
+                getattr(self.config, f"{link['provider']}_token", "") or ""
+            )
+            url, redacted = redact_provider_url(link["url"], token)
+            result.append({**link, "url": url, "redacted": redacted})
+        return result
+
+    def provider_files(
+        self, source_id: int, provider: str = ""
+    ) -> list[dict[str, Any]]:
+        """Provider file inventory with token-bearing URLs redacted."""
+        self.require_enabled()
+        result: list[dict[str, Any]] = []
+        for item in self.store.get_provider_files(source_id, provider):
+            token = str(
+                getattr(self.config, f"{item['provider']}_token", "") or ""
+            )
+            url, redacted = redact_provider_url(item["url"], token)
+            result.append({**item, "url": url, "redacted": redacted})
+        return result
 
     def collections(self) -> list[dict[str, Any]]:
         self.require_enabled()

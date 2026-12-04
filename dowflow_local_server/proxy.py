@@ -168,6 +168,7 @@ class ProxyClient:
         client: httpx.AsyncClient | None = None,
         *,
         timeout: float = 300.0,
+        connect_timeout: float | None = None,
     ) -> None:
         self._client = client
         self._lock = asyncio.Lock()
@@ -175,10 +176,19 @@ class ProxyClient:
         self._active_tasks: set[asyncio.Task] = set()
         self._active_websockets: set[object] = set()
         self._closing = False
-        # The Streaming Server can spend minutes probing a cold torrent before
-        # it sends the first HLS playlist. Keep that wait bounded, but make the
-        # timeout explicit instead of reporting it as a bad gateway (502).
+        # ``timeout`` is the per-read bound: how long the upstream may stay
+        # silent before the first byte and between two chunks.  It is not a
+        # total duration limit, so a long film keeps streaming.  The Streaming
+        # Server itself has no timeout; this is the only enforced bound.
         self.timeout = max(0.05, float(timeout))
+        self.connect_timeout = max(
+            0.05,
+            float(
+                connect_timeout
+                if connect_timeout is not None
+                else min(5.0, self.timeout)
+            ),
+        )
 
     async def client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -188,7 +198,7 @@ class ProxyClient:
                 self._client = httpx.AsyncClient(
                     follow_redirects=False,
                     timeout=httpx.Timeout(
-                        self.timeout, connect=min(5.0, self.timeout)
+                        self.timeout, connect=self.connect_timeout
                     ),
                 )
         return self._client
@@ -290,6 +300,14 @@ class ProxyClient:
                 if self._closing:
                     break
                 yield chunk
+        except httpx.TimeoutException:
+            # Headers are already sent, so a 504 is impossible here.  Closing
+            # the response is the correct answer: the player reconnects and
+            # the stalled engine is not kept alive by a silent reader.
+            LOGGER.warning(
+                "Upstream stalled mid-stream after %.1fs; closing the reader",
+                self.timeout,
+            )
         finally:
             if task is not None:
                 self._active_tasks.discard(task)
@@ -365,6 +383,11 @@ class ProxyClient:
             self._active_responses.add(response)
         except httpx.TimeoutException as exc:
             elapsed = time.monotonic() - started
+            limit = (
+                self.connect_timeout
+                if isinstance(exc, httpx.ConnectTimeout)
+                else self.timeout
+            )
             LOGGER.warning(
                 "Proxy to %s timed out after %.1fs: %s",
                 service or upstream,
@@ -375,7 +398,7 @@ class ProxyClient:
                 504,
                 service,
                 "timeout",
-                f"{type(exc).__name__} après {elapsed:.1f}s (limite {self.timeout:g}s)",
+                f"{type(exc).__name__} après {elapsed:.1f}s (limite {limit:g}s)",
             )
         except httpx.HTTPError as exc:
             LOGGER.warning("Proxy to %s failed: %s", service or upstream, exc)

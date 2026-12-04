@@ -117,10 +117,10 @@ format et les noms de champs sont conservés pour l'interopérabilité ; toute
 | Stack | Electron 45, TypeScript, electron-builder 26.4 |
 | Lockfile | `package-lock.json` |
 | Tests | Aucun test trouvé |
-| Composants prévus | Concepts UI, thèmes, RPC, lecteurs externes |
-| Modifications DowFlow | `film_ui.py`, `film_web_server.py`, `static/film-themes/`, `dowflow_extension/external_players.py` ; réimplémentation, aucun fichier Enhanced copié |
-| Tests réalisés | `tsc` : succès ; `test/test_enhanced_m2.py` : 8 passés ; injection réelle du thème dans `film_web_server` |
-| Tests non réalisés | Runtime Electron complet, plugins, thèmes visuels, lancement réel VLC/MPV (aucun lecteur installé) |
+| Composants prévus | Concepts UI, RPC, lecteurs externes |
+| Modifications DowFlow | `film_web_server.py`, `dowflow_extension/external_players.py` ; réimplémentation, aucun fichier Enhanced copié |
+| Tests réalisés | `tsc` : succès ; `test/test_enhanced_m2.py` : 4 passés |
+| Tests non réalisés | Runtime Electron complet, plugins, lancement réel VLC/MPV (aucun lecteur installé) |
 
 **Obligations :** conserver le texte MIT et le copyright (`third_party/licenses/Stremio-Enhanced-MIT.txt`). Ne pas reprendre le modèle d'exécution des plugins sans réécriture de sécurité.
 

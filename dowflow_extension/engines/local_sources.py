@@ -96,7 +96,17 @@ def _describe_failure(entry: dict[str, Any]) -> str:
     return f"{label} · {message}" if message else f"{label} · {kind}"
 
 MetadataResolver = Callable[[str, str], Awaitable[dict[str, Any]]]
+# Read-only bridge to the Source Manager: infohash -> resolved BEP-3 file.
+SelectionResolver = Callable[..., dict[str, Any] | None]
+LOCAL_SOURCE_LABEL = "Source Manager"
 
+# Where a stream's ``fileIdx`` came from.  Kept in behaviorHints so a player or
+# a diagnostic can tell an explicit user choice from worker metadata.
+FILE_IDX_EXPLICIT = "source_manager:explicit"
+FILE_IDX_AUTOMATIC = "source_manager:auto"
+FILE_IDX_EPISODE = "worker:season-episode"
+FILE_IDX_METADATA = "worker:file"
+FILE_IDX_DEFAULT = "default"
 
 def _parse_item_id(item_id: str) -> tuple[str, int | None, int | None, str]:
     value = (item_id or "").strip()
@@ -109,6 +119,30 @@ def _parse_item_id(item_id: str) -> tuple[str, int | None, int | None, str]:
     season = int(match.group(2)) if match.group(2) else None
     episode = int(match.group(3)) if match.group(3) else None
     return match.group(1), season, episode, ""
+
+
+def _debrid_link(
+    selection: dict[str, Any] | None, file_index: int, info_hash: str
+) -> dict[str, Any] | None:
+    """The Debrid link for this exact BEP-3 file, if one is usable.
+
+    The link is only accepted when it describes the same infohash and the same
+    BEP-3 index.  An expired or ambiguous link is ignored, so the caller keeps
+    the torrent stream instead of playing another file.
+    """
+    if not isinstance(selection, dict):
+        return None
+    if str(selection.get("info_hash") or "").strip().lower() != info_hash:
+        return None
+    link = selection.get("debrid")
+    if not isinstance(link, dict) or not link.get("valid"):
+        return None
+    if link.get("file_index") != file_index:
+        return None
+    url = str(link.get("url") or "")
+    if not url.startswith(("http://", "https://")):
+        return None
+    return link
 
 
 def _human_size(value: Any) -> str:
@@ -137,10 +171,12 @@ class LocalSourceEngine:
         broker: SourceBroker | None = None,
         metadata_resolver: MetadataResolver | None = None,
         dmm_db_path: str | Path | None = None,
+        selection_resolver: SelectionResolver | None = None,
     ) -> None:
         self.config = config
         self._broker = broker
         self._metadata_resolver = metadata_resolver
+        self._selection_resolver = selection_resolver
         self._dmm_db_path = str(config.dmm_hashlist_db or dmm_db_path or "")
         self._metadata_client: httpx.AsyncClient | None = None
         self._metadata_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -156,7 +192,12 @@ class LocalSourceEngine:
     # ── engine contract ────────────────────────────────────────────────
     @property
     def enabled(self) -> bool:
-        return bool(self.config.enabled and self.config.any_source_enabled)
+        # A local Source Manager is a source too: an imported torrent stays
+        # playable when every remote scraper is switched off.
+        return bool(
+            self.config.enabled
+            and (self.config.any_source_enabled or self._selection_resolver is not None)
+        )
 
     @property
     def configured(self) -> bool:
@@ -179,7 +220,7 @@ class LocalSourceEngine:
     def configuration_hint(self) -> str:
         if not self.config.enabled:
             return "worker MediaFusion désactivé"
-        if not self.config.any_source_enabled:
+        if not self.config.any_source_enabled and self._selection_resolver is None:
             return "aucune source MediaFusion activée"
         return ""
 
@@ -222,6 +263,43 @@ class LocalSourceEngine:
         self.last_latency_ms = int(latency_ms)
         self.last_count = int(count)
         self.last_at = time.time()
+
+    def set_selection_resolver(
+        self, resolver: SelectionResolver | None
+    ) -> None:
+        """Attach the Source Manager's read-only selection lookup.
+
+        The resolver is called once per search and per infohash, so a changed
+        selection is visible on the next search without restarting anything.
+        """
+        self._selection_resolver = resolver
+
+    @property
+    def selection_configured(self) -> bool:
+        return self._selection_resolver is not None
+
+    def _selection_lookup(self) -> Callable[[str], dict[str, Any] | None]:
+        """Memoize selections for one search only.
+
+        A cache that survived between searches would serve a stale ``fileIdx``
+        after the user changes the selection, which is exactly what this bridge
+        must not do.
+        """
+        resolver = self._selection_resolver
+        if resolver is None:
+            return lambda _info_hash: None
+        seen: dict[str, dict[str, Any] | None] = {}
+
+        def lookup(info_hash: str) -> dict[str, Any] | None:
+            key = (info_hash or "").strip().lower()
+            if key not in seen:
+                try:
+                    seen[key] = resolver(key)
+                except Exception:  # a source lookup must not break a search
+                    seen[key] = None
+            return seen[key]
+
+        return lookup
 
     def worker(self) -> SourceBroker:
         if self._broker is None:
@@ -384,12 +462,33 @@ class LocalSourceEngine:
         return payload
 
     # ── conversion ─────────────────────────────────────────────────────
-    def _file_index(
-        self,
+    @staticmethod
+    def _index_is_confirmed(source: str, origin: str) -> bool:
+        """Whether the index was read from a real file list.
+
+        A hash-list row only knows one filename and always reports index 0; a
+        default fallback is a guess too.  Neither may be shown as a confirmed
+        video file.
+        """
+        if origin in {FILE_IDX_EXPLICIT, FILE_IDX_AUTOMATIC, FILE_IDX_EPISODE}:
+            return True
+        if origin == FILE_IDX_METADATA:
+            return source != "dmm_hashlist"
+        return False
+
+    @staticmethod
+    def _worker_file_index(
         item: dict[str, Any],
         season: int | None,
         episode: int | None,
-    ) -> int:
+    ) -> tuple[int, str] | None:
+        """The index the worker itself reports, if it reports any file.
+
+        Worker indexes are already BEP-3 indexes: they are never renumbered
+        after filtering, so the first reported file is a valid fallback only
+        when no selection exists.  The origin distinguishes a real
+        season/episode match from that fallback.
+        """
         files = item.get("files")
         files = files if isinstance(files, list) else []
         if season is not None and episode is not None:
@@ -401,16 +500,54 @@ class LocalSourceEngine:
                     and file.get("episode_number") == episode
                 ):
                     try:
-                        return int(file.get("file_index") or 0)
+                        return int(file.get("file_index") or 0), FILE_IDX_EPISODE
                     except (TypeError, ValueError):
-                        return 0
+                        return None
         for file in files:
             if isinstance(file, dict):
                 try:
-                    return int(file.get("file_index") or 0)
+                    return int(file.get("file_index") or 0), FILE_IDX_METADATA
                 except (TypeError, ValueError):
-                    return 0
-        return 0
+                    return None
+        return None
+
+    def _file_index(
+        self,
+        item: dict[str, Any],
+        season: int | None,
+        episode: int | None,
+        selection: dict[str, Any] | None = None,
+    ) -> tuple[int, str] | None:
+        """Resolve the BEP-3 index and where it came from.
+
+        Precedence is deliberate:
+        1. an explicit Source Manager choice always wins and is never replaced;
+        2. a worker season/episode match is more precise than a largest-file
+           guess when both describe the same torrent;
+        3. the Source Manager's own automatic choice (same rule the UI shows);
+        4. the worker's first file, then the historical ``0`` default.
+
+        ``None`` means the torrent must not be served at all: an explicit
+        choice whose file disappeared must not silently fall back.
+        """
+        if isinstance(selection, dict) and selection.get("invalid"):
+            return None
+        explicit = (
+            isinstance(selection, dict)
+            and selection.get("explicit")
+            and isinstance(selection.get("file_index"), int)
+            and selection["file_index"] >= 0
+        )
+        if explicit:
+            return int(selection["file_index"]), FILE_IDX_EXPLICIT
+        worker_index = self._worker_file_index(item, season, episode)
+        if worker_index is not None:
+            return worker_index
+        if isinstance(selection, dict) and isinstance(
+            selection.get("file_index"), int
+        ):
+            return int(selection["file_index"]), FILE_IDX_AUTOMATIC
+        return 0, FILE_IDX_DEFAULT
 
     def _to_stream(
         self,
@@ -419,12 +556,19 @@ class LocalSourceEngine:
         source: str,
         season: int | None,
         episode: int | None,
+        selection: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if not isinstance(item, dict):
             return None
         info_hash = str(item.get("info_hash") or "").strip()
         if not _INFO_HASH.match(info_hash):
             return None
+        resolved = self._file_index(item, season, episode, selection)
+        if resolved is None:
+            # An explicit selection died with its file: returning a stream for
+            # another index would play the wrong content.
+            return None
+        file_index, file_index_source = resolved
         filename = str(item.get("name") or "").strip()
         quality = str(item.get("resolution") or item.get("quality") or "").strip()
         label = SOURCE_LABELS.get(source, source)
@@ -454,15 +598,141 @@ class LocalSourceEngine:
             details.append("cache")
         if details:
             lines.append(" · ".join(details))
+        confirmed = self._index_is_confirmed(source, file_index_source)
+        if not confirmed:
+            # Never let a hash-list guess look like a verified video index.
+            lines.append("index non confirmé (liste de hash)")
+        debrid = _debrid_link(selection, file_index, info_hash.lower())
+        if debrid is not None:
+            # A Debrid stream carries ``url`` only: mixing it with infoHash or
+            # fileIdx would let the player open the un-debrided torrent.
+            lines.append(
+                "débridé · "
+                + str(debrid.get("provider") or "provider")
+                + " · index BEP-3 "
+                + str(file_index)
+            )
+            hints = {
+                "filename": filename,
+                "dowflowDebrid": True,
+                "dowflowDebridProvider": str(debrid.get("provider") or ""),
+                "dowflowFileIdx": file_index,
+                "dowflowFileIdxSource": file_index_source,
+                "dowflowFileIdxConfirmed": True,
+            }
+            size_bytes = int(debrid.get("size_bytes") or 0)
+            if size_bytes > 0:
+                hints["dowflowSizeBytes"] = size_bytes
+            if isinstance(selection, dict) and selection.get("source_id") is not None:
+                hints["dowflowSourceId"] = selection["source_id"]
+                hints["dowflowMetadataSource"] = str(
+                    selection.get("metadata_source") or ""
+                )
+            return {
+                "name": f"{quality or 'vidéo'} · {label} · débridé",
+                "title": "\n".join(lines),
+                "url": str(debrid["url"]),
+                "behaviorHints": hints,
+            }
         stream: dict[str, Any] = {
             "name": f"{quality or 'vidéo'} · {label}",
             "title": "\n".join(lines),
             "infoHash": info_hash.lower(),
-            "fileIdx": self._file_index(item, season, episode),
+            "fileIdx": file_index,
+        }
+        hints: dict[str, Any] = {
+            "dowflowFileIdxSource": file_index_source,
+            "dowflowFileIdxConfirmed": confirmed,
         }
         if filename:
-            stream["behaviorHints"] = {"filename": filename}
+            hints["filename"] = filename
+        if isinstance(selection, dict) and selection.get("source_id") is not None:
+            hints["dowflowSourceId"] = selection["source_id"]
+            hints["dowflowMetadataSource"] = str(
+                selection.get("metadata_source") or ""
+            )
+        stream["behaviorHints"] = hints
         return stream
+
+    def _stream_from_selection(
+        self, selection: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """One stream for a torrent DowFlow itself imported and knows.
+
+        Used when the hash is not reachable through DMM: the Source Manager is
+        then the only place that knows the real BEP-3 index, and it must answer
+        the addon instead of forcing ``fileIdx=0``.
+        """
+        if not isinstance(selection, dict) or selection.get("invalid"):
+            return None
+        index = selection.get("file_index")
+        if not isinstance(index, int) or index < 0:
+            return None
+        info_hash = str(selection.get("info_hash") or "").strip().lower()
+        if not _INFO_HASH.match(info_hash):
+            return None
+        selected = selection.get("selected")
+        selected = selected if isinstance(selected, dict) else {}
+        path = str(selected.get("path") or "").strip()
+        filename = path.replace("\\", "/").rsplit("/", 1)[-1] or str(
+            selection.get("display_name") or ""
+        )
+        size = _human_size(
+            selected.get("size_bytes", 0) or selection.get("size_bytes", 0)
+        )
+        details = ["index " + str(index)]
+        if size:
+            details.append(size)
+        if selection.get("explicit"):
+            details.append("sélection explicite")
+        lines = [filename] if filename else []
+        lines.append(" · ".join(details))
+        debrid = _debrid_link(selection, index, info_hash)
+        if debrid is not None:
+            lines.append(
+                "débridé · "
+                + str(debrid.get("provider") or "provider")
+                + " · index BEP-3 "
+                + str(index)
+            )
+            hints = {
+                "filename": filename,
+                "dowflowDebrid": True,
+                "dowflowDebridProvider": str(debrid.get("provider") or ""),
+                "dowflowFileIdx": index,
+                "dowflowFileIdxSource": (
+                    FILE_IDX_EXPLICIT if selection.get("explicit") else FILE_IDX_AUTOMATIC
+                ),
+                "dowflowSourceId": selection.get("source_id"),
+                "dowflowMetadataSource": str(selection.get("metadata_source") or ""),
+                "dowflowFileIdxConfirmed": True,
+                "dowflowLocalSource": True,
+            }
+            size_bytes = int(debrid.get("size_bytes") or 0)
+            if size_bytes > 0:
+                hints["dowflowSizeBytes"] = size_bytes
+            return {
+                "name": f"Source Manager · {selection.get('metadata_source') or 'local'} · débridé",
+                "title": "\n".join(lines),
+                "url": str(debrid["url"]),
+                "behaviorHints": hints,
+            }
+        return {
+            "name": f"Source Manager · {selection.get('metadata_source') or 'local'}",
+            "title": "\n".join(lines),
+            "infoHash": info_hash,
+            "fileIdx": index,
+            "behaviorHints": {
+                "filename": filename,
+                "dowflowFileIdxSource": (
+                    FILE_IDX_EXPLICIT if selection.get("explicit") else FILE_IDX_AUTOMATIC
+                ),
+                "dowflowSourceId": selection.get("source_id"),
+                "dowflowMetadataSource": str(selection.get("metadata_source") or ""),
+                "dowflowFileIdxConfirmed": True,
+                "dowflowLocalSource": True,
+            },
+        }
 
     # ── search ─────────────────────────────────────────────────────────
     async def resolve_metadata(
@@ -547,6 +817,7 @@ class LocalSourceEngine:
         season: int | None,
         episode: int | None,
         timeout: float,
+        selection_lookup: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
         """Run one worker query and keep a failure confined to its status."""
         status = self._base_status(source)
@@ -600,12 +871,32 @@ class LocalSourceEngine:
             return status, [], answer
 
         streams: list[dict] = []
+        dropped_invalid = 0
         for item in items:
+            selection = None
+            if selection_lookup is not None and isinstance(item, dict):
+                selection = selection_lookup(str(item.get("info_hash") or ""))
             stream = self._to_stream(
-                item, source=source, season=season, episode=episode
+                item,
+                source=source,
+                season=season,
+                episode=episode,
+                selection=selection,
             )
             if stream is not None:
                 streams.append(stream)
+            elif isinstance(selection, dict) and selection.get("invalid"):
+                dropped_invalid += 1
+        if dropped_invalid and not streams:
+            status.update(
+                kind="invalid_selection",
+                count=0,
+                message=(
+                    "sélection explicite introuvable : aucun fichier servi "
+                    "(pas de repli automatique)"
+                ),
+            )
+            return status, [], answer
         status.update(
             kind="ok" if streams else "empty",
             count=len(streams),
@@ -719,18 +1010,59 @@ class LocalSourceEngine:
         if not self.enabled:
             raise EngineError(f"{self.label}: désactivé", kind="disabled")
         imdb_id, season, episode, info_hash = _parse_item_id(item_id)
+        selection_lookup = self._selection_lookup()
         if not imdb_id and not info_hash:
             raise EngineError(
                 f"{self.label}: identifiant IMDb ou hash: requis ({item_id})",
                 kind="unsupported_id",
             )
         sources = self.enabled_sources()
+        local_selection: dict[str, Any] | None = None
         if info_hash:
+            local_selection = selection_lookup(info_hash)
             if not self.config.dmm_hashlist_enabled:
-                raise EngineError(
-                    f"{self.label}: source DMM Hashlist désactivée",
-                    kind="disabled",
+                # A source imported in DowFlow is playable without DMM: the
+                # Source Manager is the authority for its real BEP-3 index.
+                local_stream = (
+                    self._stream_from_selection(local_selection)
+                    if local_selection is not None
+                    else None
                 )
+                if local_stream is None:
+                    if local_selection is not None and local_selection.get("invalid"):
+                        self.note_error(
+                            "invalid_selection",
+                            "sélection explicite introuvable pour ce torrent",
+                        )
+                        raise EngineError(
+                            f"{self.label}: sélection explicite invalide "
+                            "(fichier absent, aucun repli)",
+                            kind="invalid_selection",
+                        )
+                    raise EngineError(
+                        f"{self.label}: source DMM Hashlist désactivée",
+                        kind="disabled",
+                    )
+                normalized = normalize_streams(
+                    [local_stream],
+                    engine=self.engine_id,
+                    label=self.label,
+                    max_streams=self.max_results,
+                )
+                self.source_errors = []
+                self.source_statuses = {
+                    "local_source": {
+                        "source": "local_source",
+                        "label": LOCAL_SOURCE_LABEL,
+                        "kind": "ok",
+                        "http_status": None,
+                        "count": len(normalized),
+                        "latency_ms": 0,
+                        "message": "",
+                    }
+                }
+                self.note_success(len(normalized), 0)
+                return normalized
             sources = ["dmm_hashlist"]
         if not sources:
             raise EngineError(
@@ -777,6 +1109,7 @@ class LocalSourceEngine:
                     season=season,
                     episode=episode,
                     timeout=timeout,
+                    selection_lookup=selection_lookup,
                 )
                 for source, payload in jobs
             ),
@@ -816,6 +1149,44 @@ class LocalSourceEngine:
                     statuses=statuses,
                     errors=errors,
                 )
+
+        # A locally imported torrent stays playable even when DMM has no row
+        # for it (or answered nothing): add the Source Manager's own stream.
+        if info_hash:
+            seen_hash = any(
+                str(stream.get("infoHash") or "").lower() == info_hash
+                for stream in collected
+            )
+            if not seen_hash:
+                local_stream = (
+                    self._stream_from_selection(local_selection)
+                    if local_selection is not None
+                    else None
+                )
+                if local_stream is not None:
+                    collected.append(local_stream)
+                    statuses["local_source"] = {
+                        "source": "local_source",
+                        "label": LOCAL_SOURCE_LABEL,
+                        "kind": "ok",
+                        "http_status": None,
+                        "count": 1,
+                        "latency_ms": 0,
+                        "message": "",
+                    }
+                elif local_selection is not None and local_selection.get("invalid"):
+                    statuses["local_source"] = {
+                        "source": "local_source",
+                        "label": LOCAL_SOURCE_LABEL,
+                        "kind": "invalid_selection",
+                        "http_status": None,
+                        "count": 0,
+                        "latency_ms": 0,
+                        "message": (
+                            "sélection explicite introuvable : fichier absent, "
+                            "aucun repli automatique"
+                        ),
+                    }
 
         # A configured but disabled indexer keeps a visible diagnostic.
         for indexer in self.config.effective_torznab_indexers:
@@ -1036,8 +1407,13 @@ class LocalSourceEngine:
             message, online = "désactivé", False
             error_kind = "disabled"
         elif not self.config.any_source_enabled:
-            message, online = "aucune source activée", False
-            error_kind = "disabled"
+            if self._selection_resolver is not None:
+                # No remote scraper is on, but an imported local source is a
+                # real source: the engine can answer the addon.
+                message, online = "Source Manager local actif", True
+            else:
+                message, online = "aucune source activée", False
+                error_kind = "disabled"
         else:
             online = bool(broker and broker.available)
             message = "worker prêt" if online else "worker introuvable"
@@ -1124,6 +1500,7 @@ class LocalSourceEngine:
                 }
                 for indexer in self.config.effective_torznab_indexers
             ],
+            "selection_resolver": bool(self._selection_resolver),
             "source_errors": list(self.source_errors),
             "source_statuses": {
                 name: dict(status) for name, status in self.source_statuses.items()

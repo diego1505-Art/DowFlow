@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import film_service
 from dowflow_extension.app import create_app
+from dowflow_extension.core.performance import AdaptivePerformance
 from dowflow_extension.core.reliability import ReliabilityStore
 from dowflow_extension.core.unified import UnifiedSearch
 from dowflow_extension.delivery.config import ExtensionConfig, PreferencesConfig
@@ -40,11 +41,11 @@ class _Engine:
 
 def test_profiles_resolve_to_effective_windows() -> None:
     registry = EngineRegistry({"slow": _Engine("slow", 0.01)})
-    fast = PreferencesConfig(search_profile="fast", first_result_grace=5.0)
+    fast = PreferencesConfig(search_profile="fast")
     fast_search = UnifiedSearch(registry, fast)
     assert fast_search.resolved_profile()["first_result_grace"] == 0.75
 
-    complete = PreferencesConfig(search_profile="complete", overall_timeout=5.0, first_result_grace=5.0)
+    complete = PreferencesConfig(search_profile="complete", overall_timeout=5.0)
     complete_search = UnifiedSearch(registry, complete)
     resolved = complete_search.resolved_profile()
     assert resolved["first_result_grace"] == 0.0
@@ -56,13 +57,11 @@ def test_complete_profile_waits_for_all_active_engines() -> None:
         registry = EngineRegistry(
             {"fast": _Engine("fast", 0.01), "slow": _Engine("slow", 0.4)}
         )
-        preferences = PreferencesConfig(
-            search_profile="complete",
-            first_result_grace=0.05,
-            overall_timeout=0.1,
-            engine_retries=0,
-        )
-        return await UnifiedSearch(registry, preferences).search("movie", "tt-all")
+        preferences = PreferencesConfig(search_profile="complete", overall_timeout=0.1)
+        performance = AdaptivePerformance(engine_retries=0)
+        return await UnifiedSearch(
+            registry, preferences, performance=performance
+        ).search("movie", "tt-all")
 
     result = asyncio.run(scenario())
     assert len(result["streams"]) == 2
@@ -74,13 +73,11 @@ def test_fast_profile_cancels_slow_engine_after_short_grace() -> None:
         registry = EngineRegistry(
             {"fast": _Engine("fast", 0.01), "slow": _Engine("slow", 0.8)}
         )
-        preferences = PreferencesConfig(
-            search_profile="fast",
-            first_result_grace=0.05,
-            overall_timeout=3.0,
-            engine_retries=0,
-        )
-        return await UnifiedSearch(registry, preferences).search("movie", "tt-fast")
+        preferences = PreferencesConfig(search_profile="fast", overall_timeout=3.0)
+        performance = AdaptivePerformance(first_result_grace=0.05, engine_retries=0)
+        return await UnifiedSearch(
+            registry, preferences, performance=performance
+        ).search("movie", "tt-fast")
 
     result = asyncio.run(scenario())
     assert len(result["streams"]) == 1
@@ -115,7 +112,7 @@ def test_app_exposes_reliability_and_profile(tmp_path: Path) -> None:
     )
     app = create_app(settings, config_path=tmp_path / "config.json")
     app.state.extension_config = ExtensionConfig(
-        preferences=PreferencesConfig(search_profile="fast", monitoring_enabled=False)
+        preferences=PreferencesConfig(search_profile="fast")
     )
     client = TestClient(app)
     reliability = client.get("/reliability/status")
@@ -124,7 +121,8 @@ def test_app_exposes_reliability_and_profile(tmp_path: Path) -> None:
     page = client.get("/configure")
     assert page.status_code == 200
     assert "Profil de recherche" in page.text
-    assert "Fiabilité persistante" in page.text
+    assert "Fiabilité persistante" not in page.text
+    assert "<summary>Diagnostics</summary>" not in page.text
 
 
 def test_service_manager_refuses_to_stop_an_unproven_pid(tmp_path: Path) -> None:

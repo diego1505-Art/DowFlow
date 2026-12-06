@@ -7,7 +7,6 @@ import hashlib
 import hmac
 import json
 import time
-from typing import Iterable
 
 from .models import ProxyTarget
 from .security import sanitize_headers
@@ -95,7 +94,3 @@ def parse_target_token(token: str, secret: bytes) -> ProxyTarget:
             if isinstance(entry, (list, tuple)) and len(entry) == 2:
                 headers.append((str(entry[0]), str(entry[1])))
     return ProxyTarget(url=url, mode=mode, headers=tuple(headers))
-
-
-def token_headers(target: ProxyTarget) -> dict[str, str]:
-    return sanitize_headers(target.headers)

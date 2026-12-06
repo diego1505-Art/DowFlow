@@ -26,7 +26,6 @@ from config import (
     get_runtime_build_id,
     has_configured_download_path,
     set_download_path,
-    ALLOWED_LOCAL_EXTENSIONS,
     PREVIEWABLE_EXTENSIONS,
     AUDIO_OUTPUT_FORMATS,
     DOWFLOW_COOKIES_DIR,
@@ -211,10 +210,6 @@ if DEBUG_MODE:
     log.info("DOWFLOW_DEBUG mode active (DEBUG console logging)")
 
 
-def is_allowed_local_file(path: Path) -> bool:
-    return path.is_file() and path.suffix.lower() in ALLOWED_LOCAL_EXTENSIONS
-
-
 @app.route("/")
 def index():
     """Main menu, or the direct entry point for a scoped executable."""
@@ -374,7 +369,12 @@ def retry_dependency_setup():
 @app.route("/video")
 def video_page():
     """Generic video and audio downloader (legacy template)."""
-    return render_template("download.html", has_ffmpeg=has_ffmpeg(), app_scope=APP_SCOPE)
+    return render_template(
+        "download.html",
+        has_ffmpeg=has_ffmpeg(),
+        app_scope=APP_SCOPE,
+        is_frozen=IS_FROZEN,
+    )
 
 
 @app.get("/film")
@@ -820,25 +820,8 @@ def download_async():
         if not source_value:
             return jsonify({"success": False, "error": "URL is required."}), 400
 
-        # Local paths are returned immediately without creating a job.
-        local_path = Path(source_value).expanduser()
-        if not is_http_url(source_value) and is_allowed_local_file(local_path):
-            registered = register_local_media(local_path)
-            return jsonify(
-                {
-                    "success": True,
-                    "async": False,
-                    "filename": registered["filename"],
-                    "file_url": registered["file_url"],
-                    "source_type": "local",
-                    "source_label": str(local_path),
-                    "previewable": local_path.suffix.lower() in PREVIEWABLE_EXTENSIONS,
-                    "message": "Local file ready without copying.",
-                }
-            )
-
         if not is_http_url(source_value):
-            return jsonify({"success": False, "error": "Invalid URL or local path not found."}), 400
+            return jsonify({"success": False, "error": "A valid URL is required."}), 400
 
         download_type = data.get("type", "video")
         quality = data.get("quality", "best")
@@ -956,25 +939,10 @@ def download():
         )
 
         if not source_value:
-            return jsonify({"success": False, "error": "Enter a URL or a local path."}), 400
-
-        local_path = Path(source_value).expanduser()
-        if not is_http_url(source_value) and is_allowed_local_file(local_path):
-            registered = register_local_media(local_path)
-            return jsonify(
-                {
-                    "success": True,
-                    "message": "Local file ready without copying.",
-                    "filename": registered["filename"],
-                    "file_url": registered["file_url"],
-                    "source_type": "local",
-                    "source_label": str(local_path),
-                    "previewable": local_path.suffix.lower() in PREVIEWABLE_EXTENSIONS,
-                }
-            )
+            return jsonify({"success": False, "error": "Enter a URL or choose a local video."}), 400
 
         if not is_http_url(source_value):
-            return jsonify({"success": False, "error": "Invalid URL or local path not found."}), 400
+            return jsonify({"success": False, "error": "A valid URL is required."}), 400
 
         result = download_media(
             source_value,
@@ -1149,6 +1117,13 @@ def _start_parent_watchdog() -> None:
 
 
 def run_server() -> None:
+    # The frozen backend may be started directly in either mode.  Verify the
+    # bundled native tools before serving a page that needs them; the setup
+    # thread publishes its progress through /api/dependencies/progress.
+    if getattr(sys, "frozen", False):
+        from bootstrap import start_dependency_setup
+
+        start_dependency_setup()
     if os.environ.get("DOWFLOW_LOCAL_SERVER", "").strip().lower() in {
         "1",
         "true",
@@ -1176,11 +1151,6 @@ def run_server() -> None:
     except Exception as exc:
         log.warning("Stale Movies / Series services were not cleaned: %s", exc)
     _start_parent_watchdog()
-
-    if getattr(sys, "frozen", False):
-        from bootstrap import start_dependency_setup
-
-        start_dependency_setup()
 
     _start_network_detection()
 

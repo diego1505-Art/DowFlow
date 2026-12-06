@@ -18,13 +18,15 @@ réelle de torrent.
 Résultat :
 
 ```text
-290 passed, 2 warnings, 11 subtests passed in 46.94s
+540 passed, 1 skipped, 1 warning, 12 subtests passed in 120.19s
 ```
 
-Les deux avertissements sont :
+L'avertissement restant est :
 
-- `starlette.testclient` déprécie l'usage direct de `httpx` ;
-- `starlette.middleware.wsgi.WSGIMiddleware` est déprécié.
+- `starlette.testclient` déprécie l'usage direct de `httpx`.
+
+L'avertissement `starlette.middleware.wsgi.WSGIMiddleware` a été supprimé par
+la migration vers `a2wsgi`.
 
 ### Nouveaux tests du serveur central
 
@@ -35,7 +37,7 @@ Les deux avertissements sont :
 Résultat :
 
 ```text
-11 passed, 2 warnings
+21 passed, 1 warning
 ```
 
 Couverture réelle :
@@ -57,6 +59,27 @@ Couverture réelle :
   `websockets` local ;
 - `Settings(base_path="/addon")` génère les bonnes URL ;
 - `ServiceRegistry` délègue bien le démarrage de Comet au `ServiceManager`.
+- le pont `a2wsgi` conserve le streaming, `send_file` avec `Range` et les
+  cookies de session Flask.
+
+### Packaging PyInstaller
+
+Un build `video` a été généré et lancé avec `--server` : le spec génère
+lui-même `build/app_scope.json`, `a2wsgi` est présent dans `_internal`, `/`
+redirige vers `/video` (Flask) et `/api/status` répond en `200`. Le binaire
+gelé n'utilise donc plus le module WSGI déprécié de Starlette.
+
+Commande de reproduction :
+
+```bash
+DOWFLOW_BUILD_SCOPE=video DOWFLOW_BUILD_NAME=DowFlow-Video \
+  .venv/Scripts/python.exe -m PyInstaller --noconfirm \
+  --distpath build/out-video --workpath build/work-video build/dowflow.spec
+DOWFLOW_LOCAL_SERVER=1 DOWFLOW_LOCAL_SERVER_PORT=8765 \
+  build/out-video/DowFlow-Video/DowFlow-Video.exe --server
+```
+
+Vérifier ensuite `GET /video` et `GET /api/status` sur `127.0.0.1:8765`.
 
 ### Vérification TypeScript
 
@@ -119,7 +142,8 @@ L'extension et Stremio Web étaient marqués `in_process: true`.
   `8765`.
 - Aucun test de charge, de lecture longue ou de veille.
 - Aucun test du jeton Desktop Electron.
-- Aucun test du lancement gelé (`--server`) ni de pywebview.
+- Le lancement gelé (`--server`) a depuis été vérifié (voir
+  « Packaging PyInstaller ») ; pywebview n'a pas été testé.
 - Aucun test de l'arrêt propre après fermeture du launcher.
 - Le backend embarqué de DowFlow Music n'est pas encore basculé : il découvre
   `8765` mais démarre l'ancien backend si le serveur central est absent.
@@ -177,8 +201,6 @@ propre ; le démarrage automatique est volontairement désactivé.
 
 ## 5. Limites connues
 
-- `WSGIMiddleware` est déprécié ; le remplacer par `a2wsgi` avant le retrait
-  annoncé par Starlette.
 - Le mode central est le défaut depuis P2.2 ; `DOWFLOW_LOCAL_SERVER=0` est le
   retour arrière explicite sur `5001`.
 - Les anciens ports `7000`, `7002`, `7010`, `8000`, `8010`, `8080`, `8090` et

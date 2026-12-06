@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import asyncio
 import json
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import pytest
 from fastapi.testclient import TestClient
+from flask import Flask, Response, send_file, session
 
 from dowflow_extension.settings import Settings
 from dowflow_local_server.app import _streaming_path, create_local_server
@@ -355,7 +358,9 @@ def test_streaming_proxy_keeps_upstream_failures_as_502(upstream) -> None:
 
 
 def test_proxy_timeout_values_are_bounded_and_coherent() -> None:
-    assert 1.0 <= PROXY_TIMEOUT_SECONDS <= 120.0
+    # The player gives up on an HLS manifest after 90 s; a shorter proxy bound
+    # would fail a cold torrent first and surface as "Video is not supported".
+    assert 90.0 <= PROXY_TIMEOUT_SECONDS <= 120.0
     assert 0.5 <= PROXY_CONNECT_TIMEOUT_SECONDS < PROXY_TIMEOUT_SECONDS
 
 
@@ -365,7 +370,7 @@ def test_film_proxy_uses_the_same_bounded_timeout(monkeypatch) -> None:
     monkeypatch.setenv("DOWFLOW_PROXY_TIMEOUT", "42")
     assert film_web_server._upstream_timeout() == 42.0
     monkeypatch.setenv("DOWFLOW_PROXY_TIMEOUT", "not-a-number")
-    assert film_web_server._upstream_timeout() == 60.0
+    assert film_web_server._upstream_timeout() == 120.0
 
 
 def test_streaming_path_classification() -> None:
@@ -475,3 +480,69 @@ def test_service_registry_uses_manager_for_engines() -> None:
     assert result["started"] == ["comet"]
     assert manager.calls == [("start", ["comet"])]
     assert "comet" in registry.started
+
+
+def test_wsgi_bridge_uses_a2wsgi() -> None:
+    from a2wsgi import WSGIMiddleware as A2WSGIMiddleware
+
+    import dowflow_local_server.app as local_app
+
+    assert local_app.WSGIMiddleware is A2WSGIMiddleware
+
+
+def test_flask_bridge_preserves_streaming_range_and_session(tmp_path) -> None:
+    flask_app = Flask(__name__)
+    flask_app.secret_key = "dowflow-test"
+
+    @flask_app.get("/bridge/stream")
+    def bridge_stream():
+        return Response((chunk for chunk in (b"a", b"b")), mimetype="text/plain")
+
+    @flask_app.get("/bridge/file")
+    def bridge_file():
+        path = tmp_path / "payload.bin"
+        path.write_bytes(b"0123456789")
+        return send_file(path, mimetype="application/octet-stream")
+
+    @flask_app.get("/bridge/login")
+    def bridge_login():
+        session["bridge"] = "ok"
+        return "logged-in"
+
+    @flask_app.get("/bridge/session")
+    def bridge_session():
+        return session.get("bridge", "missing")
+
+    server = create_local_server(
+        flask_app=flask_app,
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+    )
+    with _client(server) as client:
+        assert client.get("/bridge/stream").text == "ab"
+        response = client.get("/bridge/file", headers={"Range": "bytes=0-4"})
+        assert response.status_code == 206
+        assert response.content == b"01234"
+        assert client.get("/bridge/login").text == "logged-in"
+        assert client.get("/bridge/session").text == "ok"
+
+
+def test_import_does_not_use_deprecated_starlette_wsgi() -> None:
+    project_root = Path(__file__).resolve().parent.parent
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error:starlette.middleware.wsgi is deprecated",
+            "-c",
+            "import dowflow_local_server.app",
+        ],
+        check=False,
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr

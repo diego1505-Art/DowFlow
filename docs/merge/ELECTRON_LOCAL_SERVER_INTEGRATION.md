@@ -137,8 +137,8 @@ toutes les fenêtres via `broadcastLocalServerStatus()`.
 | `node node_modules/typescript/bin/tsc -b` (dans `desktop/liner`) | **succès** |
 | `node node_modules/vite/bin/vite.js build` | **succès** (renderer, main, preload) |
 | `node node_modules/vitest/vitest.mjs run electron/local-server.test.ts` | **5 passed** |
-| `.venv/Scripts/python.exe -m pytest -q test/test_local_server.py test/test_electron_shell.py` | **18 passed** |
-| `.venv/Scripts/python.exe -m pytest -q` | **303 passed**, 11 subtests, 2 warnings, 51,08 s |
+| `.venv/Scripts/python.exe -m pytest -q test/test_local_server.py test/test_electron_shell.py` | **27 passed** |
+| `.venv/Scripts/python.exe -m pytest -q` | **540 passed**, 1 skipped, 12 subtests, 1 warning, 120,19 s |
 | `node node_modules/vitest/vitest.mjs run` | **174 fichiers passed**, 1068 tests passed, 1 skipped, 117,45 s |
 
 Le test `test_music_packaging.py` a été adapté à la nouvelle architecture : il

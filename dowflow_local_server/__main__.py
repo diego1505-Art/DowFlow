@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
-
-import uvicorn
+from pathlib import Path
 
 from .config import (
     DEFAULT_HOST,
@@ -19,6 +20,48 @@ from .config import (
 )
 
 LOGGER = logging.getLogger("dowflow.local-server")
+
+
+def _a2wsgi_available() -> bool:
+    try:
+        import a2wsgi  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _ensure_wsgi_bridge() -> None:
+    """Install the bridge when an older launcher updated around us.
+
+    The launcher checks dependencies before applying a project update.  On the
+    first launch after that update, the already-running old launcher therefore
+    starts this new server with the previous environment; installing the
+    current requirements here keeps that transition from becoming a crash.
+    """
+    if _a2wsgi_available():
+        return
+    if getattr(sys, "frozen", False):
+        raise ImportError("a2wsgi is missing from the packaged application")
+    requirements = Path(__file__).resolve().parent.parent / "requirements.txt"
+    LOGGER.info("a2wsgi missing; installing the bridge package (requirements: %s)", requirements)
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "-q",
+                "a2wsgi>=1.10,<2",
+            ],
+            check=False,
+            timeout=45,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ImportError("Timed out installing a2wsgi") from error
+    if not _a2wsgi_available():
+        raise ImportError("a2wsgi is still missing after installation")
 
 
 def _watch_parent(registry) -> None:
@@ -118,6 +161,22 @@ def configure_shutdown(application, server) -> None:
 
 
 def run(host: str | None = None, port: int | None = None) -> None:
+    _ensure_wsgi_bridge()
+    # A frozen central server is the process that serves /video and reports
+    # /api/dependencies/progress.  Start the verifier here, before the UI
+    # opens: doing it only in the legacy Flask entry point left the video
+    # edition without FFmpeg/Node/Chromium on a fresh install.
+    if getattr(sys, "frozen", False):
+        try:
+            from bootstrap import start_dependency_setup
+
+            start_dependency_setup()
+        except Exception as exc:  # a failed setup is reported by the page
+            LOGGER.warning("External dependency setup unavailable: %s", exc)
+    # uvicorn itself imports a2wsgi for its WSGI middleware; load it only after
+    # the bridge above is guaranteed to exist.
+    import uvicorn
+
     host = host or os.environ.get("DOWFLOW_LOCAL_SERVER_HOST", DEFAULT_HOST)
     if host not in {"127.0.0.1", "localhost", "::1"}:
         host = DEFAULT_HOST

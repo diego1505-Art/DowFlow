@@ -49,15 +49,6 @@ def _json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False) if value is not None else "{}"
 
 
-def _json_loads(raw: str | None) -> Any:
-    if not raw:
-        return {}
-    try:
-        return json.loads(raw)
-    except Exception:
-        return {}
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 #  Schema
 # ─────────────────────────────────────────────────────────────────────────────
@@ -229,36 +220,6 @@ def download_finish(
                     player_name=player_name,
                     duration_ms=dur_ms,
                 )
-
-
-def download_list(limit: int = 100, status: str | None = None) -> list[dict]:
-    """Return the latest downloads as a list of dictionaries."""
-    with _conn() as c:
-        if status:
-            rows = c.execute(
-                "SELECT * FROM downloads WHERE status=? ORDER BY started_at DESC LIMIT ?",
-                (status, limit),
-            ).fetchall()
-        else:
-            rows = c.execute(
-                "SELECT * FROM downloads ORDER BY started_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["metadata"] = _json_loads(d.get("metadata_json"))
-        out.append(d)
-    return out
-
-
-def download_count_by_status() -> dict[str, int]:
-    """Return download counts by status."""
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT status, COUNT(*) AS n FROM downloads GROUP BY status"
-        ).fetchall()
-    return {r["status"]: int(r["n"]) for r in rows}
 
 
 def download_stats() -> dict[str, Any]:

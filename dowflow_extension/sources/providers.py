@@ -720,7 +720,7 @@ def build_provider(
     provider_class = PROVIDERS.get((name or "").strip().lower())
     if provider_class is None:
         raise DebridError(
-            "provider Debrid inconnu (realdebrid, alldebrid, torbox)", kind="config"
+            f"provider Debrid inconnu ({', '.join(PROVIDERS)})", kind="config"
         )
     return provider_class(token, client=client, timeout=timeout)
 

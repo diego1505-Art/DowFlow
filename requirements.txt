@@ -1,10 +1,14 @@
 Flask>=3.0,<4
 yt-dlp>=2025.1.1
+# yt-dlp's YouTube challenge solver.  Bundling it keeps video extraction
+# working when GitHub/npm are unreachable; it needs Python 3.11+ and Node 22.
+yt-dlp-ejs>=0.8.0; python_version >= "3.11"
 playwright>=1.44.0
 requests>=2.31.0
 waitress>=3.0,<4
 pywebview>=5.0,<7
 fastapi>=0.115,<1
+a2wsgi>=1.10,<2
 uvicorn>=0.30,<1
 httpx>=0.27,<1
 websockets>=12,<16

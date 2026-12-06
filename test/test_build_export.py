@@ -87,6 +87,28 @@ class UserDataIsolationTests(unittest.TestCase):
             self.assertFalse((output / "dowflow.db").exists())
             self.assertFalse((output / "logs").exists())
 
+    def test_staged_tools_survive_but_data_runtime_files_are_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "DowFlow-Video"
+            data = output / "data"
+            tools = data / "tools"
+            tools.mkdir(parents=True)
+            (tools / "ffmpeg.exe").write_bytes(b"ffmpeg")
+            (data / "config.json").write_text("{}", encoding="utf-8")
+            (data / "dowflow.db").write_bytes(b"db")
+            (data / "logs").mkdir()
+            (data / "cookies").mkdir()
+
+            removed = build_export.strip_user_data(output)
+
+            self.assertTrue((tools / "ffmpeg.exe").is_file())
+            self.assertFalse((data / "config.json").exists())
+            self.assertFalse((data / "dowflow.db").exists())
+            self.assertFalse((data / "logs").exists())
+            self.assertFalse((data / "cookies").exists())
+            self.assertIn("data/config.json", removed)
+            self.assertIn("data/logs", removed)
+
     def test_a_music_backend_is_reused_when_one_exists(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -96,6 +118,104 @@ class UserDataIsolationTests(unittest.TestCase):
             backend.parent.mkdir(parents=True)
             backend.write_text("exe", encoding="utf-8")
             self.assertTrue(build_export.music_backend_is_reusable(root))
+
+
+class MediaToolStagingTests(unittest.TestCase):
+    def test_unpacked_edition_gets_the_same_tools_layout_as_the_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tools = root / "tools"
+            (tools / "ffmpeg").mkdir(parents=True)
+            (tools / "node").mkdir()
+            (tools / "ffmpeg" / "ffmpeg.exe").write_bytes(b"ffmpeg")
+            (tools / "ffmpeg" / "ffprobe.exe").write_bytes(b"ffprobe")
+            (tools / "ffmpeg" / "avcodec-1.dll").write_bytes(b"dll")
+            (tools / "node" / "node.exe").write_bytes(b"node")
+            (tools / "chromium" / "chromium-1254").mkdir(parents=True)
+            (tools / "chromium" / "chromium-1254" / "chrome.exe").write_bytes(b"chrome")
+            (tools / ".tools.ready").write_text("{}", encoding="utf-8")
+            edition = root / "out" / "DowFlow-Video"
+            edition.mkdir(parents=True)
+
+            staged = build_export.stage_media_tools(edition, tools)
+
+            self.assertEqual(staged, edition / "data" / "tools")
+            self.assertTrue((staged / "ffmpeg.exe").is_file())
+            self.assertTrue((staged / "ffprobe.exe").is_file())
+            self.assertTrue((staged / "avcodec-1.dll").is_file())
+            self.assertTrue((staged / "node.exe").is_file())
+            self.assertTrue(
+                (staged / "chromium" / "chromium-1254" / "chrome.exe").is_file()
+            )
+            self.assertTrue((staged / ".tools.ready").is_file())
+
+    def test_direct_clean_build_fails_before_pyinstaller_without_ejs(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            with (
+                mock.patch.object(build_export.importlib.util, "find_spec", return_value=None),
+                mock.patch.object(build_export.subprocess, "Popen") as popen,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "yt-dlp-ejs"):
+                    build_export.build_executable("video", project_root=Path(folder))
+
+        popen.assert_not_called()
+
+    def test_installer_installs_native_tools_where_config_looks_for_them(self) -> None:
+        text = (Path(__file__).parent.parent / "build" / "installer.iss").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn(
+            'Source: "{#ToolsDir}\\ffmpeg\\*"; DestDir: "{app}\\data\\tools";', text
+        )
+        self.assertIn(
+            'Source: "{#ToolsDir}\\node\\*"; DestDir: "{app}\\data\\tools";', text
+        )
+        self.assertIn(
+            'DestDir: "{app}\\data\\tools\\chromium"', text
+        )
+        self.assertNotIn('DestDir: "{app}\\data\\tools\\ffmpeg"', text)
+        self.assertNotIn('DestDir: "{app}\\data\\tools\\node"', text)
+        self.assertIn('Source: "{#ToolsDir}\\ffmpeg\\.ffmpeg.sha256"', text)
+        self.assertIn('Excludes: "\\data\\*"', text)
+
+    def test_film_installer_does_not_require_media_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            edition = build_export.EDITIONS["film"]
+            source = root / "build" / "out" / edition["name"]
+            source.mkdir(parents=True)
+            (source / f"{edition['name']}.exe").write_bytes(b"exe")
+            (root / "static").mkdir()
+            (root / "static" / "dowflow.ico").write_bytes(b"icon")
+            captured = {}
+
+            class FakeCompleted:
+                returncode = 0
+                stdout = "ok"
+                stderr = ""
+
+            def fake_run(command, **kwargs):
+                captured["command"] = command
+                output_dir = next(
+                    item.split("=", 1)[1]
+                    for item in command
+                    if item.startswith("/DOutputDir=")
+                )
+                staged = Path(output_dir) / f"{edition['setup']}.exe"
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                staged.write_bytes(b"setup")
+                return FakeCompleted()
+
+            with mock.patch.object(build_export, "_find_iscc", return_value="iscc"), mock.patch.object(
+                build_export.subprocess, "run", side_effect=fake_run
+            ):
+                result = build_export.build_installer(
+                    "film", root, output_dir=root / "build-output"
+                )
+
+            self.assertEqual(result.name, f"{edition['setup']}.exe")
+            self.assertNotIn("/DMediaTools=1", captured["command"])
 
 
 class MusicBundlingTests(unittest.TestCase):

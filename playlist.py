@@ -1022,9 +1022,6 @@ def _ydlp_download(
 
     ffmpeg_dir = _resolve_ffmpeg_dir()
     has_ffmpeg = bool(ffmpeg_dir) or (bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe")))
-    host = (urlparse(url).hostname or "").lower()
-    is_youtube = host in {"youtube.com", "youtu.be"} or host.endswith(".youtube.com")
-
     # ── Build yt-dlp options (single pass: video + subtitles) ─────────────────
     subtitle_lang_opts = _build_subtitle_lang_options(language) if write_subtitles else {}
     runtime_options = yt_dlp_runtime_options()
@@ -1148,8 +1145,6 @@ def _ydlp_download(
                 current_quality = downgrade.quality
             except Exception:
                 raise
-
-        raw_title = info.get('title') or "download"
 
         created_files = _collect_created_files(output_path, before_files)
 

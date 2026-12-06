@@ -1,0 +1,188 @@
+"""Tests for launcher dependency provisioning."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+from unittest import mock
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
+
+import launcher
+
+
+def _fresh_flag(root: Path) -> Path:
+    flag = root / ".venv" / launcher.DEPS_FLAG
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_text("verification-ok", encoding="utf-8")
+    return flag
+
+
+def test_fresh_flag_without_a2wsgi_runs_requirements_install(
+    tmp_path, monkeypatch
+) -> None:
+    flag = _fresh_flag(tmp_path)
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: False)
+    monkeypatch.setattr(launcher, "_chromium_is_available", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert flag.is_file()
+    assert any("requirements.txt" in command for command in commands)
+
+
+def test_fresh_flag_with_a2wsgi_skips_install(tmp_path, monkeypatch) -> None:
+    _fresh_flag(tmp_path)
+    run = mock.Mock()
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    run.assert_not_called()
+
+
+def test_first_launch_after_an_old_launcher_installs_a2wsgi(monkeypatch) -> None:
+    from dowflow_local_server import __main__ as server_main
+
+    available = iter([False, True])
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(server_main, "_a2wsgi_available", lambda: next(available))
+    monkeypatch.setattr(server_main.subprocess, "run", fake_run)
+
+    server_main._ensure_wsgi_bridge()
+
+    assert any("a2wsgi>=1.10,<2" in command for command in commands)
+
+
+def test_old_launcher_bootstrap_in_real_subprocess(tmp_path) -> None:
+    shim = tmp_path / "shim"
+    (shim / "pip").mkdir(parents=True)
+    (shim / "sitecustomize.py").write_text(
+        "import importlib.abc\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "MARKER = Path(__file__).with_name('a2wsgi-allowed')\n"
+        "class Blocker(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname == 'a2wsgi' and not MARKER.exists():\n"
+        "            raise ImportError('a2wsgi blocked')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Blocker())\n",
+        encoding="utf-8",
+    )
+    (shim / "pip" / "__init__.py").write_text("", encoding="utf-8")
+    (shim / "pip" / "__main__.py").write_text(
+        "from pathlib import Path\n"
+        "Path(__file__).resolve().parent.parent.joinpath('a2wsgi-allowed').write_text('yes')\n",
+        encoding="utf-8",
+    )
+    project_root = Path(__file__).resolve().parent.parent
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(
+        (str(shim), str(project_root), environment.get("PYTHONPATH", ""))
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import dowflow_local_server.__main__ as server_main\n"
+            "server_main._ensure_wsgi_bridge()\n"
+            "import uvicorn\n"
+            "from fastapi.testclient import TestClient\n"
+            "from dowflow_local_server.app import create_local_server\n"
+            "app = create_local_server(\n"
+            "    allowed_hosts={'testserver'},\n"
+            "    allowed_origins={'http://testserver'},\n"
+            ")\n"
+            "with TestClient(app) as client:\n"
+            "    assert client.get('/api/status').status_code == 200\n"
+            "print('bridge-ok')\n",
+        ],
+        check=False,
+        cwd=project_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "bridge-ok" in result.stdout
+
+
+def test_local_server_run_heals_before_loading_app(monkeypatch) -> None:
+    from dowflow_local_server import __main__ as server_main
+    from dowflow_local_server import app as app_module
+
+    events: list[str] = []
+    fake_app = types.SimpleNamespace(state=types.SimpleNamespace(registry=object()))
+    legacy = types.SimpleNamespace(_start_network_detection=lambda: None)
+
+    class FakeConfig:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+    class FakeServer:
+        def __init__(self, config) -> None:
+            pass
+
+        def run(self) -> None:
+            events.append("run")
+
+    monkeypatch.setattr(server_main, "_ensure_wsgi_bridge", lambda: events.append("bridge"))
+    monkeypatch.setattr(server_main, "_watch_parent", lambda registry: None)
+    monkeypatch.setattr(server_main, "configure_shutdown", lambda application, server: None)
+    monkeypatch.setattr(
+        app_module,
+        "create_local_server",
+        lambda **kwargs: events.append("app") or fake_app,
+    )
+    import uvicorn
+
+    monkeypatch.setitem(sys.modules, "app", legacy)
+    monkeypatch.setattr(uvicorn, "Config", FakeConfig)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    server_main.run(host="127.0.0.1", port=8765)
+
+    assert events.index("bridge") < events.index("app")
+
+
+def test_project_update_forces_dependency_refresh(tmp_path, monkeypatch) -> None:
+    flag = _fresh_flag(tmp_path)
+    events: list[bool] = []
+
+    def fake_ensure(_root: Path) -> None:
+        events.append(flag.exists())
+
+    monkeypatch.setattr(launcher, "project_root", lambda: tmp_path)
+    monkeypatch.setattr(launcher, "_allow_local_https_in_webview", lambda: None)
+    monkeypatch.setattr(launcher, "_write", lambda *args, **kwargs: None)
+    monkeypatch.setattr(launcher, "_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(launcher, "_restart_inside_venv", lambda root: None)
+    monkeypatch.setattr(launcher, "_ensure_dependencies", fake_ensure)
+    monkeypatch.setattr(launcher, "_ensure_film_runtime", lambda root: None)
+    monkeypatch.setattr(launcher, "_start_update_log", lambda: None)
+    monkeypatch.setattr(launcher, "_run_project_update", lambda root: True)
+    monkeypatch.setattr(launcher, "_run_console_session", lambda root, frozen: 0)
+    monkeypatch.setattr(launcher, "_delete_update_log", lambda: None)
+
+    assert launcher.main() == 0
+    assert events == [True, False]

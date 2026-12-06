@@ -16,6 +16,7 @@ import argparse
 import copy
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -35,9 +36,6 @@ except Exception:  # pragma: no cover - optional dependency
     psutil = None
 
 ROOT = Path(__file__).resolve().parent.parent
-LOG_DIR = ROOT / "logs" / "engines"
-STATE_PATH = ROOT / "logs" / "dowflow-engines.json"
-LOCK_PATH = ROOT / "logs" / ".dowflow-engines.lock"
 # A short snapshot lifetime keeps the status page instant: probing a stopped
 # local engine costs up to a second on Windows (the TCP connect does not fail
 # immediately), so page loads must not pay for it on every request.
@@ -49,6 +47,11 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 # ``CREATE_NO_WINDOW`` is ignored as soon as ``DETACHED_PROCESS`` is set, which
 # is what let console windows flash when a service restarted.
 WINDOWS_FLAGS = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+
+
+def docker_available() -> bool:
+    """True when the Docker CLI is on PATH (Desktop or Engine + Compose v2)."""
+    return shutil.which("docker") is not None
 
 
 def _hidden_startupinfo() -> "subprocess.STARTUPINFO | None":
@@ -474,6 +477,10 @@ class ServiceManager:
             handle.close()
 
     def _spawn(self, spec: ServiceSpec) -> int:
+        if spec.command and spec.command[0] == "docker" and not docker_available():
+            raise RuntimeError(
+                "Docker Desktop n'est pas installé : MediaFusion ne peut pas démarrer"
+            )
         if not spec.cwd.is_dir():
             raise RuntimeError(f"dossier absent pour {spec.label}: {spec.cwd}")
         if not Path(spec.command[0]).exists() and spec.command[0] not in {
@@ -577,6 +584,7 @@ class ServiceManager:
         specs = self.specs()
         state = self._state()
         services: dict[str, Any] = {}
+        docker_ok = docker_available()
         items = list(specs.items())
         if items:
             with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
@@ -604,6 +612,7 @@ class ServiceManager:
                 "health_url": spec.health_url,
                 "log": str(self.log_dir / spec.log_name),
                 "optional": spec.optional,
+                "available": docker_ok if name == "mediafusion" else True,
                 "metrics": self._metrics(pid) if verified else {"cpu_percent": None, "rss_mb": None},
             }
         orphans = [

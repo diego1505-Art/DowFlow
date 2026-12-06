@@ -453,13 +453,34 @@ def _chromium_is_available() -> bool:
     return result.returncode == 0
 
 
-def _ensure_dependencies(root: Path) -> None:
-    flag = root / ".venv" / DEPS_FLAG
+def _a2wsgi_available() -> bool:
     try:
-        if time.time() - flag.stat().st_mtime < DEPS_MAX_AGE_SECONDS:
-            return
+        import a2wsgi  # noqa: F401  (probe the WSGI bridge needed by the local server)
+    except ImportError:
+        return False
+    return True
+
+
+def _invalidate_dependencies(root: Path) -> None:
+    """Make the next dependency check use the updated requirements."""
+    try:
+        (root / ".venv" / DEPS_FLAG).unlink()
     except OSError:
         pass
+
+
+def _ensure_dependencies(root: Path) -> None:
+    flag = root / ".venv" / DEPS_FLAG
+    flag_is_fresh = False
+    try:
+        flag_is_fresh = time.time() - flag.stat().st_mtime < DEPS_MAX_AGE_SECONDS
+    except OSError:
+        pass
+    # A recent flag is not enough when a newly required package is missing:
+    # source installs pulling this migration must install a2wsgi even if the
+    # previous launch wrote the marker less than 24 hours ago.
+    if flag_is_fresh and _a2wsgi_available():
+        return
 
     _log("[SETUP] Checking dependencies...")
     failed = False
@@ -1447,6 +1468,8 @@ def main() -> int:
     try:
         if not frozen and _run_project_update(root):
             _log("[UPDATE] Starting the updated version...")
+            _invalidate_dependencies(root)
+            _ensure_dependencies(root)
         try:
             return _run_console_session(root, frozen)
         except KeyboardInterrupt:

@@ -23,9 +23,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+# Starlette's WSGIMiddleware is deprecated and scheduled for removal.  a2wsgi
+# provides the same ASGI-to-WSGI bridge and does not depend on that class.
+from a2wsgi import WSGIMiddleware
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, RedirectResponse
-from starlette.middleware.wsgi import WSGIMiddleware
 from starlette.responses import Response
 
 from .config import (

@@ -12,7 +12,6 @@ from fastapi.responses import Response, StreamingResponse
 from .limits import ConnectionLimiter, Metrics
 from .models import (
     DeliveryLimitError,
-    DeliveryPlan,
     DeliveryUnavailable,
     DeliveryUpstreamError,
     ProxyTarget,
@@ -224,12 +223,11 @@ class HttpProxy:
                     raise DeliveryLimitError("playlist HLS trop volumineuse")
                 chunks.append(chunk)
             raw = b"".join(chunks)
+            self.metrics.finish("hls")
             return raw.decode("utf-8", errors="replace")
         except Exception as exc:
             self.metrics.finish("hls", str(exc))
             raise
-        else:
-            self.metrics.finish("hls")
         finally:
             if response is not None:
                 await response.aclose()

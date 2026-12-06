@@ -14,7 +14,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
-DEFAULT_PUBLIC_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
 
 
 def _env_seconds(name: str, default: float, minimum: float) -> float:
@@ -42,9 +41,12 @@ SHUTDOWN_GRACE_SECONDS = _env_seconds(
 # central server is therefore the only enforced bound.  It limits how long the
 # upstream may stay silent before the first byte and between two chunks; the
 # total duration of a stream is deliberately not limited, so a long film keeps
-# playing.  The legacy film proxy reads the same variable so both HTTP surfaces
-# agree on one value.
-PROXY_TIMEOUT_SECONDS = _env_seconds("DOWFLOW_PROXY_TIMEOUT", 60.0, 1.0)
+# playing.  The default must stay above the player's own 90 s HLS manifest
+# timeout (see hlsConfig.manifestLoadingTimeOut in the fork), otherwise the
+# proxy gives up on a cold torrent before the player does and the player shows
+# MEDIA_ERR_SRC_NOT_SUPPORTED ("Video is not supported").  The legacy film
+# proxy reads the same variable so both HTTP surfaces agree on one value.
+PROXY_TIMEOUT_SECONDS = _env_seconds("DOWFLOW_PROXY_TIMEOUT", 120.0, 1.0)
 PROXY_CONNECT_TIMEOUT_SECONDS = _env_seconds(
     "DOWFLOW_PROXY_CONNECT_TIMEOUT", 5.0, 0.5
 )
@@ -76,7 +78,6 @@ def _stremio_build_dir() -> Path:
 
 STREMIO_BUILD_DIR = _stremio_build_dir()
 STREAMING_SERVER_URL = "http://127.0.0.1:11470"
-STREAMING_SERVER_WS = "ws://127.0.0.1:11470"
 
 
 def public_url(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> str:
@@ -165,7 +166,6 @@ STREAMING_ROOT_PATHS = (
     "/embedded-ass",
     "/stats.json",
 )
-STREAMING_INFO_HASH = r"^/[a-f0-9]{40}(/|$)"
 
 # Stremio protocol and extension pages that keep their historical root paths.
 # They are rewritten to /addon/... before the router runs.

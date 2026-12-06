@@ -9,7 +9,6 @@ the request shape, not that a real TorBox account accepts it.
 """
 
 import unittest
-from urllib.parse import parse_qs
 
 import httpx
 

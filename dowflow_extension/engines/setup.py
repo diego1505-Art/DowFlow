@@ -188,6 +188,10 @@ def create_wastream_user(
         }
     if len(password) < 8:
         return {"ok": False, "error": "mot de passe WAStream trop court (8 caractères minimum)", "url": ""}
+    # WAStream spells the provider "1fichier"; the setup select uses the local
+    # dictionary name.  Normalize here so both paths send the same service.
+    if debrid_service == "onefichier":
+        debrid_service = "1fichier"
     entry: dict[str, Any] = {
         "service": debrid_service,
         "api_key": debrid_api_key,

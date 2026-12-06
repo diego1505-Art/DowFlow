@@ -12,7 +12,6 @@ from launcher import (
     _is_redundant_server_line,
     _next_available_port,
     _read_appended_runtime_logs,
-    _read_existing_server_logs,
 )
 
 

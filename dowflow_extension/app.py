@@ -40,9 +40,10 @@ from .core import UnifiedSearch
 from .core.cache import TTLCache
 from .core.reliability import ReliabilityStore
 from .delivery import (
+    DEBRID_PROVIDERS,
+    DebridConfig,
     DeliveryConfig,
     DeliveryError,
-    EngineConfig,
     DeliveryForbidden,
     DeliveryLimitError,
     DeliveryManager,
@@ -52,11 +53,14 @@ from .delivery import (
     ExtensionConfig,
     IntegrationsConfig,
     PreferencesConfig,
+    SOURCE_DEBRID_PROVIDERS,
     SourcesConfig,
     TargetTokenError,
     TorznabIndexerConfig,
+    apply_central_debrid,
     load_extension_config,
     save_extension_config,
+    wastream_debrid_service,
 )
 from .engines import build_registry
 from .engines.setup import (
@@ -77,7 +81,7 @@ from .external_players import (
     launch_external_player,
 )
 from .security import TokenError, make_token, parse_token
-from .service_manager import ServiceManager
+from .service_manager import ServiceManager, docker_available
 from .settings import Settings, load_settings
 from .sources import (
     DebridError,
@@ -175,8 +179,15 @@ button:hover { filter:brightness(1.08); }
 .small { font-size:12px; color:var(--muted); }
 .engine-actions { display:flex; gap:6px; flex-wrap:wrap; }
 .engine-actions .btn { padding:6px 10px; font-size:12px; }
-details.engine-config { margin-top:10px; }
-details.engine-config summary { cursor:pointer; color:var(--accent); font-size:13px; }
+details.engine-config { margin-top:10px; border-top:1px solid var(--line); padding-top:10px; }
+details.engine-config summary { display:flex; flex-wrap:wrap; align-items:center; gap:9px;
+                                cursor:pointer; color:var(--text); font-size:14px; }
+.engine-title { font-weight:600; }
+.engine-stat { color:var(--muted); font-size:12px; }
+details.engine-config .state { font-size:12px; }
+.engine-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:12px; }
+.engine-toolbar .check { margin:0; }
+.engine-toolbar .btn { margin-top:0; padding:6px 10px; font-size:12px; }
 .progress { height:4px; background:#0a0f16; border:1px solid var(--line); border-radius:4px;
             margin-top:10px; overflow:hidden; }
 .progress span { display:block; height:100%; width:0; background:var(--accent);
@@ -237,18 +248,10 @@ $load_error_html
 <details class="card" id="engines-card" open>
   <summary>Engines</summary>
   <p class="muted">Chaque moteur reste indépendant : état réel, latence, résultats et redémarrage.</p>
-  <div class="table-wrap">
-  <table class="engine-table">
-    <colgroup>
-      <col style="width:18%"><col style="width:11%"><col style="width:12%">
-      <col style="width:9%"><col style="width:10%"><col style="width:25%"><col style="width:15%">
-    </colgroup>
-    <thead><tr><th>Nom</th><th>Activation</th><th>État réel</th><th>Temps</th><th>Résultats</th><th>Dernière erreur</th><th>Actions</th></tr></thead>
-    <tbody id="engine-tbody">$engine_rows</tbody>
-  </table>
-  </div>
-
-  <details class="engine-config"><summary>Configuration Comet</summary>
+  <details class="engine-config" id="engine-row-comet" data-engine="comet">
+    <summary>$comet_summary</summary>
+    <div class="engine-toolbar">$comet_actions</div>
+    $comet_error_html
     <div class="row">
       <div><label for="comet_url">URL Comet</label><input type="text" id="comet_url" value="$comet_engine_url" placeholder="http://127.0.0.1:8000"></div>
       <div><label for="comet_priority">Priorité</label><input type="number" id="comet_priority" min="0" max="1000" value="$comet_priority"></div>
@@ -257,7 +260,10 @@ $load_error_html
     <p class="small">Comet n'est jamais modifié par DowFlow ; DowFlow relaie uniquement ses flux.</p>
   </details>
 
-  <details class="engine-config"><summary>Configuration WAStream — débrideur et source</summary>
+  <details class="engine-config" id="engine-row-wastream" data-engine="wastream">
+    <summary>$wastream_summary</summary>
+    <div class="engine-toolbar">$wastream_actions</div>
+    $wastream_error_html
     <div class="row">
       <div><label for="wastream_url">URL WAStream</label><input type="text" id="wastream_url" value="$wastream_url" placeholder="http://127.0.0.1:7000/&lt;uuid&gt;/&lt;mot-de-passe-chiffré&gt;"></div>
       <div><label for="wastream_priority">Priorité</label><input type="number" id="wastream_priority" min="0" max="1000" value="$wastream_priority"></div>
@@ -274,7 +280,10 @@ $load_error_html
     <p class="small" id="wastream-setup-state">$wastream_setup_state</p>
   </details>
 
-  <details class="engine-config"><summary>Configuration LooStream — pseudo, TMDB et proxy</summary>
+  <details class="engine-config" id="engine-row-loostream" data-engine="loostream">
+    <summary>$loostream_summary</summary>
+    <div class="engine-toolbar">$loostream_actions</div>
+    $loostream_error_html
     <div class="row">
       <div><label for="loostream_url">URL LooStream</label><input type="text" id="loostream_url" value="$loostream_url" placeholder="http://127.0.0.1:7002/&lt;configuration&gt;"></div>
       <div><label for="loostream_priority">Priorité</label><input type="number" id="loostream_priority" min="0" max="1000" value="$loostream_priority"></div>
@@ -289,7 +298,10 @@ $load_error_html
     <p class="small" id="loostream-setup-state">$loostream_setup_state</p>
   </details>
 
-  <details class="engine-config"><summary>Configuration Keyless local — briques et latence</summary>
+  <details class="engine-config" id="engine-row-keyless" data-engine="keyless">
+    <summary>$keyless_summary</summary>
+    <div class="engine-toolbar">$keyless_actions</div>
+    $keyless_error_html
     <div class="row">
       <div><label for="keyless_url">URL Keyless local</label><input type="text" id="keyless_url" value="$keyless_url" placeholder="http://127.0.0.1:7010"></div>
       <div><label for="keyless_priority">Priorité</label><input type="number" id="keyless_priority" min="0" max="1000" value="$keyless_priority"></div>
@@ -298,13 +310,17 @@ $load_error_html
     <p class="small">Keyless local agrège un index public sans clé, puis les briques locales si elles tournent (Prowlarr, torrents-api, Bitmagnet). Démarrage : <code>python -m keyless_core</code> · diagnostic : <code>/health</code>.</p>
   </details>
 
-  <details class="engine-config"><summary>Configuration MediaFusion — API + worker</summary>
+  <details class="engine-config" id="engine-row-mediafusion" data-engine="mediafusion">
+    <summary>$mediafusion_summary</summary>
+    <div class="engine-toolbar">$mediafusion_actions</div>
+    $mediafusion_error_html
     <div class="row">
       <div><label for="mediafusion_url">URL MediaFusion</label><input type="text" id="mediafusion_url" value="$mediafusion_url" placeholder="http://127.0.0.1:8010"></div>
       <div><label for="mediafusion_priority">Priorité</label><input type="number" id="mediafusion_priority" min="0" max="1000" value="$mediafusion_priority"></div>
       <div><label for="mediafusion_timeout">Timeout (s)</label><input type="number" id="mediafusion_timeout" min="1" max="120" value="$mediafusion_timeout"></div>
     </div>
-    <p class="small">MediaFusion est un addon Rust indépendant (API + worker, PostgreSQL + Redis). Il écoute sur <code>8010</code> et n'est pas lancé par DowFlow. Pour un profil utilisateur, colle l'URL complète <code>http://127.0.0.1:8010/&lt;secret&gt;/manifest.json</code> ; DowFlow conserve le préfixe secret et ne stocke aucun compte MediaFusion.</p>
+    <p class="small">MediaFusion est un addon Rust indépendant (API + worker, PostgreSQL + Redis). Le sidecar local écoute sur <code>8010</code> et nécessite Docker Desktop ; DowFlow peut le démarrer via Docker Compose. Une instance distante fonctionne sans Docker : colle son URL de manifeste ; le préfixe secret est conservé et aucun compte MediaFusion n'est stocké.</p>
+    $mediafusion_docker_html
   </details>
 
   <details class="engine-config"><summary>Source Manager DMM — magnets, collections, débridage</summary>
@@ -322,6 +338,18 @@ $load_error_html
   </details>
 
   <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
+</details>
+
+<details class="card" id="debrid-card" open>
+  <summary>Débrideur centralisé</summary>
+  <p class="muted">Une seule clé pour tout DowFlow : elle alimente le Source Manager et WAStream quand leur propre champ est vide. Comet et MediaFusion gardent leur configuration interne ; DowFlow ne réécrit jamais leurs réglages. Après un changement de clé, relancez la configuration WAStream pour mettre à jour le compte distant.</p>
+  <div class="check"><input type="checkbox" id="debrid_enabled" $debrid_checked> <label for="debrid_enabled">Activer le débrideur centralisé</label></div>
+  <div class="row">
+    <div><label for="debrid_provider">Débrideur</label>
+      <select id="debrid_provider" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">$debrid_provider_options</select></div>
+    <div><label for="debrid_api_key">Clé API</label><input type="password" id="debrid_api_key" value="" autocomplete="new-password" placeholder="$debrid_state"></div>
+  </div>
+  <p class="small">$debrid_scope</p>
 </details>
 
 <details class="card" id="indexers-card" open>
@@ -411,18 +439,6 @@ $load_error_html
 </details>
 
 <details class="card">
-  <summary>Performances</summary>
-  <div class="row">
-    <div><label for="max_concurrent_searches">Recherches simultanées</label><input type="number" id="max_concurrent_searches" min="1" max="12" value="$max_concurrent_searches"></div>
-    <div><label for="engine_retries">Tentatives par moteur</label><input type="number" id="engine_retries" min="0" max="2" value="$engine_retries"></div>
-    <div><label for="first_result_grace">Attente après le premier résultat (s)</label><input type="number" id="first_result_grace" min="0.5" max="15" step="0.5" value="$first_result_grace"></div>
-    <div><label for="availability_history_size">Taille de l'historique de disponibilité</label><input type="number" id="availability_history_size" min="8" max="512" value="$availability_history_size"></div>
-  </div>
-  <div class="check"><input type="checkbox" id="adaptive_timeouts" $adaptive_timeouts_checked> <label for="adaptive_timeouts">Timeouts adaptatifs (bornés par le timeout moteur)</label></div>
-  <div class="check"><input type="checkbox" id="monitoring_enabled" $monitoring_checked> <label for="monitoring_enabled">Surveillance CPU/RAM et diagnostics</label></div>
-</details>
-
-<details class="card">
   <summary>Intégrations (facultatif)</summary>
   <p class="muted">Désactivées par défaut : aucun appel réseau.</p>
   <div class="check"><input type="checkbox" id="tmdb_enabled" $tmdb_checked> <label for="tmdb_enabled">TMDB ($tmdb_configured)</label></div>
@@ -440,24 +456,6 @@ $load_error_html
   <input type="password" id="trakt_client_id" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
 
   <div class="check"><input type="checkbox" id="clear_secrets"> <label for="clear_secrets">Effacer les secrets enregistrés</label></div>
-</details>
-
-<details class="card">
-  <summary>Diagnostics</summary>
-  <table>
-    <tr><th>Comet</th><td>$diag_comet</td></tr>
-    <tr><th>Moteurs</th><td>$diag_engines</td></tr>
-    <tr><th>Delivery</th><td>$diag_delivery</td></tr>
-    <tr><th>MediaFlow</th><td>$diag_mediaflow</td></tr>
-    <tr><th>Catalogue local</th><td>$diag_catalog</td></tr>
-    <tr><th>Services locaux</th><td>$diag_services</td></tr>
-    <tr><th>Cache / disponibilité</th><td>$diag_cache</td></tr>
-    <tr><th>Fiabilité persistante</th><td>$diag_reliability</td></tr>
-    <tr><th>Dernière recherche</th><td>$diag_last_search</td></tr>
-    <tr><th>Version</th><td>$diag_version</td></tr>
-    <tr><th>Fichier de configuration</th><td><code>$diag_config_path</code></td></tr>
-  </table>
-  <p class="small"><a href="/health">/health</a> · <a href="/delivery/status">/delivery/status</a> · <a href="/unified/status">/unified/status</a> · <a href="/system/status">/system/status</a> · <a href="/reliability/status">/reliability/status</a></p>
 </details>
 
 <div class="savebar">
@@ -492,6 +490,12 @@ document.getElementById('save-button').addEventListener('click', async function 
     aiostreams_url: val('aiostreams_url'),
     trakt_enabled: checked('trakt_enabled')
   };
+  const debrid = {
+    enabled: checked('debrid_enabled'),
+    provider: val('debrid_provider')
+  };
+  if (val('debrid_api_key')) { debrid.api_key = val('debrid_api_key'); }
+  if (checked('clear_secrets')) { debrid.api_key = ''; }
   const engines = {
     comet: {enabled: checked('comet_enabled'), url: val('comet_url'), priority: Number(val('comet_priority')), timeout: Number(val('comet_timeout'))},
     wastream: {enabled: checked('wastream_enabled'), url: val('wastream_url'), priority: Number(val('wastream_priority')), timeout: Number(val('wastream_timeout'))},
@@ -520,17 +524,11 @@ document.getElementById('save-button').addEventListener('click', async function 
     cache_ttl: Number(val('cache_ttl')),
     cache_max_entries: Number(val('cache_max_entries')),
     overall_timeout: Number(val('overall_timeout')),
-    first_result_grace: Number(val('first_result_grace')),
     min_resolution: val('min_resolution'),
     excluded_qualities: val('excluded_qualities').split(',').map(function (item) { return item.trim(); }).filter(Boolean),
     max_size_gb: Number(val('max_size_gb')),
-    adaptive_timeouts: checked('adaptive_timeouts'),
-    max_concurrent_searches: Number(val('max_concurrent_searches')),
-    engine_retries: Number(val('engine_retries')),
-    availability_history_size: Number(val('availability_history_size')),
     cache_stable_only: checked('cache_stable_only'),
-    cache_url_ttl: Number(val('cache_url_ttl')),
-    monitoring_enabled: checked('monitoring_enabled')
+    cache_url_ttl: Number(val('cache_url_ttl'))
   };
   if (checked('clear_secrets')) {
     delivery.mediaflow_api_password = '';
@@ -552,7 +550,7 @@ document.getElementById('save-button').addEventListener('click', async function 
     const response = await fetch('/api/config', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({delivery: delivery, integrations: integrations, engines: engines, sources: sources, preferences: preferences})
+      body: JSON.stringify({delivery: delivery, integrations: integrations, debrid: debrid, engines: engines, sources: sources, preferences: preferences})
     });
     const data = await response.json();
     if (!response.ok) {
@@ -562,6 +560,7 @@ document.getElementById('save-button').addEventListener('click', async function 
     }
     state.textContent = 'Configuration enregistrée.' + (data.backup ? ' Sauvegarde : ' + data.backup : '');
     state.className = 'ok';
+    if ($('debrid_api_key')) { $('debrid_api_key').value = ''; }
     if (typeof markSaved === 'function') { markSaved(); }
   } catch (error) {
     state.textContent = 'Erreur réseau : ' + error;
@@ -704,10 +703,12 @@ window.addEventListener('beforeunload', function (event) {
 // ---------------------------------------------------------------------------
 // Engines : état réel et redémarrage.
 // ---------------------------------------------------------------------------
-function setState(engine, online, message) {
+function setState(engine, online, message, unconfigured) {
   const wrap = $('state-' + engine);
   const text = $('state-text-' + engine);
-  if (wrap) { wrap.className = 'state ' + (online ? 'online' : 'offline'); }
+  if (wrap) {
+    wrap.className = 'state ' + (online ? 'online' : (unconfigured ? 'unconfigured' : 'offline'));
+  }
   if (text) { text.textContent = message; }
 }
 
@@ -716,7 +717,7 @@ function updateEngineRow(data) {
   if (!engine || !$('state-' + engine)) { return; }
   const online = !!data.online;
   const message = data.message || (online ? 'en ligne' : 'hors ligne');
-  setState(engine, online, message);
+  setState(engine, online, message, data.error_kind === 'unconfigured');
   // Le rafraîchissement périodique envoie last_latency_ms/last_count : on
   // garde la valeur affichée quand la mise à jour n'en apporte pas.
   if ($('latency-' + engine)) {
@@ -729,8 +730,9 @@ function updateEngineRow(data) {
   }
   if ($('error-' + engine)) {
     const error = data.error || data.last_error || data.configuration_hint || '';
+    const unconfigured = data.error_kind === 'unconfigured';
     $('error-' + engine).textContent = error || '—';
-    $('error-' + engine).className = error ? 'small bad' : 'small';
+    $('error-' + engine).className = error ? (unconfigured ? 'small' : 'small bad') : 'small';
   }
 }
 
@@ -744,10 +746,11 @@ async function refreshEngines() {
       const name = button.getAttribute('data-restart');
       const service = (data.services || {})[name] || {};
       const running = !!service.running;
+      const available = service.available !== false;
       button.textContent = running ? 'Redémarrer' : 'Démarrer';
-      button.disabled = running && !service.owned;
+      button.disabled = (running && !service.owned) || (!running && !available);
       button.title = !running
-        ? 'Démarrer via le Service Manager'
+        ? (available ? 'Démarrer via le Service Manager' : "Docker Desktop n'est pas installé")
         : (service.owned ? 'Redémarrer via le Service Manager' : 'Processus non possédé par DowFlow : arrêt refusé');
     });
   } catch (error) { /* le serveur local est peut-être en cours de redémarrage */ }
@@ -1209,21 +1212,31 @@ def _config_revision(configuration: ExtensionConfig) -> str:
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
 
 
-def _engine_rows(
-    configuration: ExtensionConfig,
+def _is_local_mediafusion_url(value: str) -> bool:
+    """True only for the documented local sidecar (127.0.0.1:8010)."""
+    try:
+        parts = urlsplit(str(value or "").strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").casefold()
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return host in {"127.0.0.1", "localhost", "::1"} and port == 8010
+
+
+def _engine_panels(
     engine_statuses: dict,
     services: dict,
     public_engines: dict,
-) -> str:
-    """Render one row per engine with its real measured state."""
+) -> dict[str, dict[str, str]]:
+    """Render the live state and controls of every engine section."""
     labels = (
-        ("comet", "Comet"),
-        ("wastream", "WAStream"),
-        ("loostream", "LooStream"),
-        ("keyless", "Keyless local"),
-        ("mediafusion", "MediaFusion"),
+        ("comet", "Configuration Comet"),
+        ("wastream", "Configuration WAStream — débrideur et source"),
+        ("loostream", "Configuration LooStream — pseudo, TMDB et proxy"),
+        ("keyless", "Configuration Keyless local — briques et latence"),
+        ("mediafusion", "Configuration MediaFusion — API + worker"),
     )
-    rows: list[str] = []
+    panels: dict[str, dict[str, str]] = {}
     for name, label in labels:
         state = engine_statuses.get(name) or {}
         public = public_engines.get(name) or {}
@@ -1232,6 +1245,20 @@ def _engine_rows(
         service = services.get(name) or {}
         running = bool(service.get("running"))
         owned = bool(service.get("owned"))
+        mediafusion_url = ""
+        if name == "mediafusion":
+            mediafusion_url = str(
+                (public_engines.get("mediafusion") or {}).get("url")
+                or state.get("url")
+                or ""
+            )
+        local_sidecar = name == "mediafusion" and _is_local_mediafusion_url(
+            mediafusion_url
+        )
+        # A remote MediaFusion is not the local Compose sidecar: its Start
+        # button would start an unrelated stack, so it is not rendered.
+        show_restart = not (name == "mediafusion" and not local_sidecar)
+        available = bool(service.get("available", True)) or not local_sidecar
         latency = state.get("last_latency_ms")
         count = state.get("last_count")
         message = str(state.get("message") or ("en ligne" if online else "hors ligne"))
@@ -1239,44 +1266,66 @@ def _engine_rows(
         error = str(state.get("last_error") or "")
         if not error and not online and state.get("error_kind"):
             error = str(state.get("configuration_hint") or message)
-        url = str(state.get("url") or public.get("url") or "")
-        # A LooStream URL is a long base64 blob: show it short, keep it whole in
-        # the tooltip, so every row keeps the same height.
-        shown_url = url if len(url) <= 72 else url[:68] + "…"
-        restart = '<button type="button" class="btn" data-restart="{0}">{1}</button>'.format(
-            name, "Redémarrer" if running else "Démarrer"
+        cls = "online" if online else ("unconfigured" if unconfigured else "offline")
+        latency_text = f"{latency} ms" if latency is not None else "—"
+        count_text = str(count) if count is not None else "—"
+        summary = (
+            f"<span class='engine-title'>{html.escape(label)}</span>"
+            f"<span class='state {cls}' id='state-{name}'>"
+            f"<span class='dot'></span><span id='state-text-{name}'>"
+            f"{html.escape(message)}</span></span>"
+            f"<span class='engine-stat'>latence "
+            f"<span class='mono' id='latency-{name}'>{latency_text}</span></span>"
+            f"<span class='engine-stat'>résultats "
+            f"<span class='mono' id='count-{name}'>{count_text}</span> flux</span>"
         )
+        restart_label = "Redémarrer" if running else "Démarrer"
+        disabled = (running and not owned) or (not running and not available)
         if running and not owned:
+            title = "Processus non possédé par DowFlow : arrêt refusé"
+        elif not available:
+            title = "Docker Desktop n'est pas installé"
+        else:
+            title = "Démarrer via le Service Manager"
+        restart = ""
+        if show_restart:
             restart = (
-                '<button type="button" class="btn" data-restart="{0}" disabled '
-                'title="Processus non possédé par DowFlow : arrêt refusé">Redémarrer</button>'
-            ).format(name)
-        rows.append(
-            "<tr id='engine-row-{name}' data-engine='{name}'>"
-            "<td class='engine-name'>{label}"
-            "<span class='engine-url mono' title='{url}'>{shown_url}</span></td>"
-            "<td><input type='checkbox' id='{name}_enabled' {checked}></td>"
-            "<td><span class='state {cls}' id='state-{name}'>"
-            "<span class='dot'></span><span id='state-text-{name}'>{message}</span></span></td>"
-            "<td class='mono' id='latency-{name}'>{latency}</td>"
-            "<td class='mono' id='count-{name}'>{count}</td>"
-            "<td class='small{error_cls}' id='error-{name}'>{error}</td>"
-            "<td><div class='engine-actions'>{restart}</div></td></tr>".format(
-                name=name,
-                label=label,
-                url=html.escape(url),
-                shown_url=html.escape(shown_url),
-                checked=_checked(enabled),
-                cls="online" if online else ("unconfigured" if unconfigured else "offline"),
-                message=html.escape(message),
-                latency=f"{latency} ms" if latency is not None else "—",
-                count=count if count is not None else "—",
-                error=html.escape(error) or "—",
-                error_cls="" if unconfigured else (" bad" if error else ""),
-                restart=restart,
+                f"<button type='button' class='btn' data-restart='{name}'"
+                f"{' disabled' if disabled else ''} title='{html.escape(title)}'>"
+                f"{restart_label}</button>"
             )
+        actions = (
+            f"<label class='check engine-enable'>"
+            f"<input type='checkbox' id='{name}_enabled'"
+            f"{' checked' if enabled else ''}> Activé</label>"
+            f"{restart}"
         )
-    return "\n".join(rows)
+        error_class = "small" if unconfigured else ("small bad" if error else "small")
+        panels[name] = {
+            "summary": summary,
+            "actions": actions,
+            "error_html": (
+                f"<p class='{error_class}' id='error-{name}'>"
+                f"{html.escape(error) or '—'}</p>"
+            ),
+        }
+    return panels
+
+
+def _secret_state(configured: bool, inherited: bool) -> str:
+    if configured:
+        return "clé enregistrée"
+    return "fournie par le débrideur centralisé" if inherited else "clé non configurée"
+
+
+def _debrid_scope(provider: str, enabled: bool) -> str:
+    if not enabled:
+        return "Désactivé : chaque moteur garde sa clé."
+    if provider == "realdebrid":
+        return "Real-Debrid : utilisé par le Source Manager ; WAStream n'a pas de client Real-Debrid."
+    if provider in SOURCE_DEBRID_PROVIDERS and wastream_debrid_service(provider):
+        return "Utilisé par le Source Manager et WAStream quand leur clé est vide."
+    return "Utilisé par WAStream uniquement : le Source Manager ne gère pas ce débrideur."
 
 
 def _option_rows(values: tuple[str, ...], current: str) -> str:
@@ -1315,11 +1364,16 @@ def _loostream_hint(configuration: ExtensionConfig) -> str:
 
 
 def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
-    """Swap the live configuration and rebuild the engine registry."""
+    """Swap the live configuration and rebuild the engine registry.
+
+    The saved configuration keeps one debrid key; the registry and the Source
+    Manager receive the derived view that fills their empty credentials.
+    """
     app = request.app
+    runtime = apply_central_debrid(config)
     app.state.extension_config = config
     app.state.engines = build_registry(
-        config.engines,
+        runtime.engines,
         comet_fallback_url=app.state.settings.comet_url,
         comet_fallback_timeout=app.state.settings.comet_timeout,
         sources_db_path=str(app.state.settings.resolved_sources_db_path),
@@ -1331,7 +1385,7 @@ def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
         local_engine.set_selection_resolver(app.state.sources.selection_for_hash)
     app.state.unified.update(app.state.engines, config.preferences)
     app.state.delivery.update_config(config.delivery)
-    app.state.sources.update_config(config.sources)
+    app.state.sources.update_config(runtime.sources)
 
 
 def _allowed_origins(settings: Settings) -> set[str]:
@@ -1551,6 +1605,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or load_settings()
     configuration = load_extension_config(config_path or settings.config_path)
+    runtime_configuration = apply_central_debrid(configuration)
     app = FastAPI(
         title=ADDON_NAME,
         version=__version__,
@@ -1565,7 +1620,7 @@ def create_app(
     )
     app.state.extension_config = configuration
     app.state.engines = build_registry(
-        configuration.engines,
+        runtime_configuration.engines,
         comet_fallback_url=settings.comet_url,
         comet_fallback_timeout=settings.comet_timeout,
         sources_db_path=str(settings.resolved_sources_db_path),
@@ -1599,7 +1654,7 @@ def create_app(
     )
     app.state.sources = SourceManager(
         settings.resolved_sources_db_path,
-        configuration.sources,
+        runtime_configuration.sources,
     )
     # The engine builds every stream's fileIdx: give it the Source Manager's
     # persisted choice instead of letting each consumer guess.  The resolver
@@ -1897,6 +1952,7 @@ def create_app(
 
         delivery_payload = payload.get("delivery", {})
         integrations_payload = payload.get("integrations", {})
+        debrid_payload = payload.get("debrid", {})
         engines_payload = payload.get("engines", {})
         sources_payload = payload.get("sources", {})
         preferences_payload = payload.get("preferences", {})
@@ -1905,6 +1961,7 @@ def create_app(
             for section in (
                 delivery_payload,
                 integrations_payload,
+                debrid_payload,
                 engines_payload,
                 sources_payload,
                 preferences_payload,
@@ -1912,7 +1969,7 @@ def create_app(
         ):
             raise HTTPException(
                 status_code=400,
-                detail="sections delivery/integrations/engines/sources/preferences invalides",
+                detail="sections delivery/integrations/debrid/engines/sources/preferences invalides",
             )
 
         current: ExtensionConfig = request.app.state.extension_config
@@ -1923,6 +1980,9 @@ def create_app(
                 ),
                 integrations=IntegrationsConfig.from_mapping(
                     integrations_payload, fallback=current.integrations
+                ),
+                debrid=DebridConfig.from_mapping(
+                    debrid_payload, fallback=current.debrid
                 ),
                 engines=EnginesConfig.from_mapping(
                     engines_payload, fallback=current.engines
@@ -2821,12 +2881,31 @@ def create_app(
         if name == "wastream":
             engine = current.engines.wastream
             source_url = str(payload.get("source_url") or engine.source_url or "").strip()
-            debrid_service = str(
-                payload.get("debrid_service") or engine.debrid_service or "alldebrid"
+            requested_service = str(payload.get("debrid_service") or "").strip()
+            requested_key = str(payload.get("debrid_api_key") or "").strip()
+            central = current.debrid
+            central_service = wastream_debrid_service(central.provider)
+            use_central = (
+                not requested_key
+                and not engine.debrid_api_key
+                and central.enabled
+                and bool(central.api_key)
+                and bool(central_service)
+            )
+            debrid_service = requested_service or (
+                central_service
+                if use_central
+                else engine.debrid_service or "alldebrid"
             )
             debrid_key = (
-                str(payload.get("debrid_api_key") or "").strip() or engine.debrid_api_key
+                requested_key
+                or engine.debrid_api_key
+                or (central.api_key if use_central else "")
             )
+            # A key supplied by the central account is used to create the
+            # WAStream user but never copied into the engine: the saved file
+            # keeps one copy, and changing the central key keeps working.
+            stored_debrid_key = requested_key or engine.debrid_api_key
             password = str(payload.get("password") or "")
             tmdb_token = (
                 str(payload.get("tmdb_api_token") or "").strip()
@@ -2875,7 +2954,7 @@ def create_app(
                 url=url,
                 source_url=source_url,
                 debrid_service=debrid_service,
-                debrid_api_key=debrid_key,
+                debrid_api_key=stored_debrid_key,
                 tmdb_api_key=tmdb_token,
             )
             new_config = replace(
@@ -2977,12 +3056,16 @@ def create_app(
         public = configuration.public_dict()
         delivery = public["delivery"]
         integrations = public["integrations"]
+        debrid = public["debrid"]
         engines = public["engines"]
         sources = public["sources"]
+        # A central key fills the WAStream/Source Manager fields in memory only:
+        # the page must show the values the engines actually use.
+        runtime_configuration = apply_central_debrid(configuration)
+        runtime_engines = runtime_configuration.engines.public_dict()
+        runtime_sources = runtime_configuration.sources.public_dict()
         preferences = public["preferences"]
         async def _service_snapshot() -> dict:
-            if not preferences["monitoring_enabled"]:
-                return {}
             try:
                 return await asyncio.wait_for(
                     asyncio.to_thread(request.app.state.service_manager.status),
@@ -3012,67 +3095,32 @@ def create_app(
             service_status = {"error": str(service_status)}
         engine_statuses = engines_result if isinstance(engines_result, dict) else {}
         mediaflow = status.get("mediaflow", {"message": "indisponible"})
-        comet = engine_statuses.get("comet", {})
-        cache_status = request.app.state.unified.cache_status()
-        last_search = request.app.state.unified.last_search()
-        active_engines = [
-            f"{state.get('label', engine_id)} : "
-            f"{'en ligne' if state.get('online') else 'hors ligne'}"
-            for engine_id, state in engine_statuses.items()
-            if state.get("enabled")
-        ]
-        diag_engines = ", ".join(active_engines) or "aucun moteur actif"
-        service_rows = []
-        for name, state in (service_status.get("services") or {}).items():
-            state = state if isinstance(state, dict) else {}
-            if state.get("running"):
-                mode = "géré" if state.get("owned") else "externe"
-            else:
-                mode = "hors ligne"
-            rss = state.get("metrics", {}).get("rss_mb")
-            suffix = f" · {rss} Mo" if rss is not None else ""
-            service_rows.append(f"{state.get('label', name)} : {mode}{suffix}")
-        film_services = (service_status.get("film_service") or {}).get("services") or []
-        if film_services:
-            alive = sum(1 for item in film_services if item.get("alive"))
-            verified = sum(1 for item in film_services if item.get("identity_verified"))
-            service_rows.append(
-                f"film_service (lecture seule) : {alive}/{len(film_services)} actif(s), "
-                f"{verified} identité(s) vérifiée(s)"
-            )
-        diag_services = " · ".join(service_rows) or "surveillance désactivée ou indisponible"
-        cache_result = cache_status.get("result", {})
-        cache_availability = cache_status.get("availability", {})
-        diag_cache = (
-            f"{cache_result.get('entries', 0)} résultat(s) · "
-            f"{cache_result.get('url_bypasses', 0)} URL temporaire(s) non mise(s) en cache · "
-            f"{cache_availability.get('entries', 0)} observation(s) de session"
-        )
-        persistent = request.app.state.reliability.status()
-        diag_reliability = (
-            f"{len(persistent.get('engines', []))} moteur(s) · "
-            f"{persistent.get('stream_entries', 0)} flux observés · "
-            f"{len(persistent.get('deliveries', []))} type(s) de livraison"
-        )
-        diag_last_search = (
-            f"{last_search.get('counts', {}).get('returned', 0)} flux · "
-            f"premier {last_search.get('first_result_ms')} ms · "
-            f"total {last_search.get('elapsed_ms')} ms · "
-            f"{'partiel' if last_search.get('partial') else 'complet'}"
-            if last_search
-            else "aucune recherche depuis le démarrage"
-        )
         preferred_quality = preferences["preferred_quality"]
-        items = load_items(settings.db_path)
-        active_modes = [
-            name for name, enabled in status["enabled_modes"].items() if enabled
-        ]
         load_error_html = ""
         if configuration.load_error:
             load_error_html = (
                 "<div class='note bad'>Configuration non chargée : "
                 f"{html.escape(configuration.load_error)}</div>"
             )
+        engine_panel_values = {
+            f"{name}_{part}": value
+            for name, parts in _engine_panels(
+                engine_statuses,
+                service_status.get("services") or {},
+                engines,
+            ).items()
+            for part, value in parts.items()
+        }
+        mediafusion_url = str(engines["mediafusion"].get("url") or "")
+        mediafusion_docker_html = (
+            ""
+            if docker_available() or not _is_local_mediafusion_url(mediafusion_url)
+            else (
+                "<p class='small bad'>Docker Desktop n'est pas installé sur ce PC : "
+                "MediaFusion local ne peut pas démarrer. Installe Docker Desktop "
+                "puis relance DowFlow, ou laisse MediaFusion désactivé.</p>"
+            )
+        )
         page = CONFIG_PAGE.safe_substitute(
             version=html.escape(__version__),
             addon_name=html.escape(ADDON_NAME),
@@ -3117,44 +3165,45 @@ def create_app(
             mediafusion_url=html.escape(engines["mediafusion"]["url"]),
             mediafusion_priority=engines["mediafusion"]["priority"],
             mediafusion_timeout=engines["mediafusion"]["timeout"],
+            debrid_checked=_checked(debrid["enabled"]),
+            debrid_provider_options=_option_rows(
+                DEBRID_PROVIDERS, str(debrid.get("provider") or "realdebrid")
+            ),
+            debrid_state=(
+                "clé enregistrée" if debrid.get("configured") else "clé non configurée"
+            ),
+            debrid_scope=html.escape(
+                _debrid_scope(str(debrid["provider"]), bool(debrid["enabled"]))
+            ),
             sources_enabled_checked=_checked(sources["enabled"]),
             sources_provider_options=_option_rows(
-                ("realdebrid", "alldebrid", "torbox"),
-                str(sources.get("provider") or "realdebrid"),
+                SOURCE_DEBRID_PROVIDERS,
+                str(runtime_sources.get("provider") or "realdebrid"),
             ),
             sources_timeout=sources["timeout"],
-            sources_realdebrid_state=(
-                "clé enregistrée"
-                if sources.get("realdebrid_configured")
-                else "clé non configurée"
+            sources_realdebrid_state=_secret_state(
+                sources.get("realdebrid_configured"),
+                runtime_sources.get("realdebrid_configured"),
             ),
-            sources_alldebrid_state=(
-                "clé enregistrée"
-                if sources.get("alldebrid_configured")
-                else "clé non configurée"
+            sources_alldebrid_state=_secret_state(
+                sources.get("alldebrid_configured"),
+                runtime_sources.get("alldebrid_configured"),
             ),
-            sources_torbox_state=(
-                "clé enregistrée"
-                if sources.get("torbox_configured")
-                else "clé non configurée"
-            ),
-            engine_rows=_engine_rows(
-                configuration,
-                engine_statuses,
-                service_status.get("services") or {},
-                engines,
+            sources_torbox_state=_secret_state(
+                sources.get("torbox_configured"),
+                runtime_sources.get("torbox_configured"),
             ),
             config_revision=_config_revision(configuration),
             wastream_source_url=html.escape(str(engines["wastream"].get("source_url") or "")),
-            wastream_debrid_state=(
-                "clé enregistrée"
-                if engines["wastream"].get("debrid_configured")
-                else "clé non configurée"
+            wastream_debrid_state=_secret_state(
+                engines["wastream"].get("debrid_configured"),
+                runtime_engines["wastream"].get("debrid_configured"),
             ),
             debrid_options=_option_rows(
-                DEBRID_SERVICES, str(engines["wastream"].get("debrid_service") or "alldebrid")
+                DEBRID_SERVICES,
+                str(runtime_engines["wastream"].get("debrid_service") or "alldebrid"),
             ),
-            wastream_setup_state=html.escape(_wastream_hint(engines["wastream"])),
+            wastream_setup_state=html.escape(_wastream_hint(runtime_engines["wastream"])),
             wastream_tmdb_state=(
                 "jeton TMDB enregistré"
                 if engines["wastream"].get("tmdb_configured")
@@ -3189,7 +3238,6 @@ def create_app(
             prefer_hevc_checked=_checked(preferences["prefer_hevc"]),
             max_results=preferences["max_results"],
             overall_timeout=preferences["overall_timeout"],
-            first_result_grace=preferences["first_result_grace"],
             min_auto=_selected(preferences["min_resolution"], "auto"),
             min_2160=_selected(preferences["min_resolution"], "2160p"),
             min_1440=_selected(preferences["min_resolution"], "1440p"),
@@ -3198,16 +3246,11 @@ def create_app(
             min_480=_selected(preferences["min_resolution"], "480p"),
             excluded_qualities=html.escape(", ".join(preferences["excluded_qualities"])),
             max_size_gb=preferences["max_size_gb"],
-            adaptive_timeouts_checked=_checked(preferences["adaptive_timeouts"]),
-            max_concurrent_searches=preferences["max_concurrent_searches"],
-            engine_retries=preferences["engine_retries"],
-            availability_history_size=preferences["availability_history_size"],
             cache_enabled_checked=_checked(preferences["cache_enabled"]),
             cache_stable_checked=_checked(preferences["cache_stable_only"]),
             cache_ttl=preferences["cache_ttl"],
             cache_max_entries=preferences["cache_max_entries"],
             cache_url_ttl=preferences["cache_url_ttl"],
-            monitoring_checked=_checked(preferences["monitoring_enabled"]),
             tmdb_checked=_checked(integrations["tmdb_enabled"]),
             tmdb_configured=(
                 "clé enregistrée" if integrations["tmdb_configured"] else "non configuré"
@@ -3221,19 +3264,8 @@ def create_app(
             trakt_configured=(
                 "client ID enregistré" if integrations["trakt_configured"] else "non configuré"
             ),
-            diag_comet=(
-                "en ligne" if comet.get("online") else "hors ligne"
-            ),
-            diag_engines=html.escape(diag_engines),
-            diag_delivery=html.escape(", ".join(active_modes) or "aucun mode actif"),
-            diag_mediaflow=html.escape(str(mediaflow.get("message", "état inconnu"))),
-            diag_catalog=html.escape(f"{len(items)} fichier(s) local(aux)"),
-            diag_services=html.escape(diag_services),
-            diag_cache=html.escape(diag_cache),
-            diag_reliability=html.escape(diag_reliability),
-            diag_last_search=html.escape(diag_last_search),
-            diag_version=html.escape(__version__),
-            diag_config_path=html.escape(str(request.app.state.config_path)),
+            mediafusion_docker_html=mediafusion_docker_html,
+            **engine_panel_values,
         )
         return HTMLResponse(page)
 

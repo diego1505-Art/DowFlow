@@ -26,7 +26,6 @@ import os
 import random
 import re
 import shutil
-import statistics
 import time
 import urllib.error
 import urllib.request

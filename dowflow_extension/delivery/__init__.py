@@ -8,7 +8,10 @@ Modules:
 """
 
 from .config import (
+    DEBRID_PROVIDERS,
     DEFAULT_CONFIG_PATH,
+    SOURCE_DEBRID_PROVIDERS,
+    DebridConfig,
     DeliveryConfig,
     EngineConfig,
     EnginesConfig,
@@ -17,10 +20,12 @@ from .config import (
     PreferencesConfig,
     SourcesConfig,
     TorznabIndexerConfig,
+    apply_central_debrid,
     load_extension_config,
     redact_url,
     save_extension_config,
     split_torznab_url,
+    wastream_debrid_service,
 )
 from .manager import DeliveryManager
 from .models import (
@@ -35,7 +40,10 @@ from .models import (
 from .tokens import TargetTokenError, make_target_token, parse_target_token
 
 __all__ = [
+    "DEBRID_PROVIDERS",
     "DEFAULT_CONFIG_PATH",
+    "SOURCE_DEBRID_PROVIDERS",
+    "DebridConfig",
     "DeliveryConfig",
     "DeliveryError",
     "DeliveryForbidden",
@@ -53,7 +61,9 @@ __all__ = [
     "SourcesConfig",
     "TargetTokenError",
     "TorznabIndexerConfig",
+    "apply_central_debrid",
     "load_extension_config",
+    "wastream_debrid_service",
     "make_target_token",
     "parse_target_token",
     "redact_url",

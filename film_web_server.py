@@ -48,9 +48,9 @@ def _upstream_timeout() -> float:
     the total duration of a stream.
     """
     try:
-        value = float(os.environ.get("DOWFLOW_PROXY_TIMEOUT", "") or 60.0)
+        value = float(os.environ.get("DOWFLOW_PROXY_TIMEOUT", "") or 120.0)
     except ValueError:
-        value = 60.0
+        value = 120.0
     return max(1.0, value)
 
 

@@ -48,10 +48,16 @@ def find_installed_data_root(executable_dir: Path | None = None) -> Path | None:
     """
     current = (executable_dir or EXECUTABLE_DIR).resolve()
     for candidate in (current, *tuple(current.parents)[:4]):
-        if candidate.name.casefold() != "dowflow":
-            continue
         data_root = candidate / "data"
-        if data_root.is_dir():
+        if not data_root.is_dir():
+            continue
+        # Installed editions keep their shared data folder directly under the
+        # DowFlow install root.  An unpacked build keeps the native tools it
+        # was shipped with in <edition>/data/tools; recognise that layout too
+        # so build/out/DowFlow-Video runs without downloading FFmpeg again.
+        if candidate.name.casefold() == "dowflow" or (
+            data_root / "tools" / "ffmpeg.exe"
+        ).is_file():
             return data_root
     return None
 
@@ -295,6 +301,40 @@ def get_chromium_folder() -> Path:
     return bin_folder / "ms-playwright"
 
 
+def _tool_search_folders(bin_folder: Path) -> list[Path]:
+    """Folders that can contain the native tools for either tools layout.
+
+    New installers put ffmpeg.exe, ffprobe.exe and node.exe directly in
+    <data>/tools.  Builds made before that fix kept them in <tools>/ffmpeg and
+    <tools>/node; those installs must keep working after an in-app update
+    without forcing another large download.
+    """
+    folders = [bin_folder]
+    for name in ("ffmpeg", "node"):
+        legacy = bin_folder / name
+        if legacy.is_dir():
+            folders.append(legacy)
+    return folders
+
+
+def get_ffmpeg_binary_folder() -> Path:
+    """Return the folder that actually holds ffmpeg.exe and ffprobe.exe."""
+    bin_folder = get_bin_folder()
+    for folder in (bin_folder, bin_folder / "ffmpeg"):
+        if all((folder / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe")):
+            return folder
+    return bin_folder
+
+
+def get_node_binary() -> Path | None:
+    """Return the bundled Node.js executable, whichever layout holds it."""
+    bin_folder = get_bin_folder()
+    for candidate in (bin_folder / "node.exe", bin_folder / "node" / "node.exe"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def configure_runtime_paths(download_path: str | Path | None = None) -> Path:
     """Point the native tools and Playwright at the application's own folder.
 
@@ -307,10 +347,11 @@ def configure_runtime_paths(download_path: str | Path | None = None) -> Path:
     browser_folder = get_chromium_folder()
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_folder)
     current_entries = os.environ.get("PATH", "").split(os.pathsep)
-    if str(bin_folder) not in current_entries:
-        os.environ["PATH"] = str(bin_folder) + os.pathsep + os.environ.get("PATH", "")
-    node_binary = bin_folder / ("node.exe" if os.name == "nt" else "node")
-    if node_binary.is_file():
+    for folder in reversed(_tool_search_folders(bin_folder)):
+        if str(folder) not in current_entries:
+            os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+    node_binary = get_node_binary()
+    if node_binary is not None:
         os.environ["PLAYWRIGHT_NODEJS_PATH"] = str(node_binary)
     return bin_folder
 
@@ -345,6 +386,11 @@ def has_configured_download_path() -> bool:
 
 
 initialize_portable_data()
+# Set PATH/Playwright's folders as soon as the data root is known.  The
+# windowed launcher used to do this later; a direct `DowFlow.exe --server`
+# launch also needs Node/Chromium assembled from the bundled tools folder.
+if IS_FROZEN:
+    configure_runtime_paths()
 
 
 def get_app_scope() -> str:
@@ -366,15 +412,12 @@ def _winget_ffmpeg_bins() -> list[Path]:
 
 
 def get_ffmpeg_fallback_dirs() -> list[Path]:
-    return [get_bin_folder(), *_winget_ffmpeg_bins()]
-
-
-FFMPEG_FALLBACK_DIRS = get_ffmpeg_fallback_dirs()
+    bin_folder = get_bin_folder()
+    return [bin_folder, bin_folder / "ffmpeg", *_winget_ffmpeg_bins()]
 
 # Media settings
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mkv", ".m4v", ".mov", ".avi", ".flv", ".wmv", ".ts", ".m2ts", ".3gp", ".ogv"}
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".opus", ".ogg", ".flac", ".wma", ".alac", ".aiff", ".oga"}
-ALLOWED_LOCAL_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 PREVIEWABLE_EXTENSIONS = {
     ".mp4", ".webm", ".ogv",         # Native HTML5 video
     ".mp3", ".m4a", ".aac",         # Universal audio

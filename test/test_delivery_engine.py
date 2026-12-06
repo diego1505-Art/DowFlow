@@ -25,7 +25,6 @@ from dowflow_extension.delivery import (
     EngineConfig,
     EnginesConfig,
     ExtensionConfig,
-    IntegrationsConfig,
     ProxyTarget,
     make_target_token,
 )

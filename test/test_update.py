@@ -8,7 +8,7 @@ from __future__ import annotations
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import build_export

@@ -27,7 +27,7 @@ dans **Configuration → Classement et préférences → Profil de recherche**.
 | Profil | Grâce avant annulation | Délai global | Comportement |
 |---|---:|---:|---|
 | RAPIDE (`fast`) | 0,75 s | configuré | premier résultat rapide, annulation contrôlée des moteurs encore lents |
-| ÉQUILIBRÉ (`balanced`) | configuré, 2 s par défaut | configuré, 30 s par défaut | attente raisonnable des résultats partiels |
+| ÉQUILIBRÉ (`balanced`) | automatique, 0,75 à 3 s selon les observations | configuré, 30 s par défaut | attente raisonnable des résultats partiels |
 | COMPLET (`complete`) | 0 | au moins le timeout moteur max + 2 s | attend tous les moteurs activés jusqu'à leur timeout |
 
 Tests dédiés :
@@ -168,8 +168,9 @@ domaines `[]`). La lecture HLS **dans Stremio officiel** n'a pas été validée.
 - Tableau de bord : cartes Comet, moteurs unifiés, catalogue, Delivery,
   **profil de recherche**, services locaux et **fiabilité persistante**.
 - La carte services détaille désormais `film_service` en lecture seule.
-- Configuration : sélecteur des trois profils, qualité, langues, proxy, cache,
-  performances, monitoring, diagnostics et liens JSON.
+- Configuration : sélecteur des trois profils, qualité, langues, proxy, cache
+  et liens JSON. Les performances (concurrence, retries, grâce, historique et
+  monitoring) sont automatiques et n'ont plus de carte dédiée.
 - Diagnostics : ajout d'une ligne de fiabilité SQLite et de l'état
   `film_service`.
 - Design existant conservé (mêmes variables CSS, cartes, tableaux, page

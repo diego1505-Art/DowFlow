@@ -74,26 +74,37 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; The runnable application for this edition.
-Source: "{#SourceDir}\*"; DestDir: "{app}\{#DestDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The runnable application for this edition.  A direct build keeps its own
+; data/tools folder so build/out/<edition> is runnable without a setup; the
+; shared tools are installed below and must not be duplicated here.
+Source: "{#SourceDir}\*"; DestDir: "{app}\{#DestDir}"; Excludes: "\data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The whole-menu setup also installs DowFlow Music (Liner) in its own submenu,
 ; so one download brings the menu and the Music app the Music card opens.
 #ifdef LinerDir
 Source: "{#LinerDir}\*"; DestDir: "{app}\submenus\music"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 ; Shared native tools, installed once for every edition and never removed by
-; an edition's uninstaller.
-Source: "{#ToolsDir}\ffmpeg\*"; DestDir: "{app}\data\tools\ffmpeg"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall
-Source: "{#ToolsDir}\node\*"; DestDir: "{app}\data\tools\node"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall
+; an edition's uninstaller.  config.get_bin_folder() is <app>\data\tools:
+; ffmpeg.exe, ffprobe.exe and node.exe must be copied directly into it.  The
+; old subfolders made a fully bundled setup look like it had no dependencies
+; and forced every user to download FFmpeg/Node again at first launch.
+#ifdef MediaTools
+Source: "{#ToolsDir}\ffmpeg\*"; DestDir: "{app}\data\tools"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall
+; Inno wildcards skip hidden files; keep FFmpeg's integrity marker explicit.
+Source: "{#ToolsDir}\ffmpeg\.ffmpeg.sha256"; DestDir: "{app}\data\tools"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall skipifsourcedoesntexist
+Source: "{#ToolsDir}\node\*"; DestDir: "{app}\data\tools"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall
 Source: "{#ToolsDir}\chromium\*"; DestDir: "{app}\data\tools\chromium"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall
 Source: "{#ToolsDir}\webview2\*"; DestDir: "{app}\data\tools\webview2"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist uninsneveruninstall
 Source: "{#ToolsDir}\.tools.ready"; DestDir: "{app}\data\tools"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall
+#endif
 
 [Dirs]
 ; The shared data folder holds config.json, dowflow.db, logs and tools.
 ; Keep it on uninstall so downloads, history and settings survive.
 Name: "{app}\data"; Flags: uninsneveruninstall
+#ifdef MediaTools
 Name: "{app}\data\tools"; Flags: uninsneveruninstall
+#endif
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#DestDir}\{#AppExe}"; WorkingDir: "{app}\{#DestDir}"

@@ -139,7 +139,7 @@ nécessitent Internet.
   désactivé par défaut et non validé contre une instance réelle.
 - La page `/dowflow/config` et l'API `/api/config` sont livrées pour les
   moteurs, les sources, le proxy, les préférences de classement, le cache, les
-  performances, les intégrations et les diagnostics.
+  les intégrations et les diagnostics ; les performances sont automatiques.
 - Les tests locaux couvrent l'absence d'intégrations, un moteur cassé et un
   timeout. WAStream et LooStream ont été lancés réellement, mais la lecture de
   contenu reste à valider avec leurs sources, clés TMDB, débrid et pseudo.

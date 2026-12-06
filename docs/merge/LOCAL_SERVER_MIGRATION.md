@@ -34,7 +34,7 @@ serveur Flask historique.
 |---|---|---|
 | Audit des ports et routes | fait | voir `LOCAL_SERVER_ARCHITECTURE.md` |
 | Serveur ASGI `8765` | fait | `dowflow_local_server/__main__.py` |
-| Flask monté sur `/` | fait | `WSGIMiddleware`, toutes les routes historiques |
+| Flask monté sur `/` | fait | `a2wsgi.WSGIMiddleware`, toutes les routes historiques |
 | Extension montée sur `/addon` | fait | `Settings.base_path`, alias racine |
 | Stremio Web monté sur `/stremio` | fait | bundle statique, assets relatifs |
 | Proxy Streaming Server | fait | `/streaming-server`, `/hlsv2`, `/proxy`, `/<infohash>` |
@@ -106,10 +106,11 @@ Critère de sortie : lecture réelle complète via `8765`, sans appel direct à
 ### Phase 5 — Lancement et packaging
 
 1. Fait en P2.2 : `DOWFLOW_LOCAL_SERVER=1` est le défaut du launcher.
-2. Vérifier le lancement gelé (`--server`) et le mode source.
+2. Vérifié sur un build PyInstaller `video` : `--server` sert Flask via
+   `a2wsgi`, `/video` et `/api/status` répondent en `200`.
 3. Vérifier que `desktop/liner/electron/dowflow-backend.ts` trouve `8765`.
-4. Ajouter `dowflow_local_server`, `fastapi`, `uvicorn`, `httpx` et
-   `websockets` au spec PyInstaller avant de basculer le backend embarqué.
+4. Fait : `dowflow_local_server`, `fastapi`, `a2wsgi`, `uvicorn`, `httpx` et
+   `websockets` sont présents dans le spec PyInstaller.
 5. Vérifier le jeton Desktop Electron sur les routes Flask.
 6. Vérifier le watchdog : fermer le launcher doit arrêter les moteurs démarrés
    par le serveur central.
@@ -211,8 +212,6 @@ Avant de retirer un port :
 - Rendre le mode central par défaut dans `launcher.py` et le packaging.
 - Vérifier le lancement gelé et le jeton Desktop Electron.
 - Valider MediaFusion ou documenter son maintien en option manuelle.
-- Remplacer `WSGIMiddleware` par `a2wsgi` lorsque la version de Starlette le
-  nécessitera.
 - Retirer les démarrages de `8090` et `8080` du chemin central, puis les
   supprimer du code de production.
 - Mettre à jour `docs/merge/MERGE_ARCHITECTURE.md` pour refléter le nouveau

@@ -6,6 +6,7 @@ import asyncio
 
 from dowflow_extension.core import UnifiedSearch
 from dowflow_extension.delivery.config import (
+    EngineConfig,
     EnginesConfig,
     LocalSourcesConfig,
     PreferencesConfig,
@@ -109,11 +110,7 @@ def local_engine(broker) -> LocalSourceEngine:
 
 
 def preferences() -> PreferencesConfig:
-    return PreferencesConfig(
-        cache_enabled=False,
-        overall_timeout=10.0,
-        first_result_grace=2.0,
-    )
+    return PreferencesConfig(cache_enabled=False, overall_timeout=10.0)
 
 
 def test_same_torrent_from_comet_and_local_sources_is_merged() -> None:
@@ -131,6 +128,49 @@ def test_same_torrent_from_comet_and_local_sources_is_merged() -> None:
     assert result["meta"]["counts"]["raw"] == 2
     assert result["meta"]["counts"]["returned"] == 1
     assert result["meta"]["errors"] == []
+
+
+def test_one_engine_can_return_150_streams() -> None:
+    class ManyEngine:
+        engine_id = "many"
+        label = "Many"
+        enabled = True
+        configured = True
+        priority = 100
+        timeout = 5.0
+        max_results = EngineConfig().max_results
+
+        def supports(self, media_type: str) -> bool:
+            return True
+
+        async def fetch_streams(self, media_type: str, item_id: str) -> list[dict]:
+            return normalize_streams(
+                [
+                    {
+                        "name": f"Many {index} 1080p",
+                        "title": f"Film {index} 1080p WEB-DL",
+                        "infoHash": f"{index:040x}",
+                        "fileIdx": 0,
+                        "behaviorHints": {"filename": f"film-{index}.mkv"},
+                    }
+                    for index in range(150)
+                ],
+                engine="many",
+                label="Many",
+                max_streams=self.max_results,
+            )
+
+        async def aclose(self) -> None:
+            pass
+
+        def note_error(self, *args, **kwargs) -> None:
+            pass
+
+    assert EngineConfig().max_results == 200
+    registry = EngineRegistry({"many": ManyEngine()})
+    result = run(UnifiedSearch(registry, preferences()).search("movie", "tt1254207"))
+    assert result["meta"]["counts"]["returned"] == 150
+    assert len(result["streams"]) == 150
 
 
 def test_local_failure_does_not_block_comet() -> None:

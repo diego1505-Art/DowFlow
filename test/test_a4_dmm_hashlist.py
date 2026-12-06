@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 from contextlib import closing
-import socket
 import sqlite3
 import stat
 import subprocess
@@ -204,7 +203,6 @@ def test_import_never_opens_a_network_connection(tmp_path: Path) -> None:
 
 
 def test_stored_list_is_reported_without_fetching_it(tmp_path: Path) -> None:
-    manager = SourceManager(tmp_path / "sources.db", SourcesConfig(enabled=True))
     url = (
         "https://debridmediamanager.com/hashlist#id="
         "12345678-1234-1234-1234-123456789abc"

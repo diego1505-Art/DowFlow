@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import importlib.util
 import json
 import os
 import re
@@ -26,6 +27,10 @@ from typing import Any, Callable
 from config import SUBPROCESS_CREATION_FLAGS
 
 EXPORT_SCOPES = {"all", "video", "music", "film", "anime"}
+# Editions that download video/audio and therefore need FFmpeg, Node, Chromium
+# and yt-dlp-ejs.  Music is the Liner app; Films uses its own streaming stack;
+# Anime is a coming-soon page.  They must not pay for or fail on these tools.
+MEDIA_TOOL_SCOPES = frozenset({"all", "video"})
 
 
 def default_output_dir() -> Path:
@@ -109,7 +114,9 @@ def strip_user_data(folder: Path) -> list[str]:
 
     Running a built edition from its output folder makes it create its database,
     configuration and logs beside the executable, and Inno Setup copies the
-    whole folder: without this the next setup would carry them.
+    whole folder: without this the next setup would carry them.  The staged
+    ``data/tools`` folder is the only thing kept under ``data``; everything
+    else there belongs to the user or to a local run.
     """
     removed: list[str] = []
     if not folder.is_dir():
@@ -126,6 +133,20 @@ def strip_user_data(folder: Path) -> list[str]:
         except OSError:
             continue
         removed.append(name)
+
+    data_dir = folder / "data"
+    if data_dir.is_dir():
+        for item in data_dir.iterdir():
+            if item.name.casefold() == "tools":
+                continue
+            try:
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+            except OSError:
+                continue
+            removed.append(f"data/{item.name}")
     return removed
 
 
@@ -137,6 +158,36 @@ def music_backend_is_reusable(root: Path) -> bool:
     """
     backend = root / "build" / "out" / "DowFlow-Music" / "DowFlow-Music.exe"
     return backend.is_file()
+
+
+def stage_media_tools(output_dir: Path, tools_dir: Path) -> Path | None:
+    """Copy prepared native tools into an unpacked edition's data folder.
+
+    The setup also installs the same tools in the shared
+    ``%LOCALAPPDATA%\\DowFlow\\data\\tools`` folder.  Staging them here makes
+    ``build/out/<edition>/<edition>.exe`` runnable by itself, which is how the
+    build is tested before its installer exists.  The installer excludes this
+    ``data`` folder so a setup never carries a duplicate copy or local state.
+    """
+    if not (tools_dir / ".tools.ready").is_file():
+        return None
+    target = output_dir / "data" / "tools"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("ffmpeg", "node"):
+        source = tools_dir / name
+        if not source.is_dir():
+            continue
+        # FFmpeg and Node must sit directly in <data>/tools: config looks for
+        # ffmpeg.exe and node.exe there, and yt-dlp receives the same folder.
+        for item in source.iterdir():
+            if item.is_file():
+                shutil.copy2(item, target / item.name)
+    for name in ("chromium", "webview2"):
+        source = tools_dir / name
+        if source.is_dir():
+            shutil.copytree(source, target / name, dirs_exist_ok=True)
+    shutil.copy2(tools_dir / ".tools.ready", target / ".tools.ready")
+    return target
 
 
 WEBVIEW2_BOOTSTRAPPER_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -308,11 +359,6 @@ _LINER_BUILD_OUTPUT = "release-build"
 def liner_app_dir(root: Path) -> Path:
     """Where Electron Builder writes the packaged DowFlow Music (Liner) app."""
     return root / "desktop" / "liner" / _LINER_BUILD_OUTPUT / "win-unpacked"
-
-
-def liner_release_dir(root: Path) -> Path:
-    """Electron Builder's output: the unpacked app and the updater files."""
-    return root / "desktop" / "liner" / _LINER_BUILD_OUTPUT
 
 
 def liner_build_version(liner_root: Path) -> str:
@@ -642,16 +688,21 @@ def build_installer(
     destination = (output_dir or default_output_dir()).resolve()
     destination.mkdir(parents=True, exist_ok=True)
     tools_dir = root / "build" / "tools"
-    if not (tools_dir / ".tools.ready").is_file():
+    needs_media_tools = scope in MEDIA_TOOL_SCOPES
+    if needs_media_tools and not (tools_dir / ".tools.ready").is_file():
         raise RuntimeError("Media tools are missing; run prepare_tools() first.")
     iscc = _find_iscc()
-    input_bytes = _tree_size(
-        source_dir,
-        tools_dir / "ffmpeg",
-        tools_dir / "node",
-        tools_dir / "chromium",
-        tools_dir / "webview2",
+    tool_paths = (
+        (
+            tools_dir / "ffmpeg",
+            tools_dir / "node",
+            tools_dir / "chromium",
+            tools_dir / "webview2",
+        )
+        if needs_media_tools
+        else ()
     )
+    input_bytes = _tree_size(source_dir, *tool_paths)
     expected_bytes = estimate_installer_size(root, scope, input_bytes)
     # Compile into the build folder and move the finished Setup afterwards, so
     # Downloads never shows a half-written installer.
@@ -671,6 +722,8 @@ def build_installer(
         f"/DIconFile={root / 'static' / 'dowflow.ico'}",
         str(root / "build" / "installer.iss"),
     ]
+    if needs_media_tools:
+        command.insert(-1, "/DMediaTools=1")
     if liner_dir is not None:
         command.insert(-1, f"/DLinerDir={liner_dir}")
     stop = threading.Event()
@@ -735,6 +788,17 @@ def build_executable(
 
     root = (project_root or Path(__file__).resolve().parent).resolve()
     name = sanitize_exe_name(requested_name or EDITIONS[scope]["name"])
+    # Fail before the multi-minute PyInstaller pass, not after it.  The build
+    # menu installs requirements-build.txt first; this is the direct-CLI guard.
+    if (
+        scope in MEDIA_TOOL_SCOPES
+        and sys.version_info >= (3, 11)
+        and importlib.util.find_spec("yt_dlp_ejs") is None
+    ):
+        raise RuntimeError(
+            "yt-dlp-ejs is missing: install requirements-build.txt so "
+            "packaged YouTube extraction works without GitHub/npm."
+        )
     dist_dir = root / "build" / "out"
     work_dir = root / "build" / "work" / f"{scope}-{name}"
     profile_path = root / "build" / "app_scope.json"
@@ -846,6 +910,21 @@ def build_executable(
     history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
     result = executable
+    # Build the media tools once for the edition.  The setup installs them in
+    # the shared data folder; the unpacked build keeps its own copy so it can
+    # be launched directly.  Music (Liner), Films and Anime do not need the
+    # video toolchain, so a clean build of those editions stays tool-free.
+    tools_dir = root / "build" / "tools"
+    if scope in MEDIA_TOOL_SCOPES:
+        report_progress(87, "Preparing media tools")
+        prepare_tools(
+            root,
+            progress_callback=lambda value, stage: report_progress(
+                88 + min(1, value // 100),
+                stage,
+            ),
+        )
+        stage_media_tools(dist_dir / name, tools_dir)
     if installer:
         # Anything started from these folders wrote its database, configuration
         # and logs into them; a setup must stay clean.
@@ -877,14 +956,6 @@ def build_executable(
                 progress_callback=lambda value, stage: report_progress(value, stage),
             )
             liner_dir = liner_app_dir(root)
-        report_progress(87, "Preparing media tools")
-        prepare_tools(
-            root,
-            progress_callback=lambda value, stage: report_progress(
-                88 + min(1, value // 100),
-                stage,
-            ),
-        )
         report_progress(_INSTALLER_PERCENT_START, "Compressing the installer")
         result = build_installer(
             scope,

@@ -106,8 +106,3 @@ class StrategySelector:
         # Unknown is intentionally conservative: a manifest may be hidden
         # behind a URL without an extension, so preserve native fragments.
         return YtdlpFragmentsStrategy(self.fragment_connections)
-
-    def choose_from_ytdlp_info(
-        self, url: str, info: Mapping[str, Any]
-    ) -> DownloadStrategy:
-        return self.choose(MediaInfo.from_ytdlp_info(url, info))

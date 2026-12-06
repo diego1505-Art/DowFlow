@@ -19,7 +19,6 @@ UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DESKTOP_TOKEN_HEADER = b"x-dowflow-desktop"
 HEALTH_PATH = "/api/server/health"
-SHUTDOWN_PATH = "/api/server/shutdown"
 
 
 def is_desktop_protected(path: str) -> bool:

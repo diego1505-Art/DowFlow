@@ -14,8 +14,6 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from ..streams import build_stream
-
 # (url, method, payload, headers) -> JSON text, bytes or an already decoded value
 Transport = Callable[[str, str, "bytes | None", dict[str, str]], Any]
 

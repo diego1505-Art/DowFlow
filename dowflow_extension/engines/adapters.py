@@ -6,6 +6,9 @@ identify the independent service and reuse the common Stremio protocol adapter.
 
 from __future__ import annotations
 
+import shutil
+from urllib.parse import urlsplit
+
 from .setup import loostream_url_issues, parse_wastream_url
 from .stremio import StremioEngine
 
@@ -79,6 +82,49 @@ class MediaFusionEngine(StremioEngine):
 
     engine_id = "mediafusion"
     label = "MediaFusion"
+
+    @property
+    def _local_without_docker(self) -> bool:
+        """True for the default local sidecar when Docker is absent.
+
+        MediaFusion is documented as a Docker sidecar on ``127.0.0.1:8010``.
+        Another local port is treated as an already-running external addon,
+        and a remote URL never needs Docker.  No probe runs here: the adapter
+        only decides whether the engine can be queried.
+        """
+        if not self.config.enabled:
+            return False
+        parts = urlsplit(self.base_url)
+        host = (parts.hostname or "").casefold()
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        return (
+            host in {"127.0.0.1", "localhost", "::1"}
+            and port == 8010
+            and shutil.which("docker") is None
+        )
+
+    @property
+    def configured(self) -> bool:
+        # Without Docker the local sidecar cannot start: keep it out of every
+        # search instead of paying its timeout on each request.
+        if self._local_without_docker:
+            return False
+        return super().configured
+
+    @property
+    def configuration_hint(self) -> str:
+        if self._local_without_docker:
+            return (
+                "Docker Desktop n'est pas installé : MediaFusion local est ignoré "
+                "jusqu'à son installation"
+            )
+        return super().configuration_hint
+
+    async def health(self, *, force: bool = False) -> dict:
+        state = await super().health(force=force)
+        if self._local_without_docker:
+            state["message"] = "Docker non installé"
+        return state
 
 
 ENGINE_CLASSES = {

@@ -214,7 +214,7 @@ def test_unified_search_surfaces_source_statuses() -> None:
         async def status_all(self):
             return [await local.health()]
 
-    preferences = PreferencesConfig(max_concurrent_searches=1)
+    preferences = PreferencesConfig()
     unified = UnifiedSearch(Registry(), preferences)
     result = run(unified.search("movie", "tt1254207"))
 

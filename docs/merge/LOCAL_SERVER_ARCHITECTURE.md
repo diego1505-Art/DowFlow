@@ -78,7 +78,7 @@ Le nouveau point d'entrée est un processus ASGI unique :
 
 ### 2.1 Flask reste Flask, mais ne possède plus de port public
 
-Flask est monté dans le processus ASGI avec `WSGIMiddleware`. Toutes ses
+Flask est monté dans le processus ASGI avec `a2wsgi.WSGIMiddleware`. Toutes ses
 routes, ses templates, ses fichiers statiques, son streaming `send_file`, ses
 règles `before_request`/`after_request` et son jeton Desktop restent actifs.
 Aucune route Flask n'est réécrite ou dupliquée.
@@ -87,8 +87,9 @@ Conséquence : `5001` n'est plus nécessaire à l'interface. Le serveur central
 peut être lancé seul sur `8765` et servir `/`, `/video`, `/film`, `/api/status`,
 `/api/music/*`, `/api/films/*`, etc.
 
-`WSGIMiddleware` est encore fourni par Starlette mais marqué déprécié. Le
-remplacement prévu est `a2wsgi`, sans changer les routes ni le comportement.
+Le pont WSGI est fourni par `a2wsgi` (dépendance `a2wsgi>=1.10,<2`) et non par
+le module déprécié de Starlette : les routes et le comportement restent
+inchangés, et l'avertissement `starlette.middleware.wsgi` a disparu.
 
 ### 2.2 L'extension est montée sous `/addon`
 
@@ -271,7 +272,6 @@ Codes d'erreur :
   bout en bout via `8765`.
 - MediaFusion réel reste indisponible sur cette machine (WSL2/Docker absents,
   `8010` refusé).
-- `WSGIMiddleware` est déprécié ; un remplacement par `a2wsgi` est à prévoir.
 - Les tests unitaires couvrent le routage, le proxy, Range, HLS et WebSocket
   avec des amonts simulés, pas un flux Debrid réel.
 - L'ancien port `5001` n'est pas encore supprimé du launcher par défaut ; le

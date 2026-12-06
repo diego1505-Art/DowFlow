@@ -132,30 +132,7 @@
 </head>
 <body class="menu-page">
     {% if is_frozen %}
-    <section id="dependencyLoading" class="dependency-loading" role="status" aria-live="polite">
-        <div class="dependency-loading__content">
-            <div class="dependency-loading__mark" aria-hidden="true">D</div>
-            <p class="dependency-loading__eyebrow">DowFlow portable</p>
-            <h1>Preparing your media tools</h1>
-            <p id="dependencyStage" class="dependency-loading__stage">Checking media tools</p>
-            <div
-                id="dependencyTrack"
-                class="dependency-loading__track"
-                role="progressbar"
-                aria-label="Dependency setup progress"
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow="0"
-            >
-                <span id="dependencyFill" class="dependency-loading__fill"></span>
-            </div>
-            <p id="dependencyPercent" class="dependency-loading__percent">0%</p>
-            <p id="dependencyError" class="dependency-loading__error" hidden></p>
-            <button id="dependencyRetry" class="dependency-loading__retry" type="button" hidden>
-                Retry setup
-            </button>
-        </div>
-    </section>
+    {% include "_dependency_loading.html" %}
     {% endif %}
     <main class="page">
         <section class="shell">

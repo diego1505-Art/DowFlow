@@ -6,6 +6,9 @@
     <title>DowFlow - Multi-Site Downloader</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20251120">
+    {% if is_frozen %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='dependencies-loading.css') }}">
+    {% endif %}
     <style>
         :root {
             --bg: #f6efe5;
@@ -1181,6 +1184,9 @@
     </style>
 </head>
 <body class="download-page">
+    {% if is_frozen %}
+    {% include "_dependency_loading.html" %}
+    {% endif %}
     <main class="page">
         <section class="shell">
             <header class="topbar">
@@ -1234,7 +1240,7 @@
                     </div>
 
                     <form class="downloader-form" id="downloaderForm">
-                        <label class="field-label">Video URL or local path</label>
+                        <label class="field-label">Video URL</label>
                         <div class="field-group">
                             <input
                                 id="videoUrl"
@@ -2571,6 +2577,9 @@ https://example.com/video..."
         buildSpeedBoard();
         checkFFmpeg();
     </script>
+    {% if is_frozen %}
+    <script src="{{ url_for('static', filename='dependencies-loading.js') }}"></script>
+    {% endif %}
     <script src="{{ url_for('static', filename='update.js') }}" defer></script>
 </body>
 </html>

@@ -16,7 +16,7 @@ from dowflow_extension.catalog import (
     series_groups,
     stream_item,
 )
-from dowflow_extension.comet import normalize_streams
+from dowflow_extension.engines.normalize import normalize_streams
 from dowflow_extension.security import TokenError, make_token, parse_token
 from dowflow_extension.settings import Settings
 
@@ -175,11 +175,11 @@ def test_tampered_token_is_rejected() -> None:
 
 def test_comet_streams_are_deduplicated_and_prefixed() -> None:
     streams = [
-        {"name": "[TORRENT] Comet 1080p", "infoHash": "ABC", "description": "one"},
-        {"name": "[TORRENT] Comet 1080p", "infoHash": "abc", "description": "duplicate"},
+        {"name": "[TORRENT] Comet 1080p", "infoHash": "ABC", "fileIdx": 0, "description": "one"},
+        {"name": "[TORRENT] Comet 1080p", "infoHash": "abc", "fileIdx": 0, "description": "duplicate"},
         {"name": "[DIRECT] Comet", "url": "https://example.invalid/video", "description": "two"},
     ]
-    normalized = normalize_streams(streams, max_streams=10)
+    normalized = normalize_streams(streams, engine="comet", label="Comet", max_streams=10)
     assert len(normalized) == 2
     assert normalized[0]["name"].startswith("DowFlow · ")
     assert normalized[0]["title"] == "one"

@@ -370,9 +370,7 @@ def test_results_go_through_the_existing_unified_pipeline() -> None:
             return {"local_sources": await local.health()}
 
     result = run(
-        UnifiedSearch(
-            Registry(), PreferencesConfig(max_concurrent_searches=1)
-        ).search("movie", "tt1254207")
+        UnifiedSearch(Registry(), PreferencesConfig()).search("movie", "tt1254207")
     )
     assert len(result["streams"]) == 1
     assert result["streams"][0]["infoHash"] == HASH_A

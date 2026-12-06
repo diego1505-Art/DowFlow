@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
+from ..delivery.config import SOURCE_DEBRID_PROVIDERS
 from .providers import JOB_STATES
 from .torrents import is_video_path, normalize_hash, to_magnet_uri
 
@@ -1180,7 +1181,7 @@ class SourceStore:
         if index < 0:
             return None
         order: list[str] = []
-        for name in (preferred, "realdebrid", "alldebrid", "torbox"):
+        for name in (preferred, *SOURCE_DEBRID_PROVIDERS):
             candidate = (name or "").strip().lower()
             if candidate and candidate not in order:
                 order.append(candidate)

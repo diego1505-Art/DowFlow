@@ -10,6 +10,7 @@ from urllib.request import ProxyHandler, build_opener, urlopen
 
 from config import (
     get_bin_folder,
+    get_ffmpeg_binary_folder,
     get_ffmpeg_fallback_dirs,
     PROXIES,
     PROXY_AUTO,
@@ -29,7 +30,7 @@ def _resolve_ffmpeg_dir() -> str | None:
     if system_ffmpeg and system_ffprobe:
         return None
 
-    bin_folder = get_bin_folder()
+    bin_folder = get_ffmpeg_binary_folder()
     if (bin_folder / "ffmpeg.exe").is_file() and (bin_folder / "ffprobe.exe").is_file():
         return str(bin_folder)
 
@@ -60,6 +61,13 @@ def yt_dlp_runtime_options(include_browser_cookies: bool = False) -> dict[str, A
     if include_browser_cookies:
         options["cookiesfrombrowser"] = ("chrome",)
     node_path = shutil.which("node")
+    if not node_path:
+        # configure_runtime_paths() stores the bundled Node path explicitly:
+        # yt-dlp needs it even when the inherited PATH was sanitized by a
+        # launcher or another parent process.
+        configured_node = os.environ.get("PLAYWRIGHT_NODEJS_PATH", "").strip()
+        if configured_node and Path(configured_node).is_file():
+            node_path = configured_node
     if node_path:
         options["js_runtimes"] = {"node": {"path": node_path}}
     return options

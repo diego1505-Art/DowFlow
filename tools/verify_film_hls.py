@@ -34,7 +34,6 @@ FILMS = [("tt1375666", "Inception"), ("tt0111161", "Shawshank")]
 PROBE_TIMEOUT = 45.0
 PLAYLIST_TIMEOUT = 45.0
 SEGMENT_TIMEOUT = 60.0
-CACHE_DROP = True
 
 SEEDS_PATTERN = re.compile(r"\U0001F464\s*(\d+)")
 

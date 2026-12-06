@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import build_progress as bp
-from build_export import default_output_dir
+from build_export import MEDIA_TOOL_SCOPES, default_output_dir
 
 ROOT = Path(__file__).resolve().parent
 
@@ -201,12 +201,22 @@ class Flow:
         self.draw()
 
 
-def ensure_build_requirements(console: Console) -> bool:
-    probe = subprocess.run(
-        [sys.executable, "-c", "import PyInstaller"],
-        capture_output=True,
+def _build_requirements_ready(requires_media_tools: bool = True) -> bool:
+    probe = "import sys\nimport PyInstaller, a2wsgi\n"
+    if requires_media_tools:
+        probe += "if sys.version_info >= (3, 11):\n    import yt_dlp_ejs\n"
+    return (
+        subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
     )
-    if probe.returncode == 0:
+
+
+def ensure_build_requirements(console: Console, requires_media_tools: bool = True) -> bool:
+    if _build_requirements_ready(requires_media_tools):
         return True
     console.note("Installation des dépendances de build…", AMBER, "↓")
     code = subprocess.call(
@@ -223,6 +233,9 @@ def ensure_build_requirements(console: Console) -> bool:
     )
     if code != 0:
         console.note("Impossible d'installer les dépendances de build.", RED, "×")
+        return False
+    if not _build_requirements_ready(requires_media_tools):
+        console.note("Les dépendances de build restent indisponibles.", RED, "×")
         return False
     return True
 
@@ -293,7 +306,7 @@ def main() -> int:
             )
             console.write("\n")
 
-            if not ensure_build_requirements(console):
+            if not ensure_build_requirements(console, scope in MEDIA_TOOL_SCOPES):
                 console.write("\n")
                 console.pause()
                 continue

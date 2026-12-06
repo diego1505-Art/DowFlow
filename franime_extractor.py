@@ -619,7 +619,7 @@ def _download_stream(stream_url: str, player_name: str, page_url: str,
         _build_video_format_string = None  # type: ignore
 
     ffmpeg_dir = _resolve_ffmpeg_dir_proxy()
-    has_ffmpeg = bool(ffmpeg_dir) or (bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe")))
+    ffmpeg_ready = bool(ffmpeg_dir) or (bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe")))
     ydl_opts.update(yt_dlp_runtime_options())
     if ffmpeg_dir:
         ydl_opts["ffmpeg_location"] = ffmpeg_dir
@@ -627,12 +627,12 @@ def _download_stream(stream_url: str, player_name: str, page_url: str,
     if download_type == "audio":
         if _build_video_format_string is not None:
             ydl_opts["format"] = _build_audio_format_string(audio_format)
-            pp = _build_audio_postprocessor(audio_format, has_ffmpeg)
+            pp = _build_audio_postprocessor(audio_format, ffmpeg_ready)
             if pp:
                 ydl_opts["postprocessors"] = [pp]
         else:
             ydl_opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
-            if has_ffmpeg:
+            if ffmpeg_ready:
                 ydl_opts["postprocessors"] = [{
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": "mp3",
@@ -640,13 +640,13 @@ def _download_stream(stream_url: str, player_name: str, page_url: str,
                 }]
     else:
         if _build_video_format_string is not None:
-            ydl_opts["format"] = _build_video_format_string(quality, video_format, has_ffmpeg)
+            ydl_opts["format"] = _build_video_format_string(quality, video_format, ffmpeg_ready)
             quality_sort = _build_video_format_sort(quality)
             if quality_sort:
                 ydl_opts["format_sort"] = quality_sort
             f_meta = VIDEO_OUTPUT_FORMATS.get(video_format, VIDEO_OUTPUT_FORMATS["best"])
             container = f_meta["container"]
-            if has_ffmpeg and container and f_meta["merge"]:
+            if ffmpeg_ready and container and f_meta["merge"]:
                 ydl_opts["merge_output_format"] = container
         else:
             ydl_opts["format"] = "bestvideo+bestaudio/best"

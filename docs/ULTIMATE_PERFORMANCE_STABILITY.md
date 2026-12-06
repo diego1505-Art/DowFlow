@@ -18,7 +18,7 @@ aucun de leurs scrapers/proxys n'a été réécrit ou copié. Aucun Docker.
 | Performance | `core/unified.py`, `engines/stremio.py` | timeouts adaptatifs, concurrence bornée, grace après premier résultat, annulation |
 | Smart Ranking 2.0 | `core/ranking.py` | priorité moteur retirée du score ; résolution, HDR/DV, codec, audio, sous-titres, taille, fiabilité, latence |
 | Delivery validation | `test/test_delivery_engine.py` | Range, reprise, concurrence, jetons expirés, HLS, segments, clés |
-| Configuration Ultimate | `/dowflow/config` | moteurs, sources via URLs, qualités, langues, audio, sous-titres, proxy, cache, performances, monitoring |
+| Configuration Ultimate | `/dowflow/config` | moteurs, sources via URLs, qualités, langues, audio, sous-titres, proxy, cache ; performances et monitoring automatiques |
 
 ## 2. Installation Windows
 
@@ -104,7 +104,9 @@ Lecture : le moteur lent de 800 ms est désormais annulé après la fenêtre de
 grâce de 200 ms du benchmark, au lieu de bloquer la réponse. Le gain de latence
 se fait donc **au prix d'un résultat partiel en moins** (4 → 3). C'est un
 compromis explicite, mesuré, et non une affirmation de gain sans coût. En
-production, `first_result_grace` vaut 2 s par défaut et reste configurable.
+production, la grâce après le premier résultat est calculée automatiquement à
+partir des recherches observées (0,75 à 3 s, plafonnée par le profil), et
+n'est plus un réglage utilisateur.
 
 Mesures live Comet (pas une lecture vidéo) :
 

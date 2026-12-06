@@ -19,6 +19,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "data" / "dowflow-extension.json"
+# Incremented when a stored value needs a one-time migration on load.  The
+# version is written back so a later explicit choice is never migrated again.
+CONFIG_SCHEMA_VERSION = 2
 DEFAULT_DOMAINS: tuple[str, ...] = ()
 
 
@@ -421,7 +424,7 @@ class SourcesConfig:
             "tb": "torbox",
         }
         provider = aliases.get(provider, provider)
-        if provider not in {"realdebrid", "alldebrid", "torbox"}:
+        if provider not in SOURCE_DEBRID_PROVIDERS:
             provider = base.provider
         return cls(
             enabled=_as_bool(data.get("enabled"), base.enabled),
@@ -469,7 +472,7 @@ class EngineConfig:
     url: str = ""
     priority: int = 50
     timeout: float = 20.0
-    max_results: int = 120
+    max_results: int = 200
     # LooStream user configuration (encoded into the addon URL).
     pseudo: str = ""
     tmdb_api_key: str = ""
@@ -645,7 +648,7 @@ class LocalSourcesConfig:
     priority: int = 65
     timeout: float = 20.0
     source_timeout: float = 10.0
-    max_results: int = 120
+    max_results: int = 200
     idle_timeout: float = 300.0
 
     @classmethod
@@ -793,7 +796,7 @@ class EnginesConfig:
             url="",
             priority=100,
             timeout=25.0,
-            max_results=120,
+            max_results=200,
         )
     )
     wastream: EngineConfig = field(
@@ -802,7 +805,7 @@ class EnginesConfig:
             url="http://127.0.0.1:7000",
             priority=60,
             timeout=20.0,
-            max_results=120,
+            max_results=200,
             debrid_service="alldebrid",
         )
     )
@@ -812,7 +815,7 @@ class EnginesConfig:
             url="http://127.0.0.1:7002",
             priority=50,
             timeout=20.0,
-            max_results=120,
+            max_results=200,
             pseudo="DowFlow",
             proxy_mode="direct",
         )
@@ -825,7 +828,7 @@ class EnginesConfig:
             url="http://127.0.0.1:7010",
             priority=70,
             timeout=15.0,
-            max_results=120,
+            max_results=200,
         )
     )
     # MediaFusion is a full Rust addon (API + worker) with PostgreSQL and
@@ -836,7 +839,7 @@ class EnginesConfig:
             url="http://127.0.0.1:8010",
             priority=80,
             timeout=30.0,
-            max_results=120,
+            max_results=200,
         )
     )
     # MediaFusion Rust worker: a local, optional engine feeding Torrentio,
@@ -892,7 +895,13 @@ class EnginesConfig:
 
 @dataclass(frozen=True)
 class PreferencesConfig:
-    """User preferences used by the native smart ranking."""
+    """User preferences used by the native smart ranking.
+
+    Search concurrency, retries, first-result grace, availability history and
+    adaptive timeouts are tuned automatically by
+    :class:`dowflow_extension.core.performance.AdaptivePerformance`.  They are
+    deliberately not persisted or exposed as user settings.
+    """
 
     search_profile: str = "balanced"
     preferred_quality: str = "auto"
@@ -901,22 +910,16 @@ class PreferencesConfig:
     prefer_hdr: bool = True
     prefer_dolby_vision: bool = True
     prefer_hevc: bool = True
-    max_results: int = 120
+    max_results: int = 200
     cache_enabled: bool = False
     cache_ttl: int = 60
     cache_max_entries: int = 64
     overall_timeout: float = 30.0
-    first_result_grace: float = 2.0
     min_resolution: str = "auto"
     excluded_qualities: tuple[str, ...] = ()
     max_size_gb: float = 0.0
-    adaptive_timeouts: bool = True
-    max_concurrent_searches: int = 3
-    engine_retries: int = 1
-    availability_history_size: int = 64
     cache_stable_only: bool = True
     cache_url_ttl: int = 30
-    monitoring_enabled: bool = True
 
     @classmethod
     def from_mapping(
@@ -953,9 +956,6 @@ class PreferencesConfig:
             overall_timeout=_as_float(
                 data.get("overall_timeout"), base.overall_timeout, 5.0, 120.0
             ),
-            first_result_grace=_as_float(
-                data.get("first_result_grace"), base.first_result_grace, 0.5, 15.0
-            ),
             min_resolution=_as_quality(
                 data.get("min_resolution", base.min_resolution), base.min_resolution
             ),
@@ -965,27 +965,11 @@ class PreferencesConfig:
             max_size_gb=_as_float(
                 data.get("max_size_gb", base.max_size_gb), base.max_size_gb, 0.0, 2000.0
             ),
-            adaptive_timeouts=_as_bool(
-                data.get("adaptive_timeouts"), base.adaptive_timeouts
-            ),
-            max_concurrent_searches=_as_int(
-                data.get("max_concurrent_searches"), base.max_concurrent_searches, 1, 12
-            ),
-            engine_retries=_as_int(data.get("engine_retries"), base.engine_retries, 0, 2),
-            availability_history_size=_as_int(
-                data.get("availability_history_size"),
-                base.availability_history_size,
-                8,
-                512,
-            ),
             cache_stable_only=_as_bool(
                 data.get("cache_stable_only"), base.cache_stable_only
             ),
             cache_url_ttl=_as_int(
                 data.get("cache_url_ttl"), base.cache_url_ttl, 5, 300
-            ),
-            monitoring_enabled=_as_bool(
-                data.get("monitoring_enabled"), base.monitoring_enabled
             ),
         )
 
@@ -1003,17 +987,99 @@ class PreferencesConfig:
             "cache_ttl": self.cache_ttl,
             "cache_max_entries": self.cache_max_entries,
             "overall_timeout": self.overall_timeout,
-            "first_result_grace": self.first_result_grace,
             "min_resolution": self.min_resolution,
             "excluded_qualities": list(self.excluded_qualities),
             "max_size_gb": self.max_size_gb,
-            "adaptive_timeouts": self.adaptive_timeouts,
-            "max_concurrent_searches": self.max_concurrent_searches,
-            "engine_retries": self.engine_retries,
-            "availability_history_size": self.availability_history_size,
             "cache_stable_only": self.cache_stable_only,
             "cache_url_ttl": self.cache_url_ttl,
-            "monitoring_enabled": self.monitoring_enabled,
+        }
+
+    def to_mapping(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# Debrid accounts DowFlow can drive itself.  The source names mirror the
+# providers each consumer implements: the Source Manager knows Real-Debrid,
+# AllDebrid and TorBox; WAStream knows AllDebrid, TorBox, Premiumize, 1fichier
+# and NZBDAV.  A single stored account can serve both when the provider exists
+# in both lists.
+_SOURCES_DEBRID_FIELDS = {
+    "realdebrid": "realdebrid_token",
+    "alldebrid": "alldebrid_token",
+    "torbox": "torbox_token",
+}
+SOURCE_DEBRID_PROVIDERS: tuple[str, ...] = tuple(_SOURCES_DEBRID_FIELDS)
+DEBRID_PROVIDERS: tuple[str, ...] = (
+    *SOURCE_DEBRID_PROVIDERS,
+    "premiumize",
+    "onefichier",
+    "nzbdav",
+)
+
+# WAStream spells 1fichier with a leading digit and has no Real-Debrid client.
+_WASTREAM_DEBRID_NAMES = {
+    "alldebrid": "alldebrid",
+    "torbox": "torbox",
+    "premiumize": "premiumize",
+    "onefichier": "1fichier",
+    "nzbdav": "nzbdav",
+}
+
+
+@dataclass(frozen=True)
+class DebridConfig:
+    """One debrid account shared by every local consumer.
+
+    The key is stored once.  :func:`apply_central_debrid` derives the runtime
+    view that fills an empty Source Manager token and an empty WAStream
+    account, so the same key is no longer written four times.  Engines with
+    their own remote configuration (Comet, MediaFusion) keep it: DowFlow
+    never rewrites a third-party addon's settings.
+    """
+
+    enabled: bool = False
+    provider: str = "realdebrid"
+    api_key: str = ""
+
+    @classmethod
+    def from_mapping(
+        cls, data: Mapping[str, Any], *, fallback: "DebridConfig | None" = None
+    ) -> "DebridConfig":
+        base = fallback or cls()
+        if not isinstance(data, Mapping):
+            return base
+        provider = str(data.get("provider", base.provider) or "").strip().lower()
+        aliases = {
+            "real-debrid": "realdebrid",
+            "rd": "realdebrid",
+            "all-debrid": "alldebrid",
+            "ad": "alldebrid",
+            "tor-box": "torbox",
+            "tb": "torbox",
+            "1fichier": "onefichier",
+        }
+        provider = aliases.get(provider, provider)
+        if provider not in DEBRID_PROVIDERS:
+            provider = base.provider
+        if "api_key" not in data:
+            # A different provider never inherits the previous provider's key:
+            # sending a Real-Debrid token to AllDebrid would both fail and leak
+            # the credential to the wrong service.
+            api_key = "" if provider != base.provider else base.api_key
+        else:
+            value = data.get("api_key")
+            api_key = "" if value is None else str(value).strip()
+        return cls(
+            enabled=_as_bool(data.get("enabled"), base.enabled),
+            provider=provider,
+            api_key=api_key,
+        )
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "provider": self.provider,
+            "configured": bool(self.api_key),
         }
 
     def to_mapping(self) -> dict[str, Any]:
@@ -1024,6 +1090,7 @@ class PreferencesConfig:
 class ExtensionConfig:
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     integrations: IntegrationsConfig = field(default_factory=IntegrationsConfig)
+    debrid: DebridConfig = field(default_factory=DebridConfig)
     engines: EnginesConfig = field(default_factory=EnginesConfig)
     sources: SourcesConfig = field(default_factory=SourcesConfig)
     preferences: PreferencesConfig = field(default_factory=PreferencesConfig)
@@ -1035,12 +1102,14 @@ class ExtensionConfig:
             return cls(load_error="configuration invalide")
         delivery_data = data.get("delivery", {})
         integrations_data = data.get("integrations", {})
+        debrid_data = data.get("debrid", {})
         engines_data = data.get("engines", {})
         sources_data = data.get("sources", {})
         preferences_data = data.get("preferences", {})
         return cls(
             delivery=DeliveryConfig.from_mapping(delivery_data),
             integrations=IntegrationsConfig.from_mapping(integrations_data),
+            debrid=DebridConfig.from_mapping(debrid_data),
             engines=EnginesConfig.from_mapping(engines_data),
             sources=SourcesConfig.from_mapping(sources_data),
             preferences=PreferencesConfig.from_mapping(preferences_data),
@@ -1050,6 +1119,7 @@ class ExtensionConfig:
         return {
             "delivery": self.delivery.public_dict(),
             "integrations": self.integrations.public_dict(),
+            "debrid": self.debrid.public_dict(),
             "engines": self.engines.public_dict(),
             "sources": self.sources.public_dict(),
             "preferences": self.preferences.public_dict(),
@@ -1057,12 +1127,100 @@ class ExtensionConfig:
 
     def to_mapping(self) -> dict[str, Any]:
         return {
+            "schema_version": CONFIG_SCHEMA_VERSION,
             "delivery": self.delivery.to_mapping(),
             "integrations": self.integrations.to_mapping(),
+            "debrid": self.debrid.to_mapping(),
             "engines": self.engines.to_mapping(),
             "sources": self.sources.to_mapping(),
             "preferences": self.preferences.to_mapping(),
         }
+
+
+def wastream_debrid_service(provider: str) -> str:
+    """The WAStream service name for a central provider, or ``""``.
+
+    WAStream has no Real-Debrid client, so a central Real-Debrid account is
+    used by the Source Manager only and never sent to WAStream.
+    """
+    name = str(provider or "").strip().lower()
+    if name == "1fichier":
+        name = "onefichier"
+    return _WASTREAM_DEBRID_NAMES.get(name, "")
+
+
+def apply_central_debrid(config: ExtensionConfig) -> ExtensionConfig:
+    """Return the runtime view where the shared debrid key fills empty slots.
+
+    Only empty fields are filled: an engine with its own key keeps it, so the
+    central account is a default, not a silent override.  The returned config
+    lives in memory; the saved file keeps the single central key.
+    """
+    debrid = config.debrid
+    if not debrid.enabled or not debrid.api_key:
+        return config
+
+    sources = config.sources
+    source_field = _SOURCES_DEBRID_FIELDS.get(debrid.provider)
+    if source_field:
+        # The Source Manager debrides through one selected provider.  When that
+        # provider has no key, the central account becomes the selected one:
+        # filling a token the manager never reads would change nothing.
+        current_field = _SOURCES_DEBRID_FIELDS.get(sources.provider)
+        if not current_field or not getattr(sources, current_field):
+            sources = replace(sources, provider=debrid.provider)
+        if sources.provider == debrid.provider and not getattr(sources, source_field):
+            sources = replace(sources, **{source_field: debrid.api_key})
+
+    engines = config.engines
+    wastream = engines.wastream
+    wastream_service = wastream_debrid_service(debrid.provider)
+    if wastream_service and not wastream.debrid_api_key:
+        wastream = replace(
+            wastream,
+            debrid_service=wastream_service,
+            debrid_api_key=debrid.api_key,
+        )
+        engines = replace(engines, wastream=wastream)
+
+    if sources is config.sources and engines is config.engines:
+        return config
+    return replace(config, sources=sources, engines=engines)
+
+
+def _migrate_legacy_config(raw: dict[str, Any]) -> dict[str, Any]:
+    """Apply one-time upgrades to a config written before ``schema_version``.
+
+    120 was the default result cap before the player stopped hiding streams
+    past 40.  Both the aggregate preference and every engine were capped, so a
+    single engine could never return 150 results.  Only the exact legacy
+    default is raised; a config that already has a schema version keeps an
+    explicit 120 forever.
+    """
+    version = raw.get("schema_version")
+    if isinstance(version, int) and version >= CONFIG_SCHEMA_VERSION:
+        return raw
+
+    migrated = dict(raw)
+    preferences = raw.get("preferences")
+    if isinstance(preferences, Mapping) and preferences.get("max_results") == 120:
+        preferences = {**preferences, "max_results": 200}
+        migrated["preferences"] = preferences
+
+    engines = raw.get("engines")
+    if isinstance(engines, Mapping):
+        engines = dict(engines)
+        for name in ("comet", "wastream", "loostream", "keyless", "mediafusion"):
+            section = engines.get(name)
+            if isinstance(section, Mapping) and section.get("max_results") == 120:
+                engines[name] = {**section, "max_results": 200}
+        local = engines.get("local_sources")
+        if isinstance(local, Mapping) and local.get("max_results") == 120:
+            engines["local_sources"] = {**local, "max_results": 200}
+        migrated["engines"] = engines
+
+    migrated["schema_version"] = CONFIG_SCHEMA_VERSION
+    return migrated
 
 
 def load_extension_config(path: Path | str | None = None) -> ExtensionConfig:
@@ -1074,7 +1232,7 @@ def load_extension_config(path: Path | str | None = None) -> ExtensionConfig:
         raw = json.loads(target.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return ExtensionConfig(load_error="la racine du fichier n'est pas un objet JSON")
-        return ExtensionConfig.from_mapping(raw)
+        return ExtensionConfig.from_mapping(_migrate_legacy_config(raw))
     except (OSError, ValueError, TypeError) as exc:
         return ExtensionConfig(load_error=f"configuration illisible : {exc}")
 

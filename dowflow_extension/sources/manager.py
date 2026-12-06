@@ -9,9 +9,9 @@ from typing import Any
 
 import httpx
 
-from ..delivery.config import SourcesConfig
+from ..delivery.config import SOURCE_DEBRID_PROVIDERS, SourcesConfig
 from .debrid import DebridJobRunner, redact_provider_url
-from .hashlists import Hashlist, HashlistError, parse_hashlist
+from .hashlists import Hashlist, parse_hashlist
 from .providers import DebridError
 from .store import SourceError, SourceNotFound, SourceStore, SourceValidationError
 from .torrents import (
@@ -83,7 +83,7 @@ class SourceManager:
             )
 
     def provider_names(self) -> list[str]:
-        return ["realdebrid", "alldebrid", "torbox"]
+        return list(SOURCE_DEBRID_PROVIDERS)
 
     def configured_providers(self) -> list[str]:
         return [
@@ -91,9 +91,6 @@ class SourceManager:
             for name in self.provider_names()
             if bool(getattr(self.config, f"{name}_token", ""))
         ]
-
-    def has_token(self, provider: str) -> bool:
-        return bool(getattr(self.config, f"{(provider or '').lower()}_token", ""))
 
     @property
     def dmm_configured(self) -> bool:

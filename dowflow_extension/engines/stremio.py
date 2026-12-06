@@ -11,7 +11,7 @@ import asyncio
 import time
 from collections import deque
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 

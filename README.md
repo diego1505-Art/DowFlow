@@ -103,7 +103,7 @@ There is no separate dashboard: `/configure` is the single administration page, 
 | **Keyless local** | Enabled | Nothing: public `apibay` index, no key and no Docker |
 | **MediaFusion** | Optional | Local MediaFusion 6.2.0 on `127.0.0.1:8010`, PostgreSQL and Redis |
 
-Every engine is independent. A slow or stopped engine never blocks the others: responses are partial, ranked and deduplicated. The default result cap is 120 streams, with a global timeout, per-engine timeouts, a first-result grace period and a small TTL cache.
+Every engine is independent. A slow or stopped engine never blocks the others: responses are partial, ranked and deduplicated. The default result cap is 200 streams for the aggregate and every engine; configs written before the cap change (no `schema_version`) are raised from the old 120 default once, on first load. A global timeout, per-engine timeouts, a first-result grace period and a small TTL cache apply as before.
 
 **Keyless local** is implemented in Python's standard library (`keyless_core/`) and speaks the Stremio protocol, so it is also a normal engine on `127.0.0.1:7010`. It resolves titles through Cinemeta, filters the public index by title and `SxxEyy`, and can use optional local bricks when they are started:
 
@@ -180,7 +180,7 @@ The manager owns the processes it starts, refuses to stop an external process it
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **241 passed**. Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
+The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **540 passed, 1 skipped**. Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
 
 ## Windows build and installers
 

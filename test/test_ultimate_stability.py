@@ -11,9 +11,11 @@ from fastapi.testclient import TestClient
 from dowflow_extension.app import create_app
 from dowflow_extension.core.availability import AvailabilityTracker
 from dowflow_extension.core.cache import ResultCache
+from dowflow_extension.core.performance import AdaptivePerformance
 from dowflow_extension.core.ranking import filter_streams, rank_streams
 from dowflow_extension.core.unified import UnifiedSearch
 from dowflow_extension.delivery.config import ExtensionConfig, PreferencesConfig
+from dowflow_extension.engines.base import EngineError
 from dowflow_extension.engines.normalize import normalize_streams
 from dowflow_extension.engines.registry import EngineRegistry
 from dowflow_extension.service_manager import ServiceManager
@@ -33,9 +35,7 @@ def _settings(tmp_path: Path) -> Settings:
 
 def test_stremio_configure_button_and_local_page(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path), config_path=tmp_path / "config.json")
-    app.state.extension_config = ExtensionConfig(
-        preferences=PreferencesConfig(monitoring_enabled=False)
-    )
+    app.state.extension_config = ExtensionConfig(preferences=PreferencesConfig())
     client = TestClient(app)
 
     manifest = client.get("/manifest.json").json()
@@ -45,16 +45,22 @@ def test_stremio_configure_button_and_local_page(tmp_path: Path) -> None:
     assert "DowFlow Ultimate" in page.text
     assert 'id="close-config"' in page.text
     assert 'id="addon-card"' not in page.text
-    assert "Performances" in page.text
+    assert "Performances" not in page.text
     assert 'id="cache_stable_only"' in page.text
-    assert 'id="adaptive_timeouts"' in page.text
+    for field_id in (
+        "max_concurrent_searches",
+        "engine_retries",
+        "first_result_grace",
+        "availability_history_size",
+        "adaptive_timeouts",
+        "monitoring_enabled",
+    ):
+        assert f'id="{field_id}"' not in page.text
 
 
 def test_ultimate_preferences_round_trip(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path), config_path=tmp_path / "config.json")
-    app.state.extension_config = ExtensionConfig(
-        preferences=PreferencesConfig(monitoring_enabled=False)
-    )
+    app.state.extension_config = ExtensionConfig(preferences=PreferencesConfig())
     client = TestClient(app)
     response = client.post(
         "/api/config",
@@ -63,14 +69,8 @@ def test_ultimate_preferences_round_trip(tmp_path: Path) -> None:
                 "min_resolution": "1080p",
                 "excluded_qualities": ["480p"],
                 "max_size_gb": 12.5,
-                "adaptive_timeouts": False,
-                "max_concurrent_searches": 2,
-                "engine_retries": 0,
-                "first_result_grace": 1.5,
-                "availability_history_size": 32,
                 "cache_stable_only": False,
                 "cache_url_ttl": 15,
-                "monitoring_enabled": True,
             }
         },
     )
@@ -78,8 +78,49 @@ def test_ultimate_preferences_round_trip(tmp_path: Path) -> None:
     preferences = response.json()["preferences"]
     assert preferences["min_resolution"] == "1080p"
     assert preferences["excluded_qualities"] == ["480p"]
-    assert preferences["first_result_grace"] == 1.5
+    for field_name in (
+        "first_result_grace",
+        "max_concurrent_searches",
+        "engine_retries",
+        "availability_history_size",
+        "adaptive_timeouts",
+        "monitoring_enabled",
+    ):
+        assert field_name not in preferences
     assert preferences["cache_stable_only"] is False
+
+    # A legacy client can still POST the removed fields; they are ignored and
+    # never persisted or exposed again.
+    legacy = client.post(
+        "/api/config",
+        json={
+            "preferences": {
+                "adaptive_timeouts": False,
+                "max_concurrent_searches": 2,
+                "engine_retries": 1,
+                "first_result_grace": 1.5,
+                "availability_history_size": 32,
+                "monitoring_enabled": False,
+            }
+        },
+    )
+    assert legacy.status_code == 200
+    legacy_preferences = legacy.json()["preferences"]
+    for field_name in (
+        "first_result_grace",
+        "max_concurrent_searches",
+        "engine_retries",
+        "availability_history_size",
+        "adaptive_timeouts",
+        "monitoring_enabled",
+    ):
+        assert field_name not in legacy_preferences
+    unified_status = client.get("/unified/status")
+    assert unified_status.status_code == 200
+    automatic = unified_status.json()["performance"]
+    assert automatic["adaptive_timeouts"] is True
+    assert 1 <= automatic["max_concurrent_searches"] <= 8
+    assert 0.75 <= automatic["first_result_grace"] <= 3.0
     assert client.get("/system/status").status_code == 200
 
 
@@ -217,17 +258,124 @@ def test_first_result_grace_returns_a_partial_answer() -> None:
         registry = EngineRegistry(
             {"fast": Engine("fast", 0.02), "slow": Engine("slow", 0.5)}
         )
-        preferences = PreferencesConfig(
-            overall_timeout=3.0,
-            first_result_grace=0.1,
-            engine_retries=0,
-        )
-        return await UnifiedSearch(registry, preferences).search("movie", "tt-grace")
+        preferences = PreferencesConfig(overall_timeout=3.0)
+        performance = AdaptivePerformance(first_result_grace=0.1, engine_retries=0)
+        return await UnifiedSearch(
+            registry, preferences, performance=performance
+        ).search("movie", "tt-grace")
 
     result = asyncio.run(scenario())
     assert len(result["streams"]) == 1
     assert result["meta"]["partial"] is True
     assert any(error["kind"] == "first_result_grace" for error in result["meta"]["errors"])
+
+
+def test_automatic_performance_is_bounded_and_learns(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "dowflow_extension.core.performance._available_cpus", lambda: 8
+    )
+    performance = AdaptivePerformance()
+    assert performance.adaptive_timeouts is True
+    assert performance.availability_history_size == 128
+    assert 1 <= performance.concurrency(1) <= 8
+    assert 1 <= performance.concurrency(64) <= 8
+
+    initial_grace = performance.first_result_grace("balanced")
+    assert 0.75 <= initial_grace <= 3.0
+    performance.record({"first_result_ms": 2500, "engines": {}, "errors": []})
+    assert performance.first_result_grace("balanced") > initial_grace
+    assert performance.first_result_grace("fast") == 0.75
+    assert performance.first_result_grace("complete") == 0.0
+
+    assert performance.retries_for("new") == 0
+    performance.record(
+        {
+            "engines": {"new": {"online": False, "error_kind": "network"}},
+            "errors": [{"kind": "network"}],
+        }
+    )
+    assert performance.retries_for("new") == 1
+    performance.record({"engines": {"new": {"online": True}}, "errors": []})
+    assert performance.retries_for("new") == 0
+
+    concurrency = performance.concurrency(4)
+    performance.record(
+        {
+            "engines": {"new": {"online": False, "error_kind": "timeout"}},
+            "errors": [{"kind": "timeout"}],
+        }
+    )
+    assert performance.concurrency(4) < concurrency
+    performance.reset()
+    assert performance.concurrency(4) == concurrency
+
+
+def test_deterministic_http_404_is_not_retried() -> None:
+    class NotFoundEngine:
+        engine_id = "not-found"
+        label = "Not found"
+        enabled = True
+        priority = 50
+        timeout = 2
+        calls = 0
+
+        def supports(self, media_type: str) -> bool:
+            return True
+
+        async def fetch_streams(self, media_type: str, item_id: str):
+            self.calls += 1
+            raise EngineError("introuvable", kind="http", status=404)
+
+    async def scenario() -> int:
+        engine = NotFoundEngine()
+        registry = EngineRegistry({engine.engine_id: engine})
+        performance = AdaptivePerformance(engine_retries=1)
+        unified = UnifiedSearch(
+            registry, PreferencesConfig(), performance=performance
+        )
+        await unified.search("movie", "tt-404-a")
+        await unified.search("movie", "tt-404-b")
+        return engine.calls
+
+    assert asyncio.run(scenario()) == 2
+
+
+def test_transient_http_500_is_retried_when_allowed() -> None:
+    class FlakyEngine:
+        engine_id = "flaky"
+        label = "Flaky"
+        enabled = True
+        priority = 50
+        timeout = 2
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def supports(self, media_type: str) -> bool:
+            return True
+
+        async def fetch_streams(self, media_type: str, item_id: str):
+            self.calls += 1
+            if self.calls == 1:
+                raise EngineError("serveur occupé", kind="http", status=503)
+            return normalize_streams(
+                [{"name": "recovered", "url": "https://cdn.example/recovered.mp4"}],
+                engine=self.engine_id,
+                label=self.label,
+            )
+
+    async def scenario() -> tuple[int, dict]:
+        engine = FlakyEngine()
+        registry = EngineRegistry({engine.engine_id: engine})
+        performance = AdaptivePerformance(engine_retries=1)
+        result = await UnifiedSearch(
+            registry, PreferencesConfig(), performance=performance
+        ).search("movie", "tt-503")
+        return engine.calls, result
+
+    calls, result = asyncio.run(scenario())
+    assert calls == 2
+    assert len(result["streams"]) == 1
 
 
 def test_service_manager_status_does_not_require_live_engines(tmp_path: Path) -> None:

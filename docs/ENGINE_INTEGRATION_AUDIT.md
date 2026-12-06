@@ -203,8 +203,13 @@ La page `/dowflow/config` et `POST /api/config` acceptent :
   `priority`, `timeout`, `max_results` ;
 - `preferences` : qualité préférée et minimale, qualités exclues, taille
   maximale, langues audio, sous-titres, HDR, Dolby Vision, HEVC, nombre de
-  résultats, cache, TTL, entrées, timeout global, délai après premier résultat,
-  timeouts adaptatifs, concurrence, tentatives, historique et monitoring.
+  résultats, cache, TTL, entrées et timeout global.
+
+Les réglages de performance (concurrence, tentatives, délai après le premier
+résultat, historique de disponibilité, timeouts adaptatifs et monitoring) ne
+sont plus exposés dans `/api/config` : ils sont calculés automatiquement par
+`core/performance.py`. Les anciennes clés présentes dans un fichier de
+configuration sont ignorées.
 
 Endpoints :
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import parse_qs, unquote_plus, urlencode
 
 SHA1_REGEX = re.compile(r"^[a-fA-F0-9]{40}$")

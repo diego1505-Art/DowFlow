@@ -8,7 +8,6 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import build_export
@@ -101,6 +100,10 @@ class PortableConfigurationTests(unittest.TestCase):
             (tools / ".tools.ready").write_text("{}", encoding="utf-8")
             (tools / "ffmpeg.exe").write_bytes(b"ffmpeg")
             (tools / "ffprobe.exe").write_bytes(b"ffprobe")
+            (tools / "node.exe").write_bytes(b"node")
+            chromium = tools / "chromium" / "chromium-1254" / "chrome.exe"
+            chromium.parent.mkdir(parents=True)
+            chromium.write_bytes(b"chrome")
             progress = []
 
             with patch.object(bootstrap, "IS_FROZEN", True), patch.object(
@@ -240,6 +243,41 @@ class PortableConfigurationTests(unittest.TestCase):
             self.assertEqual(data_root.resolve(), (local_app_data / "DowFlow" / "data").resolve())
             self.assertTrue(data_root.is_dir())
 
+    def test_unpacked_edition_with_staged_tools_uses_its_own_data_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            edition = Path(temporary) / "build" / "out" / "DowFlow-Video"
+            tools = edition / "data" / "tools"
+            tools.mkdir(parents=True)
+            (tools / "ffmpeg.exe").write_bytes(b"ffmpeg")
+            (tools / "ffprobe.exe").write_bytes(b"ffprobe")
+
+            self.assertEqual(
+                config.find_installed_data_root(edition), (edition / "data").resolve()
+            )
+
+    def test_legacy_tool_folders_are_still_discovered(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / "tools"
+            legacy_ffmpeg = tools / "ffmpeg"
+            legacy_node = tools / "node"
+            legacy_ffmpeg.mkdir(parents=True)
+            legacy_node.mkdir()
+            (legacy_ffmpeg / "ffmpeg.exe").write_bytes(b"ffmpeg")
+            (legacy_ffmpeg / "ffprobe.exe").write_bytes(b"ffprobe")
+            (legacy_node / "node.exe").write_bytes(b"node")
+
+            with patch.object(config, "IS_FROZEN", True), patch.object(
+                config, "BASE_DIR", root
+            ), patch.dict(os.environ, {"PATH": ""}):
+                self.assertEqual(config.get_ffmpeg_binary_folder(), legacy_ffmpeg)
+                self.assertEqual(config.get_node_binary(), legacy_node / "node.exe")
+                config.configure_runtime_paths()
+                self.assertIn(str(legacy_node), os.environ["PATH"])
+                self.assertEqual(
+                    os.environ["PLAYWRIGHT_NODEJS_PATH"], str(legacy_node / "node.exe")
+                )
+
     def test_portable_data_extraction_never_overwrites_existing_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -370,6 +408,59 @@ class PortableConfigurationTests(unittest.TestCase):
             install_chromium.assert_called_once_with(bin_dir / "ms-playwright", unittest.mock.ANY)
             self.assertEqual(progress[-1], (100, "Ready"))
 
+    def test_music_edition_never_starts_media_tool_downloads(self):
+        progress = {"status": "pending", "percent": 0, "stage": "Waiting", "error": None}
+        with patch.object(bootstrap, "IS_FROZEN", True), patch.object(
+            bootstrap, "get_app_scope", return_value="music"
+        ), patch.object(bootstrap, "_PROGRESS", progress), patch.object(
+            bootstrap, "ensure_external_dependencies"
+        ) as ensure:
+            self.assertIsNone(bootstrap.start_dependency_setup())
+
+        ensure.assert_not_called()
+        self.assertEqual(progress["status"], "ready")
+        self.assertIn("not required", progress["stage"])
+
+    def test_legacy_node_runtime_is_reused_without_downloading_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary) / "tools"
+            legacy_node = tools / "node" / "node.exe"
+            legacy_node.parent.mkdir(parents=True)
+            legacy_node.write_bytes(b"node")
+
+            with patch.object(bootstrap, "_read_url") as read_url, patch.dict(
+                os.environ, {"PLAYWRIGHT_NODEJS_PATH": ""}
+            ):
+                bootstrap._install_playwright_node(tools)
+                self.assertEqual(
+                    os.environ["PLAYWRIGHT_NODEJS_PATH"], str(legacy_node)
+                )
+
+            read_url.assert_not_called()
+
+    def test_offline_upgrade_keeps_local_ffmpeg_and_repairs_missing_tools(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / "tools"
+            tools.mkdir()
+            (tools / "ffmpeg.exe").write_bytes(b"ffmpeg")
+            (tools / "ffprobe.exe").write_bytes(b"ffprobe")
+
+            with patch.object(bootstrap, "get_download_path", return_value=root), patch.object(
+                bootstrap, "get_bin_folder", return_value=tools
+            ), patch.object(bootstrap, "configure_runtime_paths"), patch.object(
+                bootstrap, "_read_url", side_effect=OSError("offline")
+            ), patch.object(
+                bootstrap, "_install_playwright_node"
+            ) as install_node, patch.object(
+                bootstrap, "_install_chromium"
+            ) as install_chromium:
+                bootstrap.ensure_external_dependencies()
+
+            install_node.assert_called_once()
+            install_chromium.assert_called_once()
+            self.assertTrue((tools / "ffmpeg.exe").is_file())
+
 
 class LocalVideoApiTests(unittest.TestCase):
     def test_dependency_progress_endpoint_is_ready_in_source_mode(self):
@@ -432,6 +523,21 @@ class LocalVideoApiTests(unittest.TestCase):
         self.assertNotIn(b"dependencyLoading", source_response.data)
         self.assertIn(b"dependencyLoading", portable_response.data)
         self.assertIn(b"dependencies-loading.js", portable_response.data)
+
+    def test_video_page_reports_dependency_setup_in_frozen_mode(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        source_response = client.get("/video")
+        with patch.object(app_module, "IS_FROZEN", True), patch.object(
+            app_module, "APP_SCOPE", "video"
+        ):
+            portable_response = client.get("/video")
+
+        self.assertNotIn(b"dependencyLoading", source_response.data)
+        self.assertIn(b"dependencyLoading", portable_response.data)
+        self.assertIn(b"dependencies-loading.js", portable_response.data)
+        self.assertIn(b"dependencies-loading.css", portable_response.data)
 
     def test_menu_and_video_pages_render_portable_folder_controls(self):
         import app as app_module
@@ -529,7 +635,10 @@ class LocalVideoApiTests(unittest.TestCase):
 
             self_unit = self
 
-            with patch.object(build_export.subprocess, "Popen", FakeProcess):
+            with (
+                patch.object(build_export.subprocess, "Popen", FakeProcess),
+                patch.object(build_export, "prepare_tools", return_value=None),
+            ):
                 result = build_export.build_executable(
                     "film",
                     "Films Edition.exe",
@@ -584,6 +693,7 @@ class LocalVideoApiTests(unittest.TestCase):
             command = captured["command"]
             self.assertIn("/DDestDir=submenus\\video", command)
             self.assertIn("/DOutputBase=DowFlow-Video-Setup", command)
+            self.assertIn("/DMediaTools=1", command)
             self.assertIn(str((root / "build" / "installer.iss").resolve()), command)
             self.assertTrue(
                 any(item.startswith("/DSourceDir=") and edition["name"] in item for item in command)
@@ -599,9 +709,7 @@ class LocalVideoApiTests(unittest.TestCase):
             source.mkdir(parents=True)
             (source / edition["app_exe"]).write_bytes(b"x" * (6 * 1024 * 1024))
             captured = {}
-            tools = root / "build" / "tools"
-            tools.mkdir(parents=True)
-            (tools / ".tools.ready").write_text("{}", encoding="utf-8")
+            # Music ships no media tools; the setup must compile without them.
             (root / "static").mkdir()
             (root / "static" / "dowflow.ico").write_bytes(b"icon")
             events = []
@@ -660,7 +768,6 @@ class LocalVideoApiTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             selected = Path(temporary) / "media"
-            result = SimpleNamespace(returncode=0, stdout=str(selected), stderr="")
             with patch.object(app_module, "get_download_path", return_value=None), patch.object(
                 app_module, "select_download_folder", return_value=str(selected)
             ) as picker, patch.object(

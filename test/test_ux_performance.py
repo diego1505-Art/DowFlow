@@ -13,7 +13,6 @@ import json
 import time
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from dowflow_extension.app import create_app
@@ -155,6 +154,11 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "Configuration LooStream" in html
     assert "engine-row-comet" in html
     assert "engine-row-wastream" in html
+    form_start = html.index('id="config-form"')
+    form_end = html.index("</form>", form_start)
+    for engine in ("comet", "wastream", "loostream", "keyless", "mediafusion"):
+        position = html.index(f"id='{engine}_enabled'")
+        assert form_start < position < form_end
     # Every block can be collapsed, including Engines and the search settings.
     assert '<details class="card" id="engines-card" open>' in html
     assert "<summary>Recherche et qualité</summary>" in html
@@ -164,6 +168,46 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "beforeunload" in html
     # No autosave: the page only posts from the explicit save button.
     assert "sessionStorage" in html
+
+
+def test_remote_mediafusion_does_not_show_the_local_docker_warning(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "engines": {
+                    "mediafusion": {
+                        "enabled": True,
+                        "url": "https://mediafusion.invalid/secret",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    client = _app(tmp_path)
+    html = client.get("/configure").text
+    assert "Docker Desktop n'est pas installé sur ce PC" not in html
+    assert "data-restart='mediafusion'" not in html
+
+
+def test_engine_activation_flags_round_trip_through_the_config_form(tmp_path: Path) -> None:
+    client = _app(tmp_path)
+    response = client.post(
+        "/api/config",
+        json={
+            "engines": {
+                "keyless": {"enabled": False},
+                "mediafusion": {"enabled": True},
+            }
+        },
+        headers=OWN_ORIGIN,
+    )
+    assert response.status_code == 200
+    page = client.get("/configure").text
+    assert "id='keyless_enabled' checked" not in page
+    assert "id='mediafusion_enabled' checked" in page
 
 
 def test_addon_install_writes_and_reports_the_profile(tmp_path: Path, monkeypatch) -> None:
@@ -237,9 +281,8 @@ def test_loostream_without_tmdb_key_is_configured() -> None:
     assert registry.get("loostream").configured is True
 
 
-def test_engine_rows_offer_start_for_stopped_services() -> None:
-    from dowflow_extension.app import _engine_rows
-    from dowflow_extension.delivery.config import ExtensionConfig
+def test_engine_panels_offer_start_for_stopped_services() -> None:
+    from dowflow_extension.app import _engine_panels
 
     statuses = {
         "comet": {"enabled": True, "online": True, "message": "en ligne", "url": "http://127.0.0.1:8000"},
@@ -255,13 +298,52 @@ def test_engine_rows_offer_start_for_stopped_services() -> None:
         "keyless": {"running": False, "owned": False},
         "mediafusion": {"running": False, "owned": False},
     }
-    rows = _engine_rows(ExtensionConfig(), statuses, services, {})
-    assert rows.count("Démarrer</button>") == 4
-    assert "disabled" not in rows
+    panels = _engine_panels(statuses, services, {})
+    actions = "".join(panel["actions"] for panel in panels.values())
+    assert actions.count("Démarrer</button>") == 4
+    assert "disabled" not in actions
+    assert "state-mediafusion" in panels["mediafusion"]["summary"]
 
     services["comet"] = {"running": True, "owned": False}
-    rows = _engine_rows(ExtensionConfig(), statuses, services, {})
-    assert rows.count("disabled") == 1
+    panels = _engine_panels(statuses, services, {})
+    actions = "".join(panel["actions"] for panel in panels.values())
+    assert actions.count("disabled") == 1
+
+    services["mediafusion"] = {"running": False, "owned": False, "available": False}
+    panels = _engine_panels(statuses, services, {})
+    mediafusion_actions = panels["mediafusion"]["actions"]
+    assert "mediafusion_enabled" in mediafusion_actions
+    assert "disabled" in mediafusion_actions
+    assert "Docker" in mediafusion_actions
+
+
+def test_mediafusion_local_without_docker_is_unconfigured(monkeypatch) -> None:
+    from dowflow_extension.delivery.config import EngineConfig
+    from dowflow_extension.engines import adapters
+
+    monkeypatch.setattr(adapters.shutil, "which", lambda name: None)
+    local = adapters.MediaFusionEngine(
+        EngineConfig(enabled=True, url="http://127.0.0.1:8010")
+    )
+    assert local.configured is False
+    assert "Docker" in local.configuration_hint
+    state = asyncio.run(local.health())
+    assert state["error_kind"] == "unconfigured"
+    assert "Docker" in state["configuration_hint"]
+
+    # A disabled engine keeps its own state: it must not be reported as a
+    # Docker problem and must not trigger the availability check.
+    disabled = adapters.MediaFusionEngine(
+        EngineConfig(enabled=False, url="http://127.0.0.1:8010")
+    )
+    assert disabled._local_without_docker is False
+    assert asyncio.run(disabled.health())["message"] == "désactivé"
+
+    # A remote MediaFusion manifest does not need a local Docker engine.
+    remote = adapters.MediaFusionEngine(
+        EngineConfig(enabled=True, url="https://mediafusion.example/secret")
+    )
+    assert remote.configured is True
 
 
 def test_engines_api_and_origin_guard(tmp_path: Path) -> None:

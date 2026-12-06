@@ -1,5 +1,7 @@
 # Plan complet — 100 flux keyless, 100 % local
 
+> **Note (décembre 2026)** : le plafond de résultats est passé à **200** (migration de configuration `schema_version=2`). Les mesures ci-dessous ont été relevées avec l'ancien plafond de 120 ; elles restent la référence pour la découverte keyless, pas pour le plafond actuel.
+
 ## 0. Objectif et contrainte
 
 - **WAStream** et **LooStream** doivent viser ~100 flux chacun, **sans clé externe**.

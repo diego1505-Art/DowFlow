@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 from ..delivery.config import PreferencesConfig
@@ -17,6 +18,7 @@ from ..engines.base import EngineError
 from ..engines.registry import EngineRegistry
 from .availability import AvailabilityTracker
 from .cache import ResultCache
+from .performance import AdaptivePerformance, is_retryable_engine_failure
 from .ranking import extract_features, filter_streams, rank_streams
 from .reliability import ReliabilityStore
 
@@ -27,17 +29,20 @@ class UnifiedSearch:
         registry: EngineRegistry,
         preferences: PreferencesConfig,
         reliability: ReliabilityStore | None = None,
+        performance: AdaptivePerformance | None = None,
     ):
         self.registry = registry
         self.preferences = preferences
         self._reliability = reliability
+        self._performance = performance or AdaptivePerformance()
         self._cache = ResultCache(
             max_entries=preferences.cache_max_entries,
             ttl=preferences.cache_ttl,
         )
-        self._availability = AvailabilityTracker(preferences.availability_history_size)
+        self._availability = AvailabilityTracker(self._performance.availability_history_size)
         self._inflight: dict[str, asyncio.Task] = {}
-        self._semaphore = asyncio.Semaphore(preferences.max_concurrent_searches)
+        self._active_searches = 0
+        self._search_condition = asyncio.Condition()
         self._last_meta: dict[str, Any] = {}
 
     def update(
@@ -51,8 +56,7 @@ class UnifiedSearch:
             max_entries=preferences.cache_max_entries,
             ttl=preferences.cache_ttl,
         )
-        self._availability = AvailabilityTracker(preferences.availability_history_size)
-        self._semaphore = asyncio.Semaphore(preferences.max_concurrent_searches)
+        self._availability = AvailabilityTracker(self._performance.availability_history_size)
         self._last_meta = {}
 
     def clear_cache(self) -> None:
@@ -63,6 +67,7 @@ class UnifiedSearch:
 
     def reset_history(self) -> None:
         self._availability.clear()
+        self._performance.reset()
         if self._reliability is not None:
             self._reliability.clear()
 
@@ -79,19 +84,16 @@ class UnifiedSearch:
         }
 
     def resolved_profile(self) -> dict[str, float | str]:
-        """Map a user profile to effective search behavior.
+        """Map a profile to effective search behavior.
 
-        The profile is authoritative for the early-cancel window.  Existing
-        advanced values remain the upper bound for the balanced profile; the
-        complete profile extends the global deadline enough to let every
+        The grace is automatic and observed from previous searches.  The
+        selected profile remains authoritative for the early-cancel ceiling:
+        fast caps it, complete disables it, and balanced lets it adapt.  The
+        complete profile also extends the global deadline enough to let every
         enabled engine reach its own timeout.
         """
         profile = self.preferences.search_profile
-        grace = max(0.0, float(self.preferences.first_result_grace))
-        if profile == "fast":
-            grace = min(grace, 0.75)
-        elif profile == "complete":
-            grace = 0.0
+        grace = self._performance.first_result_grace(profile)
         overall = max(1.0, float(self.preferences.overall_timeout))
         if profile == "complete":
             engine_timeouts = [
@@ -156,17 +158,42 @@ class UnifiedSearch:
             task.add_done_callback(_cleanup)
         return await asyncio.shield(task)
 
-    async def _run(self, media_type: str, item_id: str) -> dict[str, Any]:
-        async with self._semaphore:
-            return await self._run_locked(media_type, item_id)
-
-    async def _run_locked(self, media_type: str, item_id: str) -> dict[str, Any]:
-        started = time.perf_counter()
-        engines = [
+    def _eligible_engines(self, media_type: str) -> list[Any]:
+        return [
             engine
             for engine in self.registry
             if engine.enabled and getattr(engine, "configured", True) and engine.supports(media_type)
         ]
+
+    @asynccontextmanager
+    async def _search_slot(self, engine_count: int):
+        """Adaptive counterpart of a semaphore.
+
+        The limit is consulted at admission time, not captured when a caller
+        starts waiting.  A timeout can therefore reduce concurrency before a
+        queued search is admitted, without recreating UnifiedSearch.
+        """
+        async with self._search_condition:
+            await self._search_condition.wait_for(
+                lambda: self._active_searches
+                < max(1, self._performance.concurrency(engine_count))
+            )
+            self._active_searches += 1
+        try:
+            yield
+        finally:
+            async with self._search_condition:
+                self._active_searches -= 1
+                self._search_condition.notify_all()
+
+    async def _run(self, media_type: str, item_id: str) -> dict[str, Any]:
+        engines = self._eligible_engines(media_type)
+        async with self._search_slot(len(engines)):
+            return await self._run_locked(media_type, item_id)
+
+    async def _run_locked(self, media_type: str, item_id: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        engines = self._eligible_engines(media_type)
         tasks = [
             asyncio.create_task(self._call_engine(engine, media_type, item_id))
             for engine in engines
@@ -319,6 +346,7 @@ class UnifiedSearch:
             "profile": resolved,
         }
         self._last_meta = dict(meta)
+        self._performance.record(meta)
         result = {"streams": ranked, "meta": meta}
         if self.preferences.cache_enabled and ranked:
             self._cache.set(
@@ -344,12 +372,12 @@ class UnifiedSearch:
             "enabled": True,
             "message": "ok",
         }
-        attempts = 1 + max(0, int(self.preferences.engine_retries))
+        attempts = 1 + self._performance.retries_for(engine.engine_id)
         last_error: Exception | None = None
         for attempt in range(attempts):
             timeout = float(getattr(engine, "timeout", 30.0) or 30.0)
             adaptive = getattr(engine, "adaptive_timeout", None)
-            if self.preferences.adaptive_timeouts and callable(adaptive):
+            if callable(adaptive):
                 timeout = min(timeout, float(adaptive(timeout)))
             try:
                 streams = await asyncio.wait_for(
@@ -370,7 +398,9 @@ class UnifiedSearch:
                 break
             except EngineError as exc:
                 last_error = exc
-                if attempt + 1 < attempts and exc.kind in {"network", "http"}:
+                if attempt + 1 < attempts and is_retryable_engine_failure(
+                    exc.kind, exc.status
+                ):
                     await asyncio.sleep(0.15)
                     continue
                 break
@@ -414,6 +444,7 @@ class UnifiedSearch:
             {
                 "online": False,
                 "message": message,
+                "status": status_code,
                 "error_kind": kind,
                 "latency_ms": elapsed,
                 "last_error": message,
@@ -441,6 +472,14 @@ class UnifiedSearch:
             [],
         )
 
+    def performance_status(self) -> dict[str, Any]:
+        engine_count = sum(
+            1
+            for engine in self.registry
+            if engine.enabled and getattr(engine, "configured", True)
+        )
+        return self._performance.snapshot(engine_count, self.preferences.search_profile)
+
     async def status(self) -> dict[str, Any]:
         statuses = await self.registry.status_all()
         return {
@@ -448,5 +487,6 @@ class UnifiedSearch:
             "cache": self.cache_status(),
             "reliability": self._reliability.status() if self._reliability else None,
             "preferences": self.preferences.public_dict(),
+            "performance": self.performance_status(),
             "last_search": self._last_meta,
         }

@@ -3,7 +3,7 @@ import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import download_manager
 import music

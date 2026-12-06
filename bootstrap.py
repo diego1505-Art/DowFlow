@@ -16,6 +16,7 @@ from config import (
     IS_FROZEN,
     SUBPROCESS_CREATION_FLAGS,
     configure_runtime_paths,
+    get_app_scope,
     get_bin_folder,
     get_download_path,
 )
@@ -73,9 +74,18 @@ def _dependency_worker() -> None:
 
 
 def start_dependency_setup(force: bool = False) -> threading.Thread | None:
-    """Start verification and installation without blocking the Flask server."""
+    """Start verification and installation without blocking the Flask server.
+
+    Only editions that download video/audio need FFmpeg, Node and Chromium.
+    Music (Liner), Films and Anime install the same shared tools through the
+    setup, but their own runtime must never start a 200 MB download (Music
+    ships no media tools by design).
+    """
     global _DEPENDENCY_THREAD
     if not IS_FROZEN:
+        return None
+    if get_app_scope() not in {"all", "video"}:
+        _set_progress(100, "Media tools are not required for this edition", status="ready")
         return None
     with _PROGRESS_LOCK:
         if _DEPENDENCY_THREAD is not None and _DEPENDENCY_THREAD.is_alive():
@@ -196,6 +206,13 @@ def _install_playwright_node(bin_folder: Path | None = None, progress_callback=N
     node_binary = bin_folder / "node.exe"
     if node_binary.is_file():
         return
+    # Installs made before the direct layout kept node.exe under tools/node.
+    # Keep using it instead of downloading the same runtime again (and make
+    # the offline repair path work).
+    legacy_node = bin_folder / "node" / "node.exe"
+    if legacy_node.is_file():
+        os.environ["PLAYWRIGHT_NODEJS_PATH"] = str(legacy_node)
+        return
     log.info("Downloading Node.js %s into %s", NODE_VERSION, bin_folder)
     with tempfile.TemporaryDirectory(prefix="dowflow-node-") as temporary:
         archive_path = Path(temporary) / NODE_ARCHIVE_NAME
@@ -262,20 +279,42 @@ def _install_chromium(browser_dir: Path, progress_callback=None) -> None:
         raise RuntimeError("Playwright completed without installing Chromium.")
 
 
-def bundled_tools_ready() -> bool:
-    """Return True when the installer already shipped the native tools.
+def _ffmpeg_tools_ready(bin_folder: Path) -> bool:
+    return any(
+        all((folder / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe"))
+        for folder in (bin_folder, bin_folder / "ffmpeg")
+    )
 
-    Installer builds place FFmpeg, Node and Chromium in <data>/tools and write
-    a .tools.ready marker. In that case startup must never hit the network.
+
+def _node_tool_ready(bin_folder: Path) -> bool:
+    return any(
+        (folder / "node.exe").is_file()
+        for folder in (bin_folder, bin_folder / "node")
+    )
+
+
+def bundled_tools_ready() -> bool:
+    """Return True when the installer already shipped every native tool.
+
+    Installer builds place FFmpeg, Node and Chromium under <data>/tools and
+    write a .tools.ready marker.  Checking only ffmpeg.exe used to accept a
+    half-copied tools folder, so the video page said "FFmpeg: OK" while
+    YouTube extraction still failed for lack of Node/Chromium.  In that case
+    startup must never hit the network.
     """
     if not IS_FROZEN:
         return False
     bin_folder = get_bin_folder()
     if not (bin_folder / ".tools.ready").is_file():
         return False
-    return all(
-        (bin_folder / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe")
+    if not _ffmpeg_tools_ready(bin_folder) or not _node_tool_ready(bin_folder):
+        return False
+    browser_folder = (
+        bin_folder / "chromium"
+        if bin_folder.name.casefold() == "tools"
+        else bin_folder / "ms-playwright"
     )
+    return _chromium_installed(browser_folder)
 
 
 def ensure_external_dependencies(progress_callback=None) -> None:
@@ -297,12 +336,20 @@ def ensure_external_dependencies(progress_callback=None) -> None:
 
     if progress_callback:
         progress_callback(5, "Checking FFmpeg")
+    # Older installers kept FFmpeg in <tools>/ffmpeg.  Read the checksum from
+    # the folder that really holds the binaries so an update does not fetch
+    # the same 200 MB again just because the layout changed.
+    ffmpeg_bin = bin_folder
+    for candidate in (bin_folder, bin_folder / "ffmpeg"):
+        if all((candidate / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe")):
+            ffmpeg_bin = candidate
+            break
     installed_ffmpeg_hash = ""
     try:
-        installed_ffmpeg_hash = (bin_folder / ".ffmpeg.sha256").read_text(encoding="ascii").strip()
+        installed_ffmpeg_hash = (ffmpeg_bin / ".ffmpeg.sha256").read_text(encoding="ascii").strip()
     except OSError:
         pass
-    ffmpeg_ready = all((bin_folder / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe"))
+    ffmpeg_ready = all((ffmpeg_bin / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe"))
     try:
         checksum_text = _read_url(FFMPEG_CHECKSUM_URL).decode("ascii", errors="ignore")
     except OSError:
@@ -312,12 +359,20 @@ def ensure_external_dependencies(progress_callback=None) -> None:
         None,
     )
     if latest_ffmpeg_hash is None:
-        if ffmpeg_ready and installed_ffmpeg_hash:
-            latest_ffmpeg_hash = installed_ffmpeg_hash
-            log.warning("FFmpeg update check unavailable; keeping the verified local version.")
+        if ffmpeg_ready:
+            # Offline upgrade from an old layout: the local binaries are
+            # usable even when their archive hash was never copied.  Keep
+            # them and continue with Node/Chromium instead of aborting, or
+            # the video edition stays broken until the network returns.
+            latest_ffmpeg_hash = installed_ffmpeg_hash or ""
+            log.warning(
+                "FFmpeg update check unavailable; keeping the local version."
+            )
         else:
             raise RuntimeError("The official FFmpeg checksum could not be read.")
-    if not ffmpeg_ready or installed_ffmpeg_hash != latest_ffmpeg_hash:
+    if not ffmpeg_ready or (
+        latest_ffmpeg_hash and installed_ffmpeg_hash != latest_ffmpeg_hash
+    ):
         _install_ffmpeg(bin_folder, (lambda value: progress_callback(value, "Updating FFmpeg")) if progress_callback else None)
     elif progress_callback:
         progress_callback(50, "FFmpeg is up to date")

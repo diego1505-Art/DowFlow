@@ -6,7 +6,7 @@ SUBPROCESS_CREATION_FLAGS = (
 )
 
 def fix_videos(directory):
-    for root, dirs, files in os.walk(directory):
+    for root, _dirs, files in os.walk(directory):
         for file in files:
             if file.endswith(".mp4") and not file.startswith("fixed_"):
                 input_path = os.path.join(root, file)

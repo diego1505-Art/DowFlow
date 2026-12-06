@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
@@ -30,7 +29,11 @@ def load_implementation(package_root: Path):
     from dowflow_extension.delivery.config import PreferencesConfig
     from dowflow_extension.engines.registry import EngineRegistry
 
-    return UnifiedSearch, PreferencesConfig, EngineRegistry
+    try:
+        from dowflow_extension.core.performance import AdaptivePerformance
+    except ImportError:  # pre-phase backups still expose performance settings
+        AdaptivePerformance = None
+    return UnifiedSearch, PreferencesConfig, EngineRegistry, AdaptivePerformance
 
 
 class FakeEngine:
@@ -65,12 +68,20 @@ def percentile(values: list[float], fraction: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
-    index = min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1))))
+    index = min(len(ordered) - 1, round(fraction * (len(ordered) - 1)))
     return ordered[index]
 
 
 def run(package_root: Path, runs: int, json_path: Path | None) -> dict:
-    UnifiedSearch, PreferencesConfig, EngineRegistry = load_implementation(package_root)
+    (
+        UnifiedSearch,
+        PreferencesConfig,
+        EngineRegistry,
+        AdaptivePerformance,
+    ) = load_implementation(package_root)
+    # The pre-phase backup accepts performance fields; the current tree uses
+    # the automatic controller.  Both runs receive the same fixed 200 ms grace
+    # and no retries so the latency comparison stays reproducible.
     fields = PreferencesConfig.__dataclass_fields__
     values: dict = {"max_results": 60, "overall_timeout": 5.0}
     if "adaptive_timeouts" in fields:
@@ -82,6 +93,13 @@ def run(package_root: Path, runs: int, json_path: Path | None) -> dict:
     if "first_result_grace" in fields:
         values["first_result_grace"] = 0.2
     preferences = PreferencesConfig(**values)
+    performance = None
+    if AdaptivePerformance is not None:
+        performance = AdaptivePerformance(
+            max_concurrent_searches=3,
+            engine_retries=0,
+            first_result_grace=0.2,
+        )
 
     async def scenario() -> dict:
         registry = EngineRegistry(
@@ -91,7 +109,11 @@ def run(package_root: Path, runs: int, json_path: Path | None) -> dict:
                 "slow": FakeEngine("slow", 0.80, 1),
             }
         )
-        unified = UnifiedSearch(registry, preferences)
+        unified = (
+            UnifiedSearch(registry, preferences, performance=performance)
+            if performance is not None
+            else UnifiedSearch(registry, preferences)
+        )
         totals: list[float] = []
         firsts: list[float] = []
         counts: list[int] = []

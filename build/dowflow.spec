@@ -1,3 +1,5 @@
+import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -16,9 +18,9 @@ if BUILD_SCOPE not in {"all", "video", "music", "film", "anime"}:
 template_sets = {
     "all": [
         "menu.html", "download.html", "coming_soon.html", "film.html",
-        "stats.html",
+        "stats.html", "_dependency_loading.html",
     ],
-    "video": ["download.html", "stats.html"],
+    "video": ["download.html", "stats.html", "_dependency_loading.html"],
     "music": [],
     "film": ["film.html", "coming_soon.html"],
     "anime": ["coming_soon.html"],
@@ -30,8 +32,9 @@ static_files = [
 ]
 datas = templates + [(str(PROJECT_ROOT / "static" / name), "static") for name in static_files]
 profile_file = PROJECT_ROOT / "build" / "app_scope.json"
-if profile_file.is_file():
-    datas.append((str(profile_file), "portable_data"))
+profile_file.parent.mkdir(parents=True, exist_ok=True)
+profile_file.write_text(json.dumps({"scope": BUILD_SCOPE}), encoding="utf-8")
+datas.append((str(profile_file), "portable_data"))
 binaries = []
 hiddenimports = [
     "tkinter",
@@ -52,7 +55,7 @@ hiddenimports += collect_submodules("dowflow_extension")
 if BUILD_SCOPE in {"all", "music"}:
     hiddenimports.append("music")
 
-for package in (
+packages = [
     "flask",
     "jinja2",
     "werkzeug",
@@ -62,11 +65,18 @@ for package in (
     "requests",
     "rich",
     "webview",
+    "a2wsgi",
     "fastapi",
     "starlette",
     "uvicorn",
     "websockets",
-):
+]
+# YouTube needs this challenge solver in addition to Node/FFmpeg.  Install it
+# through requirements.txt; a build made without it keeps the remote fallback.
+if importlib.util.find_spec("yt_dlp_ejs") is not None:
+    packages.append("yt_dlp_ejs")
+
+for package in packages:
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     if package == "playwright":
         # The bundled Node runtime is about 120 MB in the build environment.

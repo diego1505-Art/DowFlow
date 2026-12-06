@@ -1,9 +1,10 @@
 """DowFlow Extension addon descriptor in the user's Stremio profile."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import json
 from pathlib import Path
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 from dowflow_extension import ADDON_ID
 from dowflow_extension.install import addon_state, install, migrate

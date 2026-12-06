@@ -4,8 +4,9 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .base import ExpandResult, OptionDef, SiteProfile
 from utils import yt_dlp_runtime_options
+
+from .base import ExpandResult, OptionDef, SiteProfile
 
 YOUTUBE_HOSTS = {"youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"}
 

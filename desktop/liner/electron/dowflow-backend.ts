@@ -60,7 +60,10 @@ export async function findDowflowMusicFolder(): Promise<string | null> {
       signal: AbortSignal.timeout(1_500),
     });
     if (!response.ok) return null;
-    const data = (await response.json()) as { success?: boolean; path?: unknown };
+    const data = (await response.json()) as {
+      success?: boolean;
+      path?: unknown;
+    };
     return data.success === true &&
       typeof data.path === "string" &&
       data.path.trim().length > 0

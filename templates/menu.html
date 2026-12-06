@@ -250,10 +250,21 @@
         const musicEntry = document.querySelector('[data-menu-id="music"]');
         musicEntry?.addEventListener("click", async (event) => {
             event.preventDefault();
-            const openMusic = window.dowflow?.music?.open;
-            if (typeof openMusic === "function") {
+            // This menu is embedded in Liner: the Music app is already the
+            // window around us, so go back to it instead of opening a second
+            // instance (the standalone menu keeps the desktop launch below).
+            if (window.parent !== window) {
+                window.parent.postMessage({ type: "dowflow:open-liner" }, "*");
+                return;
+            }
+            // Native DowFlow window: Liner is a separate app with its own
+            // backend on the same fixed port. The native handover closes this
+            // menu (releasing the port) and starts Liner once it is free, so
+            // the user never keeps two windows for one app.
+            const nativeOpenMusic = window.pywebview?.api?.open_music;
+            if (typeof nativeOpenMusic === "function") {
                 try {
-                    const result = await openMusic();
+                    const result = await nativeOpenMusic();
                     if (result?.success) return;
                     window.alert(result?.error || "DowFlow Music is not installed.");
                 } catch (error) {
@@ -261,14 +272,15 @@
                 }
                 return;
             }
-            // Plain browser or PyWebView launch: ask the backend to start Liner.
+            // A plain browser tab cannot close this window, but the local
+            // DowFlow server can still launch Music and hand the session over.
             try {
                 const response = await fetch("/api/music/open", { method: "POST" });
-                const result = await response.json();
-                if (result?.success) return;
+                const result = await response.json().catch(() => ({}));
+                if (response.ok && result?.success) return;
                 window.alert(result?.error || "DowFlow Music is not installed.");
-            } catch {
-                window.alert("Unable to open DowFlow Music.");
+            } catch (error) {
+                window.alert(error instanceof Error ? error.message : "Unable to open DowFlow Music.");
             }
         });
 

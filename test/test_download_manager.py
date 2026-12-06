@@ -1,10 +1,10 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import download_manager
 

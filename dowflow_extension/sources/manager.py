@@ -12,7 +12,7 @@ import httpx
 from ..delivery.config import SOURCE_DEBRID_PROVIDERS, SourcesConfig
 from .debrid import DebridJobRunner, redact_provider_url
 from .hashlists import Hashlist, parse_hashlist
-from .providers import DebridError
+from .providers import DebridError, DebridPending
 from .store import SourceError, SourceNotFound, SourceStore, SourceValidationError
 from .torrents import (
     extract_torrent_inputs,

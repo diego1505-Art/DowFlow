@@ -9,7 +9,11 @@ Responsibilities:
     - download_with_browser(): orchestrates extraction and download
 """
 from __future__ import annotations
-import re, os, shutil, tempfile
+
+import os
+import re
+import shutil
+import tempfile
 from typing import Any
 from urllib.parse import urlparse
 
@@ -164,7 +168,8 @@ def extract_streams(page_url: str, wait_seconds: int = 30) -> list[str]:
     Note: do not install anything at runtime; start.bat handles installation.
     """
     try:
-        from playwright.sync_api import sync_playwright, TimeoutError as PwTimeout
+        from playwright.sync_api import TimeoutError as PwTimeout
+        from playwright.sync_api import sync_playwright
     except ImportError:
         raise RuntimeError("Playwright is not installed. Run: pip install playwright && playwright install chromium")
 

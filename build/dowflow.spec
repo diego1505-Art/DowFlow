@@ -21,7 +21,10 @@ template_sets = {
         "stats.html", "_dependency_loading.html",
     ],
     "video": ["download.html", "stats.html", "_dependency_loading.html"],
-    "music": [],
+    "music": [
+        "menu.html", "download.html", "coming_soon.html", "film.html",
+        "stats.html", "_dependency_loading.html",
+    ],
     "film": ["film.html", "coming_soon.html"],
     "anime": ["coming_soon.html"],
 }

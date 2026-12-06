@@ -9,16 +9,16 @@ from typing import Any
 from urllib.request import ProxyHandler, build_opener, urlopen
 
 from config import (
-    get_bin_folder,
-    get_ffmpeg_binary_folder,
-    get_ffmpeg_fallback_dirs,
     PROXIES,
     PROXY_AUTO,
     PROXY_POOL_TTL_SECONDS,
     PROXY_SOURCES,
     PROXY_VALIDATE_TIMEOUT,
     PROXY_VALIDATE_URL,
+    get_ffmpeg_binary_folder,
+    get_ffmpeg_fallback_dirs,
 )
+
 
 # Cache FFmpeg detection: these functions are called for each page render and
 # download (shutil.which scans PATH, so repeating it is expensive).

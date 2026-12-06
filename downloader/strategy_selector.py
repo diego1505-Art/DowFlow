@@ -13,7 +13,6 @@ from pathlib import PurePosixPath
 from typing import Any, Mapping, Protocol
 from urllib.parse import urlparse
 
-
 DIRECT_MEDIA_EXTENSIONS = frozenset(
     {
         ".aac", ".avi", ".flac", ".m4a", ".mka", ".mkv", ".mov", ".mp3",

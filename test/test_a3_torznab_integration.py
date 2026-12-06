@@ -156,8 +156,8 @@ def test_real_worker_queries_two_indexers_and_deduplicates(upstream: str) -> Non
     assert statuses["torznab:prowlarr"]["count"] == 1
     assert statuses["torznab:jackett"]["count"] == 1
     assert errors == []
-    assert (f"/prowlarr/1/api", PROWLARR_KEY) in TorznabHandler.seen
-    assert (f"/jackett/api", JACKETT_KEY) in TorznabHandler.seen
+    assert ("/prowlarr/1/api", PROWLARR_KEY) in TorznabHandler.seen
+    assert ("/jackett/api", JACKETT_KEY) in TorznabHandler.seen
 
 
 def test_real_worker_keeps_healthy_indexer_when_another_returns_500(

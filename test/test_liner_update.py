@@ -1,12 +1,13 @@
 """Tests for the DowFlow Music updater artifacts the build writes."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import build_export
 

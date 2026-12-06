@@ -1,40 +1,51 @@
 import gzip
-import json
-import importlib
 import hmac
+import importlib
+import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-import re
 from urllib.parse import quote
 
-from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, send_from_directory
-from folder_picker import select_cookie_file, select_download_folder
-import download_manager
+from flask import (
+    Flask,
+    abort,
+    current_app,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_from_directory,
+)
 
+import download_manager
 from config import (
     APP_SCOPE,
-    DownloadPathNotConfigured,
+    AUDIO_OUTPUT_FORMATS,
+    DOWFLOW_COOKIES_DIR,
     IS_FROZEN,
+    PREVIEWABLE_EXTENSIONS,
     SOURCE_DIR,
     VIDEO_EXTENSIONS,
+    DownloadPathNotConfigured,
     get_data_root,
     get_download_path,
     get_runtime_build_id,
     has_configured_download_path,
     set_download_path,
-    PREVIEWABLE_EXTENSIONS,
-    AUDIO_OUTPUT_FORMATS,
-    DOWFLOW_COOKIES_DIR,
 )
-from utils import has_ffmpeg, is_http_url
-from playlist import download_media
-from logger import get_logger
-from jobs import start_download_job, get_job, list_jobs
 from database import download_stats
+from folder_picker import select_cookie_file, select_download_folder
+from jobs import get_job, list_jobs, start_download_job
+from logger import get_logger
+from playlist import download_media
+from utils import has_ffmpeg, is_http_url
+
 if not IS_FROZEN or APP_SCOPE in {"all", "music"}:
     music = importlib.import_module("music")
 
@@ -125,6 +136,21 @@ def cache_static_assets(response):
     return response
 
 
+@app.after_request
+def allow_only_local_frames(response):
+    """Keep the loopback pages embeddable by Liner, not by public websites.
+
+    Liner loads its renderer from disk (``file:``) and embeds the DowFlow
+    pages in an iframe.  Restrict framing to that local shell and loopback
+    previews so a public page cannot clickjack the downloader.
+    """
+    if response.mimetype == "text/html":
+        response.headers["Content-Security-Policy"] = (
+            "frame-ancestors 'self' file: http://localhost:* http://127.0.0.1:*"
+        )
+    return response
+
+
 @app.before_request
 def require_electron_desktop_token():
     """Require the per-launch secret only when Electron starts this backend."""
@@ -150,6 +176,21 @@ def _download_folder(*, create: bool = True) -> Path:
     if create:
         folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def _central_mode() -> bool:
+    """True when the local server mounts this app as the unified entry point.
+
+    A scoped edition keeps its own export guard, but the central server is the
+    one Liner starts: it has to serve the menu, Video and Films pages from the
+    same Flask application instead of a second copy of their code.
+    """
+    return bool(current_app.config.get("DOWFLOW_CENTRAL_MODE"))
+
+
+def _visible_scope() -> str:
+    """The categories the rendered pages may offer in this process."""
+    return "all" if _central_mode() else APP_SCOPE
 
 
 def _scope_allows_path(scope: str, path: str) -> bool:
@@ -189,7 +230,7 @@ def _scope_allows_path(scope: str, path: str) -> bool:
 
 @app.before_request
 def enforce_export_scope():
-    if IS_FROZEN and not _scope_allows_path(APP_SCOPE, request.path):
+    if IS_FROZEN and not _central_mode() and not _scope_allows_path(APP_SCOPE, request.path):
         abort(404)
 
 
@@ -213,22 +254,24 @@ if DEBUG_MODE:
 @app.route("/")
 def index():
     """Main menu, or the direct entry point for a scoped executable."""
-    if IS_FROZEN and APP_SCOPE != "all":
+    central = _central_mode()
+    if IS_FROZEN and APP_SCOPE != "all" and not central:
         target = {
             "video": "/video",
             "film": "/film",
             "anime": "/anime",
         }.get(APP_SCOPE)
         if target is None:
-            # The Music edition is the Liner desktop app and its bundled
-            # backend only exposes the API, so there is no page at "/".
-            # Redirecting to "/" itself used to answer 302 forever.
+            # The standalone Music edition is the Liner desktop app and its
+            # bundled backend only exposes the API, so there is no page at
+            # "/".  The central server Liner starts is different: it embeds
+            # this menu, so it must render instead of redirecting forever.
             abort(404)
         return redirect(target)
     return render_template(
         "menu.html",
         has_ffmpeg=has_ffmpeg(),
-        app_scope=APP_SCOPE,
+        app_scope=_visible_scope(),
         is_frozen=IS_FROZEN,
     )
 
@@ -372,7 +415,7 @@ def video_page():
     return render_template(
         "download.html",
         has_ffmpeg=has_ffmpeg(),
-        app_scope=APP_SCOPE,
+        app_scope=_visible_scope(),
         is_frozen=IS_FROZEN,
     )
 
@@ -390,7 +433,7 @@ def film_page():
     return render_template(
         "film.html",
         has_ffmpeg=has_ffmpeg(),
-        app_scope=APP_SCOPE,
+        app_scope=_visible_scope(),
         stack=stack,
     )
 
@@ -408,54 +451,23 @@ def coming_soon_page():
         label=label,
         description=description,
         has_ffmpeg=has_ffmpeg(),
-        app_scope=APP_SCOPE,
+        app_scope=_visible_scope(),
     )
 
 
 def _liner_launcher_spec() -> tuple[list[str], Path] | None:
-    """Return the command that opens the DowFlow Music (Liner) desktop app."""
-    if IS_FROZEN:
-        # The Music edition installs Liner next to the other editions, inside
-        # the same %LOCALAPPDATA%\DowFlow folder.
-        executable = Path(sys.executable).resolve()
-        # The menu edition lives in <root>\menu, while every submenu lives in
-        # <root>\submenus\<edition>. One parent is not enough from the menu:
-        # it used to look in <root>\menu\submenus\music and never found the
-        # Music edition the user had installed next to it.
-        for candidate in (
-            executable.parent / "dowflow-music.exe",
-            executable.parent / "submenus" / "music" / "dowflow-music.exe",
-            executable.parent.parent / "submenus" / "music" / "dowflow-music.exe",
-        ):
-            if candidate.is_file():
-                return [str(candidate)], candidate.parent
-        return None
-    app_dir = SOURCE_DIR / "desktop" / "liner"
-    if not (app_dir / "package.json").is_file():
-        return None
-    # start.bat music packages the current sources into release-build. That
-    # local build keeps its own Electron profile, like start.bat music itself,
-    # so the installed edition can never wipe its playlists or library.
-    from launcher import liner_profile_directory
+    """Return the command that opens the DowFlow Music (Liner) desktop app.
 
-    packaged = app_dir / "release-build" / "win-unpacked" / "dowflow-music.exe"
-    if packaged.is_file():
-        profile = liner_profile_directory(SOURCE_DIR)
-        return [str(packaged), f"--user-data-dir={profile}"], app_dir
-    if not (app_dir / "dist-electron" / "main.js").is_file():
-        return None
-    if not (app_dir / "dist" / "index.html").is_file():
-        return None
-    electron_name = "electron.exe" if os.name == "nt" else "electron"
-    electron_binary = app_dir / "node_modules" / "electron" / "dist" / electron_name
-    if not electron_binary.is_file():
-        return None
-    # The source run keeps its own Electron profile, like the locally built
-    # Music app: the installed edition must never share its playlists.
-    from launcher import liner_profile_directory
+    The lookup lives in ``launcher.py`` because the Music handover runs in the
+    native window process, after this server has stopped.
+    """
+    from launcher import liner_launcher_spec
 
-    profile = liner_profile_directory(app_dir.parent.parent)
-    return [str(electron_binary), str(app_dir), f"--user-data-dir={profile}"], app_dir
+    return liner_launcher_spec(
+        frozen=IS_FROZEN,
+        executable=Path(sys.executable).resolve(),
+        source_dir=SOURCE_DIR,
+    )
 
 
 @app.post("/api/music/open")
@@ -474,7 +486,7 @@ def open_music_desktop_app():
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0
         )
     try:
-        subprocess.Popen(
+        process = subprocess.Popen(
             command,
             cwd=str(working_dir),
             stdin=subprocess.DEVNULL,
@@ -486,6 +498,23 @@ def open_music_desktop_app():
     except OSError as exc:
         log.warning("Unable to open DowFlow Music: %s", exc)
         return jsonify({"success": False, "error": str(exc)}), 500
+    # Popen only proves the executable exists: a missing DLL or a broken
+    # install exits at once.  The menu closes itself after this success, so a
+    # crash here would leave the user with no window at all.  A launch that
+    # hands off to an already-running instance exits with code 0: that is a
+    # successful handover too.
+    try:
+        exit_code = process.wait(timeout=0.75)
+    except subprocess.TimeoutExpired:
+        return jsonify({"success": True})
+    if exit_code != 0:
+        log.warning("DowFlow Music stopped while starting (code %s)", exit_code)
+        return jsonify(
+            {
+                "success": False,
+                "error": "DowFlow Music stopped while starting. Try again.",
+            }
+        ), 500
     return jsonify({"success": True})
 
 

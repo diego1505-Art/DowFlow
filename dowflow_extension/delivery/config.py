@@ -209,7 +209,6 @@ def _as_profile(value: Any, default: str = "balanced") -> str:
         "rapid": "fast",
         "equilibre": "balanced",
         "équilibré": "balanced",
-        "equilibre": "balanced",
         "complet": "complete",
         "full": "complete",
     }

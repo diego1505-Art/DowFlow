@@ -15,7 +15,6 @@ from dowflow_extension.sources.providers import (
     RealDebridProvider,
 )
 
-
 HEX = "0123456789abcdef0123456789abcdef01234567"
 MAGNET = f"magnet:?xt=urn:btih:{HEX.upper()}&dn=Contract+Test"
 

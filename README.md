@@ -180,7 +180,7 @@ The manager owns the processes it starts, refuses to stop an external process it
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **540 passed, 1 skipped**. Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
+The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **578 passed, 1 skipped**. The Liner shell keeps its own Vitest suite: `cd desktop/liner && pnpm test` (**1076 passed, 1 skipped**). Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
 
 ## Windows build and installers
 

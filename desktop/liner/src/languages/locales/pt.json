@@ -53,6 +53,9 @@
       "library": "Biblioteca",
       "settings": "Configurações"
     },
+    "dowflow": {
+      "back_to_menu": "Voltar ao menu"
+    },
     "minimize": "Minimizar",
     "exitFullscreen": "Sair da tela cheia",
     "restore": "Restaurar",

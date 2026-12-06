@@ -3,32 +3,32 @@ import os
 import re
 import shutil
 import time
-from typing import Any, Callable
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 
 import yt_dlp
 
 from config import (
-    VIDEO_EXTENSIONS,
     AUDIO_EXTENSIONS,
-    VIDEO_OUTPUT_FORMATS,
     AUDIO_OUTPUT_FORMATS,
-    VIDEO_QUALITIES,
-    LANGUAGES,
-    YOUTUBE_COOKIES_FILE,
-    LINER_COOKIES_DIR,
-    DOWFLOW_COOKIES_DIR,
     CONNECTIONS_OVERRIDE,
+    DOWFLOW_COOKIES_DIR,
+    LANGUAGES,
+    LINER_COOKIES_DIR,
+    VIDEO_EXTENSIONS,
+    VIDEO_OUTPUT_FORMATS,
+    VIDEO_QUALITIES,
+    YOUTUBE_COOKIES_FILE,
+    detect_language_from_url,
     get_download_path,
     normalize_language,
-    detect_language_from_url,
 )
-from utils import _resolve_ffmpeg_dir, pick_connection_tier, pick_proxy, yt_dlp_runtime_options
-from logger import get_logger
-from database import download_start, download_finish
+from database import download_finish, download_start
 from downloader.strategy_selector import MediaInfo, StrategySelector
+from logger import get_logger
+from utils import _resolve_ffmpeg_dir, pick_connection_tier, pick_proxy, yt_dlp_runtime_options
 
 log = get_logger("playlist")
 
@@ -48,6 +48,16 @@ _LEGACY_QUALITY_MAP = {
 }
 
 _ADAPTIVE_QUALITY_ORDER = ["4320p", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p"]
+# One step was not enough: a 4K stream can fall to 1440p and still need far
+# longer than its threshold.  Let each pre-transfer check continue downwards
+# until the projected duration fits (or the lowest tier is reached).
+_MAX_ADAPTIVE_DOWNGRADES = len(_ADAPTIVE_QUALITY_ORDER) - 1
+# At a low measured speed, starting at the absolute best rendition downloads a
+# file that is many times larger than the line can deliver comfortably.  "Auto
+# max" therefore starts at 720p below this speed; the user can still pick a
+# fixed 1080p/4K quality explicitly.
+_SLOW_LINK_MBPS = 5.0
+_SLOW_LINK_AUTO_QUALITY = "720p"
 _ADAPTIVE_TIME_THRESHOLDS = {
     "4320p": 180,  # 3 min
     "2160p": 300,  # 5 min
@@ -95,10 +105,22 @@ def _friendly_cookie_error(error: Exception) -> str | None:
     return None
 
 
+def _is_youtube_url(url: str) -> bool:
+    """True for youtube.com, its subdomains, and youtu.be links."""
+    host = (urlparse(url).hostname or "").lower()
+    return host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")
+
+
+def _is_youtube_live_url(url: str) -> bool:
+    """True for YouTube's /live/ pages, whose formats are HLS (not aria2c)."""
+    path = urlparse(url).path.lower()
+    return _is_youtube_url(url) and (path == "/live" or path.startswith("/live/"))
+
+
 def _resolve_cookie_file(url: str | None = None) -> str | None:
     """Find a Netscape cookie export for the requested site, without mixing sessions."""
     host = (urlparse(url).hostname or "").lower() if url else "youtube.com"
-    if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
+    if _is_youtube_url(url or "https://youtube.com"):
         site_names = ("youtube_cookies.txt", "youtube.com_cookies.txt")
         env_name = "DOWFLOW_YOUTUBE_COOKIES"
     elif host == "instagram.com" or host.endswith(".instagram.com"):
@@ -399,13 +421,38 @@ def _progress_resolution(progress: dict[str, Any]) -> int:
     return min(values) if values else 0
 
 
+def _adaptive_quality_event(
+    quality_from: str,
+    quality_to: str,
+    note: str,
+    *,
+    eta: float | None = None,
+    threshold: int | None = None,
+) -> dict[str, Any]:
+    """Build the single event shape consumed by jobs.py and the download UI."""
+    event: dict[str, Any] = {
+        "status": "adaptive_quality",
+        "quality_from": quality_from,
+        "quality_to": quality_to,
+        "quality_changed": True,
+        "quality_used": quality_to,
+        "adaptive_note": note,
+    }
+    if eta is not None:
+        event["adaptive_eta_seconds"] = int(eta)
+    if threshold is not None:
+        event["adaptive_threshold_seconds"] = threshold
+    return event
+
+
 def _make_adaptive_watch_hook(user_hook: Callable[[dict[str, Any]], None] | None = None) -> Callable[[dict[str, Any]], None]:
     """Lower the quality before the transfer, never in the middle of it.
 
     The speed measured at startup projects how long the selected stream would
     take. When that projection exceeds the tier's threshold, the download is
-    restarted at the next lower quality while almost nothing has been written,
-    so the progress never drops back to zero after a visible download.
+    restarted at the next lower quality while almost nothing has been written.
+    The caller repeats this check on the next attempt, so a slow connection can
+    step down more than once before the real transfer starts.
     """
     state: dict[str, Any] = {"decided": False}
 
@@ -444,16 +491,15 @@ def _make_adaptive_watch_hook(user_hook: Callable[[dict[str, Any]], None] | None
             f"at {speed_mbps:.1f} Mbps; lowered before the transfer."
         )
         if user_hook is not None:
-            user_hook({
-                "status": "adaptive_quality",
-                "quality_from": tier,
-                "quality_to": next_quality,
-                "quality_changed": True,
-                "quality_used": next_quality,
-                "adaptive_note": note,
-                "adaptive_eta_seconds": int(eta),
-                "adaptive_threshold_seconds": threshold,
-            })
+            user_hook(
+                _adaptive_quality_event(
+                    tier,
+                    next_quality,
+                    note,
+                    eta=eta,
+                    threshold=threshold,
+                )
+            )
         raise _AdaptiveDowngrade(
             next_quality,
             note,
@@ -462,8 +508,22 @@ def _make_adaptive_watch_hook(user_hook: Callable[[dict[str, Any]], None] | None
     return hook
 
 
+def _is_aria2c_failure(error: Exception) -> bool:
+    """True only for an external-downloader failure, not an extraction/auth error."""
+    text = str(error).lower()
+    return "aria2c" in text and (
+        "exited with code" in text or "external downloader" in text or "aria2c failed" in text
+    )
+
+
 def _cleanup_partial_files(output_path: str, before_files: set[str]) -> None:
-    """Remove partial files from an abandoned attempt (quality downgrade)."""
+    """Remove every file created by an abandoned attempt (quality downgrade).
+
+    aria2c can leave a partially written final container, not only a .part
+    sidecar. Removing only known sidecar suffixes lets the native fallback
+    resume or keep that corrupt file; every new file belongs to the failed
+    attempt, so drop them all while preserving what existed before it.
+    """
     try:
         names = os.listdir(output_path)
     except OSError:
@@ -471,11 +531,13 @@ def _cleanup_partial_files(output_path: str, before_files: set[str]) -> None:
     for name in names:
         if name in before_files:
             continue
-        if name.lower().endswith((".part", ".ytdl", ".frag")):
-            try:
-                os.remove(os.path.join(output_path, name))
-            except OSError:
-                pass
+        candidate = os.path.join(output_path, name)
+        if not os.path.isfile(candidate):
+            continue
+        try:
+            os.remove(candidate)
+        except OSError:
+            pass
 
 
 def _build_video_format_string(
@@ -795,7 +857,7 @@ def download_media(
             )
         except Exception as e:
             try:
-                from yt_dlp.utils import UnsupportedError, ExtractorError
+                from yt_dlp.utils import ExtractorError, UnsupportedError
                 is_unsupported = isinstance(e, (UnsupportedError, ExtractorError))
             except ImportError:
                 is_unsupported = False
@@ -912,7 +974,9 @@ def _slugify_filename(value: str) -> str:
     return name or "media"
 
 
-def _extract_info_with_cookie_retry(url: str, ydl_opts: dict[str, Any]) -> dict[str, Any]:
+def _extract_info_with_cookie_retry(
+    url: str, ydl_opts: dict[str, Any], download: bool = True
+) -> dict[str, Any]:
     """Call extract_info and retry with cookies (file or Chrome) if access is blocked."""
     ydl_class = yt_dlp.YoutubeDL
     if ydl_opts.get("writesubtitles") or ydl_opts.get("writeautomaticsub"):
@@ -931,7 +995,7 @@ def _extract_info_with_cookie_retry(url: str, ydl_opts: dict[str, Any]) -> dict[
 
     try:
         with ydl_class(ydl_opts) as ydl:  # pyright: ignore[reportArgumentType]
-            return ydl.extract_info(url, download=True)
+            return ydl.extract_info(url, download=download)
     except Exception as e:
         if not _needs_session(e):
             raise
@@ -943,7 +1007,7 @@ def _extract_info_with_cookie_retry(url: str, ydl_opts: dict[str, Any]) -> dict[
         )
         retry_opts = _cookie_retry_options(ydl_opts, cookie_file)
         with ydl_class(retry_opts) as ydl:  # pyright: ignore[reportArgumentType]
-            return ydl.extract_info(url, download=True)
+            return ydl.extract_info(url, download=download)
 
 
 def _flush_download_logs() -> None:
@@ -1033,9 +1097,40 @@ def _ydlp_download(
     media_info = MediaInfo.infer_from_url(url)
     strategy = StrategySelector(fragment_connections=connection_tier).choose(media_info)
     strategy_options = strategy.yt_dlp_options()
-    monitor_adaptive = bool(adaptive_quality and download_type == "video" and quality == "best")
+    aria2c_path = shutil.which("aria2c")
+    # A direct URL has one format, so there is no lower rendition to switch to.
+    monitor_adaptive = bool(
+        adaptive_quality
+        and download_type == "video"
+        and quality == "best"
+        and strategy.name != "yt-dlp-mono"
+    )
+    measured_speed = get_measured_speed_mbps()
+    start_quality = quality
+    auto_quality_note: str | None = None
+    if monitor_adaptive and 0 < measured_speed < _SLOW_LINK_MBPS:
+        start_quality = _SLOW_LINK_AUTO_QUALITY
+        auto_quality_note = (
+            f"Auto max: {start_quality} chosen for the measured "
+            f"{measured_speed:.1f} Mbps connection."
+        )
+    # aria2c splits a direct file or a fixed-quality YouTube stream across
+    # connections when the server throttles each one.  Other sites keep their
+    # native strategy: a manifest may use a protocol aria2c cannot handle, and
+    # "Fast mode" must not be displayed when it is not actually used.
+    is_youtube = _is_youtube_url(url)
+    is_youtube_live = _is_youtube_live_url(url)
+    use_turbo = bool(aria2c_path) and download_type == "video" and (
+        strategy.name == "yt-dlp-mono"
+        or (
+            is_youtube
+            and not is_youtube_live
+            and (not monitor_adaptive or start_quality != quality)
+        )
+    )
+    aria_connections = min(max(1, connection_tier), 16) if use_turbo else 0
 
-    def build_ydl_opts(quality_key: str) -> dict[str, Any]:
+    def build_ydl_opts(quality_key: str, force_native: bool = False) -> dict[str, Any]:
         """Build yt-dlp options for a quality level, rebuilding them on each retry."""
         if download_type == "audio":
             format_str = _build_audio_format_string(audio_format)
@@ -1089,19 +1184,87 @@ def _ydlp_download(
         if ffmpeg_dir:
             opts["ffmpeg_location"] = ffmpeg_dir
 
+        if use_turbo and not force_native:
+            opts["external_downloader"] = "aria2c"
+            turbo_args = [
+                f"--max-connection-per-server={aria_connections}",
+                f"--split={aria_connections}",
+                "--min-split-size=1M",
+                f"--max-concurrent-downloads={aria_connections}",
+                "--optimize-concurrent-downloads=true",
+                "--file-allocation=none",
+                "--disk-cache=64M",
+                "--continue=true",
+                "--connect-timeout=10",
+                "--timeout=30",
+                "--max-tries=10",
+                "--retry-wait=2",
+                # Do not let a global aria2.conf change the proxy/split policy.
+                "--no-conf=true",
+                "--http-accept-gzip=false",
+                "--enable-http-keep-alive=true",
+            ]
+            if proxy_url:
+                turbo_args.append(f"--all-proxy={proxy_url}")
+            opts["external_downloader_args"] = turbo_args
+
         return opts
 
-    requested_quality = quality
-    current_quality = quality
-    quality_changed = False
-    adaptive_note: str | None = None
+    # A live/premiere YouTube URL uses HLS, which aria2c cannot download; check
+    # the extractor's live status before claiming turbo, for both fixed quality
+    # and the slow-link Auto max path.
+    if use_turbo and is_youtube:
+        try:
+            preview_info = _extract_info_with_cookie_retry(
+                url, build_ydl_opts(start_quality), download=False
+            )
+        except Exception as error:
+            log.warning("[turbo] live check skipped (%s); using fast mode", error)
+        else:
+            if preview_info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
+                use_turbo = False
+                log.info("[turbo] live stream detected; keeping the native downloader")
 
-    if strategy.name == "yt-dlp-fragments":
+    # aria2c gives no byte progress, so the adaptive hook cannot watch it.  On
+    # the slow-link 720p start, make that explicit instead of implying that the
+    # transfer can step down again.
+    if use_turbo and monitor_adaptive:
+        monitor_adaptive = False
+        if auto_quality_note:
+            auto_quality_note = (
+                f"{auto_quality_note} Fast mode: adaptive step-down is off."
+            )
+
+    requested_quality = quality
+    current_quality = start_quality
+    quality_changed = start_quality != quality
+    adaptive_note: str | None = auto_quality_note
+
+    if use_turbo:
+        log.info("[turbo] aria2c active (up to x%d connections)", aria_connections)
+    elif strategy.name == "yt-dlp-fragments":
         log.info("[strategy] native yt-dlp fragments active (x%d)", connection_tier)
     else:
         log.info("[strategy] native yt-dlp mono-connection active for direct media")
 
     before_files = set(os.listdir(output_path))
+    if auto_quality_note and progress_hook is not None:
+        progress_hook(
+            _adaptive_quality_event(
+                requested_quality,
+                start_quality,
+                auto_quality_note,
+            )
+        )
+    if use_turbo and progress_hook is not None:
+        turbo_message = f"Fast mode (aria2c x{aria_connections}): progress appears at the end."
+        if auto_quality_note and measured_speed > 0:
+            turbo_message = (
+                f"Fast mode (aria2c x{aria_connections}): {start_quality} "
+                f"selected for the measured {measured_speed:.1f} Mbps link; "
+                "progress appears at the end."
+            )
+        progress_hook({"status": "turbo", "message": turbo_message})
 
     try:
         log.info("yt-dlp — URL: %s", url)
@@ -1120,16 +1283,20 @@ def _ydlp_download(
         # Start at the highest quality. Adaptive mode monitors throughput for
         # 10 seconds and retries at a lower quality if the ETA is too long.
         downgrades = 0
+        force_native = False
         while True:
-            ydl_opts = build_ydl_opts(current_quality)
+            ydl_opts = build_ydl_opts(current_quality, force_native=force_native)
             hooks: list[Callable[[dict[str, Any]], None]] = [
                 _make_download_progress_log_hook()
             ]
-            if progress_hook is not None:
+            # Each attempt may step down once, before writing bytes, until the
+            # projected duration fits or the lowest quality is reached.  The
+            # adaptive wrapper forwards normal progress to the job hook and
+            # adds the quality event, so the job sees both.
+            if monitor_adaptive and downgrades < _MAX_ADAPTIVE_DOWNGRADES:
+                hooks.append(_make_adaptive_watch_hook(progress_hook))
+            elif progress_hook is not None:
                 hooks.append(progress_hook)
-            # One single pre-transfer adjustment: a download never restarts twice.
-            if monitor_adaptive and downgrades == 0:
-                hooks.append(_make_adaptive_watch_hook())
             if hooks:
                 ydl_opts["progress_hooks"] = hooks
 
@@ -1143,7 +1310,15 @@ def _ydlp_download(
                 quality_changed = True
                 _cleanup_partial_files(output_path, before_files)
                 current_quality = downgrade.quality
-            except Exception:
+            except Exception as error:
+                if use_turbo and not force_native and _is_aria2c_failure(error):
+                    log.warning(
+                        "[fallback] aria2c failed (%s); retrying the native downloader",
+                        error,
+                    )
+                    force_native = True
+                    _cleanup_partial_files(output_path, before_files)
+                    continue
                 raise
 
         created_files = _collect_created_files(output_path, before_files)

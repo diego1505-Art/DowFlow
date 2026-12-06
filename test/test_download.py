@@ -1,10 +1,10 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import playlist
 from launcher import (
@@ -13,6 +13,18 @@ from launcher import (
     _next_available_port,
     _read_appended_runtime_logs,
 )
+
+
+def test_cleanup_partial_files_removes_an_abandoned_final_container() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "existing.mp4").write_bytes(b"keep")
+        (root / "partial.mp4").write_bytes(b"half")
+        (root / "partial.mp4.part").write_bytes(b"part")
+        playlist._cleanup_partial_files(str(root), {"existing.mp4"})
+        assert (root / "existing.mp4").read_bytes() == b"keep"
+        assert not (root / "partial.mp4").exists()
+        assert not (root / "partial.mp4.part").exists()
 
 
 class FakeYoutubeDL:
@@ -231,7 +243,11 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertIn("yt-dlp — Downloaded: sample.mp4", lines[0])
 
     def test_youtube_uses_native_fragments_and_skips_subtitles_by_default(self):
-        with patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL):
+        # Force the no-aria2c path: with aria2c installed, fixed qualities use
+        # turbo.  This test documents the native fallback.
+        with patch.object(playlist.shutil, "which", return_value=None), patch.object(
+            playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL
+        ):
             with tempfile.TemporaryDirectory() as output:
                 result = playlist._ydlp_download(
                     "https://www.youtube.com/shorts/12345678901",
@@ -241,7 +257,7 @@ class DownloadStabilityTests(unittest.TestCase):
                 )
                 self.assertTrue(Path(result["filepath"]).is_file())
 
-        # A fixed quality uses yt-dlp native fragments.
+        # Without aria2c, a fixed quality uses yt-dlp native fragments.
         self.assertEqual(len(FakeYoutubeDL.instances), 1)
         options = FakeYoutubeDL.instances[-1].options
         self.assertNotIn("writesubtitles", options)
@@ -254,20 +270,310 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertEqual(options["fragment_retries"], 10)
         self.assertEqual(options["remote_components"], ["ejs:github"])
 
-    def test_adaptive_download_uses_native_progress_and_retries_lower_quality(self):
-        class AdaptiveYoutubeDL(FakeYoutubeDL):
+    def test_direct_media_uses_aria2_when_available(self):
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://cdn.example.test/video.mp4",
+                output_path=output,
+                quality="best",
+            )
+            self.assertTrue(Path(result["filepath"]).is_file())
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertEqual(options["external_downloader"], "aria2c")
+        self.assertIn("--split=16", options["external_downloader_args"])
+        self.assertIn(
+            "--max-connection-per-server=16", options["external_downloader_args"]
+        )
+        # A direct URL has a single format: no adaptive downgrade loop.
+        self.assertTrue(
+            all(
+                "adaptive" not in getattr(hook, "__qualname__", "")
+                for hook in options.get("progress_hooks", [])
+            )
+        )
+
+    def test_fixed_quality_uses_aria2_when_available(self):
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://www.youtube.com/shorts/12345678901",
+                output_path=output,
+                quality="720p",
+            )
+            self.assertTrue(Path(result["filepath"]).is_file())
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertEqual(options["external_downloader"], "aria2c")
+        self.assertIn("--split=16", options["external_downloader_args"])
+
+    def test_direct_media_falls_back_to_native_when_aria2_fails(self):
+        class TurboFailYoutubeDL(FakeYoutubeDL):
+            def extract_info(self, url, download=True):
+                if self.options.get("external_downloader"):
+                    raise RuntimeError("aria2c exited with code 22")
+                return super().extract_info(url, download)
+
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", TurboFailYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://cdn.example.test/video.mp4",
+                output_path=output,
+                quality="best",
+            )
+            self.assertTrue(Path(result["filepath"]).is_file())
+
+        self.assertEqual(len(TurboFailYoutubeDL.instances), 2)
+        self.assertIn(
+            "external_downloader", TurboFailYoutubeDL.instances[0].options
+        )
+        self.assertNotIn(
+            "external_downloader", TurboFailYoutubeDL.instances[1].options
+        )
+
+    def test_only_explicit_aria2_errors_trigger_the_native_fallback(self):
+        self.assertTrue(
+            playlist._is_aria2c_failure(RuntimeError("aria2c exited with code 22"))
+        )
+        self.assertTrue(
+            playlist._is_aria2c_failure(
+                RuntimeError("external downloader aria2c failed to start")
+            )
+        )
+        self.assertFalse(
+            playlist._is_aria2c_failure(
+                RuntimeError("Sign in to confirm you're not a bot")
+            )
+        )
+        self.assertFalse(
+            playlist._is_aria2c_failure(
+                RuntimeError("No space left on device while writing aria2c output")
+            )
+        )
+
+    def test_turbo_progress_sets_a_job_message(self):
+        import jobs
+
+        job_id = jobs._new_job("https://cdn.example.test/video.mp4")
+        jobs.make_progress_hook(job_id)(
+            {"status": "turbo", "message": "Fast mode (aria2c)"}
+        )
+
+        self.assertEqual(jobs.get_job(job_id)["message"], "Fast mode (aria2c)")
+
+    def test_auto_max_starts_at_720p_on_a_slow_connection(self):
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), patch.object(
+            playlist, "get_measured_speed_mbps", return_value=3.5
+        ), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://www.youtube.com/watch?v=123",
+                output_path=output,
+                quality="best",
+            )
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertEqual(options["format_sort"], ["res:720"])
+        self.assertEqual(options["external_downloader"], "aria2c")
+        self.assertIn("--split=16", options["external_downloader_args"])
+        self.assertEqual(result["quality_used"], "720p")
+        self.assertTrue(result["quality_changed"])
+        self.assertIn("3.5 Mbps", result["adaptive_note"])
+        self.assertIn("Fast mode", result["adaptive_note"])
+
+    def test_youtube_live_keeps_native_downloader(self):
+        # /live/ uses HLS, which aria2c cannot download.  It must not claim
+        # Fast mode; the native downloader and adaptive monitor stay active.
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), patch.object(
+            playlist, "get_measured_speed_mbps", return_value=3.5
+        ), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://www.youtube.com/live/12345678901",
+                output_path=output,
+                quality="best",
+            )
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertNotIn("external_downloader", options)
+        self.assertEqual(result["quality_used"], "720p")
+        self.assertNotIn("Fast mode", result.get("adaptive_note") or "")
+
+    def test_youtube_live_watch_keeps_native_downloader(self):
+        class LiveWatchYoutubeDL(FakeYoutubeDL):
+            def extract_info(self, url, download=True):
+                if not download:
+                    return {"title": "live", "live_status": "is_live"}
+                return super().extract_info(url, download)
+
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", LiveWatchYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), patch.object(
+            playlist, "get_measured_speed_mbps", return_value=3.5
+        ), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://www.youtube.com/watch?v=live123",
+                output_path=output,
+                quality="best",
+            )
+
+        options = LiveWatchYoutubeDL.instances[-1].options
+        self.assertNotIn("external_downloader", options)
+        self.assertEqual(result["quality_used"], "720p")
+        self.assertNotIn("Fast mode", result.get("adaptive_note") or "")
+        # One preview (download=False) to detect the live status, then the
+        # native download itself.
+        self.assertEqual(len(LiveWatchYoutubeDL.instances), 2)
+
+    def test_audio_download_keeps_native_progress(self):
+        events = []
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), tempfile.TemporaryDirectory() as output:
+            result = playlist._ydlp_download(
+                "https://www.youtube.com/watch?v=123",
+                output_path=output,
+                download_type="audio",
+                quality="best",
+                adaptive_quality=False,
+                progress_hook=events.append,
+            )
+            self.assertTrue(Path(result["filepath"]).is_file())
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertNotIn("external_downloader", options)
+        self.assertNotIn("external_downloader_args", options)
+        self.assertEqual(len(options["progress_hooks"]), 2)
+
+    def test_auto_max_720_updates_job_fields(self):
+        import jobs
+
+        job_id = jobs._new_job("https://www.youtube.com/watch?v=123")
+        with patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), patch.object(
+            playlist, "get_measured_speed_mbps", return_value=3.5
+        ), tempfile.TemporaryDirectory() as output:
+            playlist._ydlp_download(
+                "https://www.youtube.com/watch?v=123",
+                output_path=output,
+                quality="best",
+                progress_hook=jobs.make_progress_hook(job_id),
+            )
+
+        job = jobs.get_job(job_id)
+        self.assertTrue(job["quality_changed"])
+        self.assertEqual(job["quality_from"], "best")
+        self.assertEqual(job["quality_to"], "720p")
+        self.assertEqual(job["quality_used"], "720p")
+        self.assertIn("Fast mode", job["adaptive_note"])
+        self.assertIn("Fast mode", job["message"])
+
+    def test_adaptive_quality_updates_job_fields(self):
+        import jobs
+
+        class JobAdaptiveYoutubeDL(FakeYoutubeDL):
             calls = 0
+            heights = (2160, 1440, 1080)
+            totals = (1700, 800, 400)
 
             def extract_info(self, url, download=True):
                 type(self).calls += 1
-                progress_hooks = self.options.get("progress_hooks", [])
-                height = 2160 if type(self).calls == 1 else 1440
+                hooks = self.options.get("progress_hooks", [])
+                index = min(type(self).calls - 1, len(self.heights) - 1)
+                height = self.heights[index]
                 first = {
                     "status": "downloading",
                     "filename": "clip.mp4",
                     "info_dict": {"width": 2560, "height": height},
                     "downloaded_bytes": 0,
-                    "total_bytes": 1700 * 1024 * 1024,
+                    "total_bytes": self.totals[index] * 1024 * 1024,
+                }
+                with patch.object(playlist.log, "info"):
+                    for hook in hooks:
+                        hook(first)
+                output_path = self.options["outtmpl"].replace(
+                    "%(title).200s.%(ext)s", "clip.mp4"
+                )
+                Path(output_path).write_bytes(b"video")
+                return {"title": "clip", "ext": "mp4", "filepath": output_path}
+
+        JobAdaptiveYoutubeDL.calls = 0
+        job_id = jobs._new_job("https://www.youtube.com/watch?v=123")
+        with patch.object(playlist.yt_dlp, "YoutubeDL", JobAdaptiveYoutubeDL), patch.object(
+            playlist, "get_connection_tier", return_value=16
+        ), patch.object(
+            playlist, "get_measured_speed_mbps", return_value=10.0
+        ), tempfile.TemporaryDirectory() as output:
+            playlist._ydlp_download(
+                "https://www.youtube.com/watch?v=123",
+                output_path=output,
+                quality="best",
+                progress_hook=jobs.make_progress_hook(job_id),
+            )
+
+        job = jobs.get_job(job_id)
+        self.assertTrue(job["quality_changed"])
+        self.assertEqual(job["quality_from"], "1440p")
+        self.assertEqual(job["quality_to"], "1080p")
+        self.assertEqual(job["quality_used"], "1080p")
+        self.assertIn("1440p -> 1080p", job["adaptive_note"])
+
+    def test_adaptive_download_steps_down_more_than_once_before_transfer(self):
+        events = []
+
+        class AdaptiveYoutubeDL(FakeYoutubeDL):
+            calls = 0
+            heights = (2160, 1440, 1080)
+            totals = (1700, 800, 400)
+
+            def extract_info(self, url, download=True):
+                type(self).calls += 1
+                progress_hooks = self.options.get("progress_hooks", [])
+                index = min(type(self).calls - 1, len(self.heights) - 1)
+                height = self.heights[index]
+                first = {
+                    "status": "downloading",
+                    "filename": "clip.mp4",
+                    "info_dict": {"width": 2560, "height": height},
+                    "downloaded_bytes": 0,
+                    "total_bytes": self.totals[index] * 1024 * 1024,
                 }
                 with patch.object(playlist.log, "info"):
                     # The decision happens on the first progress event, before
@@ -281,26 +587,39 @@ class DownloadStabilityTests(unittest.TestCase):
         AdaptiveYoutubeDL.calls = 0
         with patch.object(playlist.yt_dlp, "YoutubeDL", AdaptiveYoutubeDL), patch.object(
             playlist, "get_connection_tier", return_value=16
-        ), patch.object(playlist, "get_measured_speed_mbps", return_value=1.0):
+        ), patch.object(playlist, "get_measured_speed_mbps", return_value=10.0):
             with tempfile.TemporaryDirectory() as output:
                 result = playlist._ydlp_download(
                     "https://www.youtube.com/watch?v=123",
                     output_path=output,
                     quality="best",
+                    progress_hook=events.append,
                 )
 
+        # The production job hook receives both normal progress and every
+        # adaptive quality change, not only the final result.
+        adaptive_events = [
+            event for event in events if event.get("status") == "adaptive_quality"
+        ]
+        self.assertEqual(
+            [(event["quality_from"], event["quality_to"]) for event in adaptive_events],
+            [("2160p", "1440p"), ("1440p", "1080p")],
+        )
+
+        # 10 Mbps: 2160p needs ~1360 s (>300), 1440p ~640 s (>600), then
+        # 1080p needs ~320 s (<900), so the transfer starts only at 1080p.
         self.assertTrue(result["quality_changed"])
-        self.assertEqual(result["quality_used"], "1440p")
-        self.assertEqual(len(AdaptiveYoutubeDL.instances), 2)
+        self.assertEqual(result["quality_used"], "1080p")
+        self.assertEqual(len(AdaptiveYoutubeDL.instances), 3)
         self.assertNotIn("external_downloader", AdaptiveYoutubeDL.instances[0].options)
         self.assertEqual(
             AdaptiveYoutubeDL.instances[0].options["concurrent_fragment_downloads"], 16
         )
         self.assertEqual(
-            AdaptiveYoutubeDL.instances[1].options["concurrent_fragment_downloads"], 16
+            AdaptiveYoutubeDL.instances[1].options["format_sort"], ["res:1440"]
         )
         self.assertEqual(
-            AdaptiveYoutubeDL.instances[1].options["format_sort"], ["res:1440"]
+            AdaptiveYoutubeDL.instances[2].options["format_sort"], ["res:1080"]
         )
 
     def test_auto_subtitles_only_request_french(self):
@@ -342,15 +661,19 @@ class DownloadStabilityTests(unittest.TestCase):
                     )
                     self.assertTrue(Path(result["filepath"]).is_file())
 
-        # Pas d'analyse adaptative car quality="240p" (pas "best")
-        # First attempt without cookies, then retry with cookies.
-        self.assertEqual(len(BotCheckYoutubeDL.instances), 2)
+        # The live preflight and the download each retry without cookies, then
+        # with the exported cookie file.
+        self.assertEqual(len(BotCheckYoutubeDL.instances), 4)
         first_options = BotCheckYoutubeDL.instances[0].options
         self.assertNotIn("cookiesfrombrowser", first_options)
         self.assertNotIn("cookiefile", first_options)
         retry_options = BotCheckYoutubeDL.instances[1].options
         self.assertEqual(retry_options["cookiefile"], str(cookie_file))
         self.assertNotIn("cookiesfrombrowser", retry_options)
+        self.assertNotIn("cookiefile", BotCheckYoutubeDL.instances[2].options)
+        self.assertEqual(
+            BotCheckYoutubeDL.instances[3].options["cookiefile"], str(cookie_file)
+        )
 
     def test_resolve_cookie_file_selects_site_specific_exports(self):
         with tempfile.TemporaryDirectory() as output:
@@ -434,15 +757,20 @@ class DownloadStabilityTests(unittest.TestCase):
                                 quality="240p",
                             )
 
-        # Two attempts: no cookies, then Chrome cookies.
-        self.assertEqual(len(BotCheckLockedChromeYoutubeDL.instances), 2)
-        self.assertNotIn(
-            "cookiesfrombrowser", BotCheckLockedChromeYoutubeDL.instances[0].options
-        )
-        self.assertEqual(
-            BotCheckLockedChromeYoutubeDL.instances[1].options["cookiesfrombrowser"],
-            ("chrome",),
-        )
+        # The live preflight and the download each try no cookies, then Chrome.
+        self.assertEqual(len(BotCheckLockedChromeYoutubeDL.instances), 4)
+        for index in (0, 2):
+            self.assertNotIn(
+                "cookiesfrombrowser",
+                BotCheckLockedChromeYoutubeDL.instances[index].options,
+            )
+        for index in (1, 3):
+            self.assertEqual(
+                BotCheckLockedChromeYoutubeDL.instances[index].options[
+                    "cookiesfrombrowser"
+                ],
+                ("chrome",),
+            )
 
     def test_instagram_access_denied_retries_with_cookies(self):
         class InstagramAccessDeniedDL(FakeYoutubeDL):
@@ -500,6 +828,8 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertIn("do not share or publish it", message)
 
     def test_other_sites_use_native_fragments(self):
+        # aria2c is installed in this environment, but non-YouTube manifests
+        # must keep the native fragment strategy so "Fast mode" is truthful.
         with patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL):
             with patch.object(playlist, "get_connection_tier", return_value=32):
                 with tempfile.TemporaryDirectory() as output:
@@ -671,7 +1001,11 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertEqual(FakeYoutubeDL.instances[0].options["format_sort"], ["res:720"])
 
     def test_adaptive_quality_attaches_watch_hook_only_when_enabled(self):
-        with patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL):
+        with patch.object(playlist.shutil, "which", return_value=None), patch.object(
+            playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL
+        ), patch.object(
+            playlist, "get_measured_speed_mbps", return_value=0.0
+        ):
             with tempfile.TemporaryDirectory() as output:
                 # Enabled by default: attach a monitoring hook.
                 playlist._ydlp_download(
@@ -694,8 +1028,10 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertEqual(len(disabled_hooks), 1)
         self.assertIn("_make_download_progress_log_hook", disabled_hooks[0].__qualname__)
 
-    def test_async_progress_hook_uses_native_downloader_when_adaptation_is_disabled(self):
-        with patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL):
+    def test_async_progress_hook_keeps_native_progress_when_aria2c_is_unavailable(self):
+        with patch.object(playlist.shutil, "which", return_value=None), patch.object(
+            playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL
+        ):
             with tempfile.TemporaryDirectory() as output:
                 playlist._ydlp_download(
                     "https://www.youtube.com/shorts/12345678901",

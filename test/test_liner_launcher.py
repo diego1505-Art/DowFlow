@@ -1,13 +1,15 @@
 """Tests for the DowFlow Music (Liner) launcher lookup in an installed build."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import os
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import app
 import launcher
@@ -59,6 +61,41 @@ class LinerLauncherTests(unittest.TestCase):
             executable.write_text("exe", encoding="utf-8")
 
             self.assertIsNone(self._spec_for(executable))
+
+
+class MusicHandoverTests(unittest.TestCase):
+    """The menu only closes itself when Liner actually took over."""
+
+    def _post(self, process):
+        with (
+            mock.patch.object(
+                app,
+                "_liner_launcher_spec",
+                return_value=(["dowflow-music.exe"], Path.cwd()),
+            ),
+            mock.patch.object(app.subprocess, "Popen", return_value=process),
+        ):
+            return app.app.test_client().post("/api/music/open")
+
+    def test_a_liner_that_crashes_keeps_the_menu_open(self) -> None:
+        class Process:
+            def wait(self, timeout=None):
+                return 1
+
+        response = self._post(Process())
+
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(response.get_json()["success"])
+
+    def test_a_running_liner_completes_the_handover(self) -> None:
+        class Process:
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired("dowflow-music.exe", timeout)
+
+        response = self._post(Process())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["success"])
 
 
     def test_source_mode_prefers_the_fresh_build(self) -> None:
@@ -128,6 +165,18 @@ class MusicBuildFreshnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = self._tree(folder, source_age=600, build_age=0)
             self.assertTrue(launcher.liner_build_is_current(root))
+
+    def test_a_rebuilt_intermediate_output_does_not_hide_an_old_package(self) -> None:
+        """dist/dist-electron can be newer than the packaged app: ignore them."""
+        with tempfile.TemporaryDirectory() as folder:
+            # Sources are newer than the executable, but an intermediate build
+            # output is newer still: only the packaged app may prove freshness.
+            root = self._tree(folder, source_age=0, build_age=600)
+            intermediate = root / "desktop" / "liner" / "dist-electron"
+            intermediate.mkdir(parents=True, exist_ok=True)
+            (intermediate / "main.js").write_text("built", encoding="utf-8")
+
+            self.assertFalse(launcher.liner_build_is_current(root))
 
 
 if __name__ == "__main__":

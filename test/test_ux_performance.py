@@ -7,12 +7,12 @@ WAStream/LooStream configuration helpers.
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401
 import asyncio
 import json
 import time
 from pathlib import Path
 
+import _bootstrap  # noqa: F401
 from fastapi.testclient import TestClient
 
 from dowflow_extension.app import create_app

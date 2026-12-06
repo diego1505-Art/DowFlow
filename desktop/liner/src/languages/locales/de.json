@@ -53,6 +53,9 @@
       "library": "Mediathek",
       "settings": "Einstellungen"
     },
+    "dowflow": {
+      "back_to_menu": "Zurück zum Menü"
+    },
     "minimize": "Minimieren",
     "exitFullscreen": "Vollbild beenden",
     "restore": "Wiederherstellen",

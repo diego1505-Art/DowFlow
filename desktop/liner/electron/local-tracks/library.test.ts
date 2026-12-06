@@ -95,7 +95,10 @@ describe("LocalTrackLibrary", () => {
       // Windows only lets an unprivileged process create file symlinks when
       // Developer Mode (or SeCreateSymbolicLinkPrivilege) is enabled. Skip with
       // an explicit reason instead of deleting the security test.
-      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+      if (
+        process.platform === "win32" &&
+        (code === "EPERM" || code === "EACCES")
+      ) {
         context.skip(
           "file symlinks need Windows Developer Mode or SeCreateSymbolicLinkPrivilege",
         );

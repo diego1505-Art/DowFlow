@@ -1,6 +1,6 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import unittest
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 from downloader.strategy_selector import (
     MediaInfo,

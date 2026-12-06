@@ -53,6 +53,9 @@
       "library": "Pustaka",
       "settings": "Pengaturan"
     },
+    "dowflow": {
+      "back_to_menu": "Kembali ke menu"
+    },
     "minimize": "Minimalkan",
     "exitFullscreen": "Keluar dari layar penuh",
     "restore": "Pulihkan",

@@ -53,6 +53,9 @@
       "library": "Kitaplık",
       "settings": "Ayarlar"
     },
+    "dowflow": {
+      "back_to_menu": "Menüye dön"
+    },
     "loading": "Yükleniyor",
     "signed_in": "Giriş yapıldı",
     "signed_out": "Çıkış yapıldı",

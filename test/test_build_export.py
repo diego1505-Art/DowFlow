@@ -5,11 +5,12 @@ prepares its folders, its command line and its output directory.
 """
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import build_export
 

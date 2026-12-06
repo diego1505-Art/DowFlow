@@ -1,13 +1,14 @@
 """Tests for the Movies / Series stack: FFmpeg, Comet guard and cache pruning."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import film_service
 

@@ -63,6 +63,9 @@
       "library": "Bibliothèque",
       "settings": "Paramètres"
     },
+    "dowflow": {
+      "back_to_menu": "Retour au menu"
+    },
     "loading": "Chargement",
     "signed_in": "Connecté",
     "signed_out": "Déconnecté",

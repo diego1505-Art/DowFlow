@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
+from . import franime, generic, youtube
 from .base import ExpandResult, SiteProfile
-from . import franime, youtube, generic
 
 _EXPANDERS = [
     franime,

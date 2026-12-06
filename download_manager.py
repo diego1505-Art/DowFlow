@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config import DOWNLOAD_FOLDER, DOWFLOW_COOKIES_DIR, get_data_root, get_download_path
+from config import DOWFLOW_COOKIES_DIR, DOWNLOAD_FOLDER, get_data_root, get_download_path
 
 INDEX_FILENAME = "dowflow_music_index.json"
 STATUS_PRESENT = "present"

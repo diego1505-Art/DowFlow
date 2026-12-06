@@ -7,7 +7,12 @@
  * spawned is ever signalled; an already-running server is attached, never
  * killed.
  */
-import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
+import {
+  spawn,
+  execFile,
+  execFileSync,
+  type ChildProcess,
+} from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -112,8 +117,7 @@ export function resolveLocalServerCommand(options: {
   ].filter((value): value is string => Boolean(value));
   const python =
     candidates.find(
-      (candidate) =>
-        path.isAbsolute(candidate) && fs.existsSync(candidate),
+      (candidate) => path.isAbsolute(candidate) && fs.existsSync(candidate),
     ) ??
     candidates.find((candidate) => !path.isAbsolute(candidate)) ??
     "python";
@@ -206,6 +210,7 @@ export class LocalServerManager {
   private starting: Promise<LocalServerStatus> | null = null;
   private stopping = false;
   private monitor: ReturnType<typeof setInterval> | null = null;
+  private externalWait: ReturnType<typeof setInterval> | null = null;
   private restarts = 0;
   private lastRestartAt = 0;
   private status: LocalServerStatus = {
@@ -221,8 +226,7 @@ export class LocalServerManager {
     this.timeoutMs = options.timeoutMs ?? 45_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.logFile = options.logFile;
-    this.token =
-      process.env[TOKEN_ENV]?.trim() || createDesktopSessionToken();
+    this.token = process.env[TOKEN_ENV]?.trim() || createDesktopSessionToken();
     process.env[TOKEN_ENV] = this.token;
     process.env.DOWFLOW_BACKEND_URL = LOCAL_SERVER_ORIGIN;
   }
@@ -345,6 +349,7 @@ export class LocalServerManager {
 
   private async startOnce(): Promise<LocalServerStatus> {
     this.stopping = false;
+    this.stopExternalWait();
     if (this.child && this.child.exitCode === null) {
       const state = await this.health();
       if (state === "central") {
@@ -367,6 +372,11 @@ export class LocalServerManager {
     if (existing === "central") {
       const verified = await this.verifyExistingBuild();
       if (!verified.ok) {
+        // The standalone DowFlow menu owns this port while it is open. The
+        // Music handover closes that menu, so keep watching: when the port is
+        // released, this Liner starts its own bundled backend instead of
+        // staying on an error screen until the user clicks Réessayer.
+        this.startExternalWait();
         return this.publish(
           "error",
           verified.message ?? "Build id du serveur local non vérifiable.",
@@ -435,7 +445,11 @@ export class LocalServerManager {
     child.once("error", (error) => {
       log?.end();
       if (this.stopping) return;
-      this.publish("error", `Le serveur local n’a pas pu démarrer : ${error.message}`, false);
+      this.publish(
+        "error",
+        `Le serveur local n’a pas pu démarrer : ${error.message}`,
+        false,
+      );
     });
     child.once("exit", (code, signal) => {
       log?.end();
@@ -443,7 +457,11 @@ export class LocalServerManager {
       if (this.stopping) return;
       this.owned = false;
       const detail = signal ? `signal ${signal}` : `code ${code ?? "inconnu"}`;
-      this.publish("error", `Le serveur local s’est arrêté (${detail}).`, false);
+      this.publish(
+        "error",
+        `Le serveur local s’est arrêté (${detail}).`,
+        false,
+      );
       void this.scheduleRestart();
     });
 
@@ -488,6 +506,38 @@ export class LocalServerManager {
     this.monitor = null;
   }
 
+  private startExternalWait(): void {
+    if (this.externalWait) return;
+    this.externalWait = setInterval(() => {
+      if (this.stopping) return;
+      void this.health().then((state) => {
+        if (this.stopping) return;
+        if (state === "down") {
+          this.stopExternalWait();
+          this.restarts = 0;
+          this.lastRestartAt = 0;
+          void this.start();
+          return;
+        }
+        if (state === "foreign") {
+          this.stopExternalWait();
+          this.publish(
+            "error",
+            "Le port 8765 est déjà utilisé par un autre service. DowFlow ne l’a pas arrêté.",
+            false,
+          );
+        }
+      });
+    }, 1_000);
+    this.externalWait.unref?.();
+  }
+
+  private stopExternalWait(): void {
+    if (!this.externalWait) return;
+    clearInterval(this.externalWait);
+    this.externalWait = null;
+  }
+
   private async scheduleRestart(): Promise<void> {
     if (this.stopping) return;
     const now = Date.now();
@@ -511,6 +561,7 @@ export class LocalServerManager {
     this.restarts = 0;
     this.lastRestartAt = 0;
     this.stopMonitor();
+    this.stopExternalWait();
     this.stopping = true;
     await this.stopChild();
     this.stopping = false;
@@ -579,6 +630,7 @@ export class LocalServerManager {
     if (this.stopping) return;
     this.stopping = true;
     this.stopMonitor();
+    this.stopExternalWait();
     if (this.owned) await this.stopChild();
     else {
       this.child = null;
@@ -591,5 +643,4 @@ export class LocalServerManager {
   ownsRunningChild(): boolean {
     return this.owned && Boolean(this.child && this.child.exitCode === null);
   }
-
 }

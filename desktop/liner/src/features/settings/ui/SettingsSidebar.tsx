@@ -21,7 +21,6 @@ interface SettingsSidebarProps<T extends string> {
   icons: Record<T, ComponentType<SettingsNavIconProps>>;
   searchQuery: string;
   onSearchChange: (query: string) => void;
-  onClose: () => void;
 }
 
 export function SettingsSidebar<T extends string>({
@@ -32,7 +31,6 @@ export function SettingsSidebar<T extends string>({
   icons,
   searchQuery,
   onSearchChange,
-  onClose,
 }: SettingsSidebarProps<T>) {
   const { t } = useTranslation();
   const { attach, onScroll, style } = useScrollFade<HTMLElement>();

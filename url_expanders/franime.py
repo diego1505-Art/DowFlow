@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
 
-from .base import ExpandResult, OptionDef, SiteProfile
 from config import LANGUAGES, normalize_language
+
+from .base import ExpandResult, OptionDef, SiteProfile
 
 FRANIME_HOSTS = {"franime.fr"}
 CATALOG_URL = "https://api.franime.fr/api/animes/"
@@ -509,6 +510,7 @@ def _from_playwright(
 ) -> ExpandResult:
     try:
         from playwright.sync_api import sync_playwright
+
         from config import BROWSER_HEADLESS, BROWSER_PROFILE_DIR
     except Exception as exc:
         return ExpandResult(success=False, error=f"Playwright unavailable: {exc}")

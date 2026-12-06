@@ -1,9 +1,9 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 from app import app
 
@@ -72,17 +72,18 @@ class ElectronShellSecurityTests(unittest.TestCase):
         self.assertIn("webSecurity: true", self.main_source)
 
     def test_always_on_top_uses_a_guarded_channel_and_is_exposed(self):
-        self.assertIn(
-            'handleTrusted("window:get-always-on-top"', self.main_source
+        self.assertRegex(
+            self.main_source,
+            r'handleTrusted\(\s*"window:get-always-on-top"',
         )
         self.assertIn('"window:set-always-on-top"', self.main_source)
-        self.assertIn(
-            'ipcRenderer.invoke("window:get-always-on-top")',
+        self.assertRegex(
             self.preload_source,
+            r'ipcRenderer\.invoke\(\s*"window:get-always-on-top"\s*\)',
         )
-        self.assertIn(
-            'ipcRenderer.invoke("window:set-always-on-top", enabled)',
+        self.assertRegex(
             self.preload_source,
+            r'ipcRenderer\.invoke\(\s*"window:set-always-on-top"\s*,\s*enabled\s*\)',
         )
 
     def test_preload_does_not_execute_untrusted_code(self):

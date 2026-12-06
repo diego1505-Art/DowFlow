@@ -125,9 +125,7 @@ export function candidateFromRecord(
   };
 }
 
-async function searchForRecord(
-  hint: LyricsHint,
-): Promise<LrclibRecord | null> {
+async function searchForRecord(hint: LyricsHint): Promise<LrclibRecord | null> {
   const title = hint.title?.trim();
   if (!title) return null;
   const artist = (hint.artist ?? "").trim();

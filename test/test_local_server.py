@@ -148,6 +148,15 @@ def central():
     )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _restore_flask_central_mode():
+    """The central server marks the shared Flask app; do not leak that state."""
+    yield
+    import app as app_module
+
+    app_module.app.config.pop("DOWFLOW_CENTRAL_MODE", None)
+
+
 def _client(server):
     return TestClient(server)
 
@@ -157,7 +166,14 @@ def test_flask_routes_keep_working(central) -> None:
         status = client.get("/api/status")
         assert status.status_code == 200
         assert status.json()["service"] == "DowFlow"
-        assert client.get("/").status_code == 200
+        menu = client.get("/")
+        assert menu.status_code == 200
+        assert '<a class="card available" href="#" data-menu-id="music">' in menu.text
+        csp = menu.headers["Content-Security-Policy"]
+        assert "frame-ancestors" in csp
+        assert "file:" in csp
+        assert "http://127.0.0.1:*" in csp
+        assert "http://localhost:*" in csp
         assert client.get("/video").status_code == 200
 
 

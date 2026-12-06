@@ -24,7 +24,9 @@ describe("track durations", () => {
     const durations = await import("./trackDurations");
 
     durations.requestDurations(["track-a", "track-a"]);
-    await vi.waitFor(() => expect(durations.knownDurationMs("track-a")).toBe(180_000));
+    await vi.waitFor(() =>
+      expect(durations.knownDurationMs("track-a")).toBe(180_000),
+    );
     expect(resolveSnapshot).toHaveBeenCalledTimes(1);
 
     durations.requestDurations(["track-a"]);
@@ -47,7 +49,9 @@ describe("track durations", () => {
       durationMs: 0,
       playCount: 0,
     });
-    expect(playlists.getLocalPlaylist(created.id)?.tracks[0].durationMs).toBe(0);
+    expect(playlists.getLocalPlaylist(created.id)?.tracks[0].durationMs).toBe(
+      0,
+    );
 
     durations.requestDurations(["track-a"]);
 

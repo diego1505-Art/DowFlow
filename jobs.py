@@ -148,6 +148,10 @@ def make_progress_hook(job_id: str) -> Callable[[dict[str, Any]], None]:
                 eta=eta,
                 message=f"Downloading {pct:.1f}%",
             )
+        elif status == "turbo":
+            # aria2c does not report byte progress to yt-dlp; keep the job
+            # visibly active instead of leaving it on "Starting...".
+            update_job(job_id, message=d.get("message") or "Fast mode (aria2c)...")
         elif status == "finished":
             update_job(job_id, progress=99.0, message="Finalizing / merging...")
         elif status == "adaptive_quality":

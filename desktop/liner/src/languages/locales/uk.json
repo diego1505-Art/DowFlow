@@ -53,6 +53,9 @@
       "library": "Бібліотека",
       "settings": "Налаштування"
     },
+    "dowflow": {
+      "back_to_menu": "Назад до меню"
+    },
     "loading": "Завантаження",
     "signed_in": "У системі",
     "signed_out": "Ви вийшли",

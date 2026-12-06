@@ -3,7 +3,12 @@ Franime.fr extractor — supports SIBNET, FILEMOON, SENDVID, VIDMOLY, and direct
 Launches Chrome in the background by default, captures player URLs, and tries each player in order.
 """
 from __future__ import annotations
-import re, os, shutil, time, random
+
+import os
+import random
+import re
+import shutil
+import time
 from typing import Any
 
 from config import BROWSER_HEADLESS, BROWSER_PROFILE_DIR, PROXIES, SUBPROCESS_CREATION_FLAGS
@@ -130,7 +135,8 @@ def extract_stream_url(page_url: str, preferred_player: str | None = None, proxy
     Return (stream_url, player_name, all_captured, diagnostics).
     """
     try:
-        from playwright.sync_api import sync_playwright, TimeoutError as PwTimeout
+        from playwright.sync_api import TimeoutError as PwTimeout
+        from playwright.sync_api import sync_playwright
     except ImportError:
         raise RuntimeError("Playwright is not installed. Run: pip install playwright && playwright install chromium")
 
@@ -566,8 +572,9 @@ def _download_stream(stream_url: str, player_name: str, page_url: str,
                      video_format: str = "mp4", audio_format: str = "mp3",
                      language: str | None = None,
                      proxy_url: str | None = None) -> dict[str, Any]:
-    import yt_dlp
     import subprocess
+
+    import yt_dlp
 
     is_sibnet  = "sibnet.ru"   in stream_url
     is_filemoon= "filemoon"    in stream_url
@@ -607,14 +614,14 @@ def _download_stream(stream_url: str, player_name: str, page_url: str,
 
     # ── Formats et post-traitements via playlist helpers ────────────────────
     try:
+        from config import VIDEO_OUTPUT_FORMATS
         from playlist import (
-            _build_video_format_string,
-            _build_video_format_sort,
             _build_audio_format_string,
             _build_audio_postprocessor,
             _build_subtitle_lang_options,
+            _build_video_format_sort,
+            _build_video_format_string,
         )
-        from config import VIDEO_OUTPUT_FORMATS
     except Exception:
         _build_video_format_string = None  # type: ignore
 

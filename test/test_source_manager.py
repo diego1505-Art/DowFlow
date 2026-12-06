@@ -30,7 +30,6 @@ from dowflow_extension.sources.torrents import (
     to_magnet_uri,
 )
 
-
 HEX = "0123456789abcdef0123456789abcdef01234567"
 HEX2 = "89abcdef0123456789abcdef0123456789abcdef"
 BASE32 = base64.b32encode(bytes.fromhex(HEX2)).decode("ascii").rstrip("=")

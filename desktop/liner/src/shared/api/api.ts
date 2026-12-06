@@ -81,7 +81,6 @@ const CLIENT_VERSION =
   "1.0.4-desktop";
 
 const DEFAULT_TIMEOUT_MS = 15000;
-const LYRICS_CONNECT_TIMEOUT_MS = 12000;
 
 async function fetchWithTimeout(
   url: string,

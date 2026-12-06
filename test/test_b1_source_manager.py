@@ -14,7 +14,6 @@ from dowflow_extension.delivery import ExtensionConfig, SourcesConfig, save_exte
 from dowflow_extension.settings import Settings
 from dowflow_extension.sources import SourceManager, SourceNotFound, SourceStore
 
-
 HASH_A = "0123456789abcdef0123456789abcdef01234567"
 HASH_B = "89abcdef0123456789abcdef0123456789abcdef"
 

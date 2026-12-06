@@ -1,9 +1,11 @@
 import { forwardRef, memo } from "react";
 import { motion } from "framer-motion";
+import { useLocation } from "react-router-dom";
 import WindowControls, {
   WINDOW_CONTROLS_LAYOUT_ID,
   WINDOW_CONTROLS_MORPH,
 } from "@/features/navigation/ui/WindowControls";
+import { BackToMenuButton } from "@/features/dowflow";
 import { cn } from "@/shared/lib";
 import { HistoryNavIsland } from "./HistoryNavIsland";
 
@@ -17,6 +19,7 @@ export const Header = forwardRef<HTMLElement, HeaderProps>(function Header(
   { className },
   ref,
 ) {
+  const { pathname } = useLocation();
   return (
     <header
       ref={ref}
@@ -26,6 +29,12 @@ export const Header = forwardRef<HTMLElement, HeaderProps>(function Header(
         className,
       )}
     >
+      <div
+        data-no-window-drag
+        className="flex items-center gap-[8px] ml-[6px] mr-auto shrink-0"
+      >
+        {pathname !== "/dowflow" && pathname !== "/" && <BackToMenuButton />}
+      </div>
       <div className="flex items-center gap-[8px] mr-[6px] shrink-0">
         <HistoryNavIsland />
         <motion.div

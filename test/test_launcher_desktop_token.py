@@ -1,8 +1,9 @@
 """The launcher's per-launch desktop session token."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import os
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import launcher
 

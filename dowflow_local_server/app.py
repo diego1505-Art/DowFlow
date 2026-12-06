@@ -239,6 +239,13 @@ def create_local_server(
             f"http://[::1]:{port}",
         }
     flask_app = flask_app or _default_flask_app()
+    # The Flask application is mounted here as the unified DowFlow entry point.
+    # Scoped editions keep their export guard for their own executable, but
+    # this server must serve the menu, Video and Films pages that Liner embeds.
+    try:
+        flask_app.config["DOWFLOW_CENTRAL_MODE"] = True
+    except AttributeError:
+        pass
     extension_app = extension_app or _default_extension_app(port)
     registry = registry or ServiceRegistry()
     proxy = proxy or ProxyClient(

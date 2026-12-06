@@ -5,6 +5,7 @@ import {
   LOCAL_SERVER_ORIGIN,
   LocalServerManager,
   resolveLocalServerCommand,
+  type LocalServerStatus,
 } from "./local-server";
 
 function centralResponse(): Response {
@@ -88,7 +89,9 @@ describe("local server lifecycle", () => {
     fetchImpl.mockClear();
     await manager.stop();
     const calls = fetchImpl.mock.calls.map(([url]) => String(url));
-    expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(false);
+    expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(
+      false,
+    );
   });
 
   it("refuses to attach to a central server with an older build", async () => {
@@ -104,7 +107,40 @@ describe("local server lifecycle", () => {
     expect(status.owned).toBe(false);
     expect(status.message).toContain("obsolète");
     const calls = fetchImpl.mock.calls.map(([url]) => String(url));
-    expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(false);
+    expect(calls.some((url) => url.endsWith("/api/server/shutdown"))).toBe(
+      false,
+    );
     await manager.stop();
+  });
+
+  it("starts its own backend when a rejected external server frees the port", async () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new LocalServerManager({
+        projectRoot: process.cwd(),
+        packaged: false,
+        expectedBuildId: "current-build",
+        fetchImpl: centralFetch("old-build") as unknown as typeof fetch,
+      });
+      const status = await manager.start();
+      expect(status.state).toBe("error");
+
+      const internals = manager as unknown as {
+        health: () => Promise<"central" | "foreign" | "down">;
+        start: () => Promise<LocalServerStatus>;
+      };
+      const health = vi.spyOn(internals, "health").mockResolvedValue("down");
+      const start = vi
+        .spyOn(internals, "start")
+        .mockResolvedValue(manager.getStatus());
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(health).toHaveBeenCalled();
+      expect(start).toHaveBeenCalled();
+      await manager.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -40,9 +40,7 @@ describe("local listening history", () => {
 
     forgetListeningHistoryTrack("a");
 
-    expect(getListeningHistory().map((entry) => entry.track.id)).toEqual([
-      "b",
-    ]);
+    expect(getListeningHistory().map((entry) => entry.track.id)).toEqual(["b"]);
     expect(localStorage.getItem("liner_listening_history_v1")).not.toContain(
       '"a"',
     );

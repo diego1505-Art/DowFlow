@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import ExpandResult, OptionDef, SiteProfile
 from utils import yt_dlp_runtime_options
+
+from .base import ExpandResult, OptionDef, SiteProfile
 
 
 def supports(url: str, host: str) -> bool:

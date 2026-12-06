@@ -43,11 +43,17 @@ export function SidebarNavItems({
     <>
       {sidebarNavItems
         .filter((item) => item.id !== "settings")
-        .filter((item) => !offline || item.id === "library")
+        .filter(
+          (item) => !offline || item.id === "library" || item.id === "dowflow",
+        )
         .map((item) => {
           const active = isItemActive(item.id, item.href);
           const Icon = item.Icon;
-          const tooltipLabel = t(`common.sidebar.${item.id}`) || item.label;
+          // "DowFlow" is a product name, not a translated label.
+          const tooltipLabel =
+            item.id === "dowflow"
+              ? item.label
+              : t(`common.sidebar.${item.id}`) || item.label;
 
           if (item.id === "search") {
             return (

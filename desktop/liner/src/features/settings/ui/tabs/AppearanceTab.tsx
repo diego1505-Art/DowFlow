@@ -135,10 +135,7 @@ export function AppearanceTab({ searchQuery }: { searchQuery?: string }) {
           descKey="settings.always_on_top.description"
           searchQuery={searchQuery}
           control={
-            <ToggleSwitch
-              checked={alwaysOnTop}
-              onChange={changeAlwaysOnTop}
-            />
+            <ToggleSwitch checked={alwaysOnTop} onChange={changeAlwaysOnTop} />
           }
         />
       ) : null}

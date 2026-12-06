@@ -7,7 +7,6 @@ delivery, the config API and the optional-services startup contract.
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401
 import asyncio
 import re
 import threading
@@ -16,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import _bootstrap  # noqa: F401
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,9 +28,9 @@ from dowflow_extension.delivery import (
     ProxyTarget,
     make_target_token,
 )
-from dowflow_extension.engines.registry import build_registry
 from dowflow_extension.delivery.limits import ConnectionLimiter
 from dowflow_extension.delivery.mediaflow_adapter import MediaFlowAdapter
+from dowflow_extension.engines.registry import build_registry
 from dowflow_extension.settings import Settings
 
 VIDEO = b"0123456789" * 100

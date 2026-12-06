@@ -1,10 +1,10 @@
 """Tests for DowFlow Extension's local catalog and delivery contract."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import sqlite3
 from pathlib import Path
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import pytest
 from fastapi.testclient import TestClient
 

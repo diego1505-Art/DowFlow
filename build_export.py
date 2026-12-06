@@ -11,7 +11,6 @@ hundreds of megabytes into ``%TEMP%``.
 from __future__ import annotations
 
 import argparse
-from collections import deque
 import importlib.util
 import json
 import os
@@ -21,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 

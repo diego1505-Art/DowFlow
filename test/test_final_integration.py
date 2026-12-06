@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401
 import asyncio
 import json
 import os
 from pathlib import Path
 
+import _bootstrap  # noqa: F401
 from fastapi.testclient import TestClient
 
 import film_service

@@ -1,0 +1,11 @@
+[tool.pytest.ini_options]
+testpaths = ["test"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["build", "films", "desktop/liner"]
+
+[tool.ruff.lint]
+# E7 is intentionally out of scope: the codebase keeps compact one-line guards.
+select = ["E4", "E9", "F", "I"]

@@ -119,7 +119,8 @@ export function DiscordTab({ searchQuery }: { searchQuery?: string }) {
                   },
                   {
                     value: "app",
-                    label: t("settings.discord.status_display.app") || "DowFlow",
+                    label:
+                      t("settings.discord.status_display.app") || "DowFlow",
                   },
                 ]}
               />

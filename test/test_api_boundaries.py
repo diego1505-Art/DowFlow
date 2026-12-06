@@ -10,6 +10,9 @@ Two regressions are locked here:
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
+import app as app_module
 from app import _scope_allows_path
 from jobs import _new_job, get_job, list_jobs
 
@@ -35,6 +38,36 @@ def test_video_scope_keeps_its_pages_and_jobs() -> None:
         assert _scope_allows_path("video", path) is True
     assert _scope_allows_path("video", "/api/music/download") is False
     assert _scope_allows_path("video", "/api/film-library") is False
+
+
+def test_central_music_backend_serves_the_dowflow_pages() -> None:
+    """Liner embeds the existing pages; its central backend must expose them."""
+    app_module.app.config["DOWFLOW_CENTRAL_MODE"] = True
+    try:
+        with patch.object(app_module, "IS_FROZEN", True), patch.object(
+            app_module, "APP_SCOPE", "music"
+        ):
+            client = app_module.app.test_client()
+            menu = client.get("/")
+            assert menu.status_code == 200
+            assert b'<a class="card available" href="#" data-menu-id="music">' in menu.data
+            assert b'data-menu-id="video"' in menu.data
+            assert b'data-menu-id="film"' in menu.data
+            assert b"dowflow:open-liner" in menu.data
+            # The standalone window hands the session to Liner through the
+            # native API, which closes the menu instead of leaving two windows.
+            assert b"open_music" in menu.data
+            assert b"/api/music/open" in menu.data
+            csp = menu.headers["Content-Security-Policy"]
+            assert "frame-ancestors" in csp
+            assert "file:" in csp
+            assert "http://127.0.0.1:*" in csp
+            assert "http://localhost:*" in csp
+
+            assert client.get("/video").status_code == 200
+            assert client.get("/api/music/settings").status_code == 200
+    finally:
+        app_module.app.config.pop("DOWFLOW_CENTRAL_MODE", None)
 
 
 def test_music_scope_keeps_its_api_and_jobs() -> None:

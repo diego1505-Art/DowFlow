@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import closing
 import sqlite3
 import stat
 import subprocess
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +25,7 @@ from dowflow_extension.delivery.config import (
     LocalSourcesConfig,
     PreferencesConfig,
     SourcesConfig,
+    save_extension_config,
 )
 from dowflow_extension.engines.base import EngineError
 from dowflow_extension.engines.local_sources import LocalSourceEngine
@@ -38,7 +39,6 @@ from dowflow_extension.sources import (
     SourceStore,
     parse_hashlist,
 )
-from dowflow_extension.delivery.config import save_extension_config
 from dowflow_extension.worker.broker import (
     SourceBroker,
     SourceBrokerError,

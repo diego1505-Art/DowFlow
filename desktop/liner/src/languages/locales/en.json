@@ -63,6 +63,9 @@
       "library": "Library",
       "settings": "Settings"
     },
+    "dowflow": {
+      "back_to_menu": "Back to menu"
+    },
     "minimize": "Minimize",
     "exitFullscreen": "Exit fullscreen",
     "restore": "Restore",

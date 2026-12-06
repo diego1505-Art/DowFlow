@@ -88,14 +88,8 @@ import { DiscordRpcManager } from "./discord.js";
 import { PoTokenService } from "./youtube/potoken.js";
 import { confineToApp, handleTrusted, onTrusted } from "./ipc-guard.js";
 import { setupLocalTracks, syncLocalTracksNow } from "./local-tracks/ipc.js";
-import {
-  desktopHeaders,
-  findDowflowBackend,
-} from "./dowflow-backend.js";
-import {
-  LocalServerManager,
-  type LocalServerStatus,
-} from "./local-server.js";
+import { desktopHeaders, findDowflowBackend } from "./dowflow-backend.js";
+import { LocalServerManager, type LocalServerStatus } from "./local-server.js";
 import {
   createSavedTrackLibrary,
   setupSavedTracks,
@@ -550,7 +544,7 @@ function createWindow() {
   });
 
   // renderer ready, deliver any cold-start deeplink waiting in the queue
-      mainWindow.webContents.on("did-finish-load", () => {
+  mainWindow.webContents.on("did-finish-load", () => {
     flushPendingDeeplink();
     broadcastLocalServerStatus();
   });
@@ -779,18 +773,16 @@ if (!gotTheLock) {
       return remember;
     });
 
-    handleTrusted("window:get-always-on-top", () =>
-      mainWindow?.isAlwaysOnTop() ?? false,
+    handleTrusted(
+      "window:get-always-on-top",
+      () => mainWindow?.isAlwaysOnTop() ?? false,
     );
 
-    handleTrusted(
-      "window:set-always-on-top",
-      (_event, enabled: unknown) => {
-        if (!mainWindow || mainWindow.isDestroyed()) return false;
-        mainWindow.setAlwaysOnTop(enabled === true);
-        return mainWindow.isAlwaysOnTop();
-      },
-    );
+    handleTrusted("window:set-always-on-top", (_event, enabled: unknown) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      mainWindow.setAlwaysOnTop(enabled === true);
+      return mainWindow.isAlwaysOnTop();
+    });
 
     handleTrusted("app:get-version", () => {
       return app.getVersion();
@@ -2134,111 +2126,112 @@ if (!gotTheLock) {
       }
     });
 
-    ipcMain.handle("dowflow:download-music", async (_event, payload: unknown) => {
-      const input = (payload ?? {}) as {
-        url?: unknown;
-        title?: unknown;
-        artist?: unknown;
-      };
-      const url = typeof input.url === "string" ? input.url.trim() : "";
-      if (!url) return { success: false, error: "No track URL." };
-      const backend = await findDowflowBackend();
-      if (!backend) {
-        return {
-          success: false,
-          error:
-            "DowFlow is not running: open the DowFlow app (start.bat) and try again.",
+    ipcMain.handle(
+      "dowflow:download-music",
+      async (_event, payload: unknown) => {
+        const input = (payload ?? {}) as {
+          url?: unknown;
+          title?: unknown;
+          artist?: unknown;
         };
-      }
-      try {
-        const response = await fetch(`${backend}/api/music/download`, {
-          method: "POST",
-          headers: desktopHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            url,
-            title: typeof input.title === "string" ? input.title : undefined,
-            artist: typeof input.artist === "string" ? input.artist : undefined,
-            audio_format: "mp3",
-            with_cover: true,
-          }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        const data = (await response.json().catch(() => ({}))) as {
-          success?: boolean;
-          error?: string;
-          job_id?: string;
-          existing?: boolean;
-        };
-        if (!response.ok || data.success !== true) {
-          return {
-            success: false,
-            error: data.error || `DowFlow answered HTTP ${response.status}.`,
-          };
-        }
-        return {
-          success: true,
-          jobId: data.job_id ?? null,
-          existing: data.existing === true,
-        };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    });
-
-    handleTrusted(
-      "dowflow:download-status",
-      async (_event, jobId: unknown) => {
-        const id = typeof jobId === "string" ? jobId.trim() : "";
-        if (!id) return { status: "failed", error: "No download job." };
+        const url = typeof input.url === "string" ? input.url.trim() : "";
+        if (!url) return { success: false, error: "No track URL." };
         const backend = await findDowflowBackend();
         if (!backend) {
-          return { status: "failed", error: "DowFlow is not running." };
+          return {
+            success: false,
+            error:
+              "DowFlow is not running: open the DowFlow app (start.bat) and try again.",
+          };
         }
         try {
-          const response = await fetch(
-            `${backend}/jobs/${encodeURIComponent(id)}`,
-            { signal: AbortSignal.timeout(5_000) },
-          );
+          const response = await fetch(`${backend}/api/music/download`, {
+            method: "POST",
+            headers: desktopHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              url,
+              title: typeof input.title === "string" ? input.title : undefined,
+              artist:
+                typeof input.artist === "string" ? input.artist : undefined,
+              audio_format: "mp3",
+              with_cover: true,
+            }),
+            signal: AbortSignal.timeout(15_000),
+          });
           const data = (await response.json().catch(() => ({}))) as {
             success?: boolean;
-            job?: {
-              status?: string;
-              progress?: number;
-              message?: string;
-              error?: string;
-            };
+            error?: string;
+            job_id?: string;
+            existing?: boolean;
           };
-          if (!response.ok || data.success !== true || !data.job) {
-            return { status: "failed", error: "Download job not found." };
+          if (!response.ok || data.success !== true) {
+            return {
+              success: false,
+              error: data.error || `DowFlow answered HTTP ${response.status}.`,
+            };
           }
-          const status = data.job.status ?? "running";
-          // Bring the finished track into "On this device" immediately instead
-          // of waiting for the periodic folder sync.
-          if (status === "success") syncLocalTracksNow();
           return {
-            status:
-              status === "success" ||
-              status === "failed" ||
-              status === "skipped" ||
-              status === "queued"
-                ? status
-                : "running",
-            progress:
-              typeof data.job.progress === "number" ? data.job.progress : 0,
-            message: data.job.message,
-            error: data.job.error,
+            success: true,
+            jobId: data.job_id ?? null,
+            existing: data.existing === true,
           };
         } catch (error) {
           return {
-            status: "failed",
+            success: false,
             error: error instanceof Error ? error.message : String(error),
           };
         }
       },
     );
+
+    handleTrusted("dowflow:download-status", async (_event, jobId: unknown) => {
+      const id = typeof jobId === "string" ? jobId.trim() : "";
+      if (!id) return { status: "failed", error: "No download job." };
+      const backend = await findDowflowBackend();
+      if (!backend) {
+        return { status: "failed", error: "DowFlow is not running." };
+      }
+      try {
+        const response = await fetch(
+          `${backend}/jobs/${encodeURIComponent(id)}`,
+          { signal: AbortSignal.timeout(5_000) },
+        );
+        const data = (await response.json().catch(() => ({}))) as {
+          success?: boolean;
+          job?: {
+            status?: string;
+            progress?: number;
+            message?: string;
+            error?: string;
+          };
+        };
+        if (!response.ok || data.success !== true || !data.job) {
+          return { status: "failed", error: "Download job not found." };
+        }
+        const status = data.job.status ?? "running";
+        // Bring the finished track into "On this device" immediately instead
+        // of waiting for the periodic folder sync.
+        if (status === "success") syncLocalTracksNow();
+        return {
+          status:
+            status === "success" ||
+            status === "failed" ||
+            status === "skipped" ||
+            status === "queued"
+              ? status
+              : "running",
+          progress:
+            typeof data.job.progress === "number" ? data.job.progress : 0,
+          message: data.job.message,
+          error: data.job.error,
+        };
+      } catch (error) {
+        return {
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
 
     // DowFlow download settings: cookie export and the single download root.
     handleTrusted("dowflow:music-settings", async () => {
@@ -2271,9 +2264,7 @@ if (!gotTheLock) {
         return {
           success: true,
           downloadRoot:
-            typeof data.download_root === "string"
-              ? data.download_root
-              : null,
+            typeof data.download_root === "string" ? data.download_root : null,
           cookiesDir:
             typeof data.cookies_dir === "string" ? data.cookies_dir : "",
           cookies: Array.isArray(data.cookies)
@@ -2420,7 +2411,8 @@ if (!gotTheLock) {
         if (!response.ok || data.success !== true || !root) {
           return {
             success: false,
-            error: data.error || "Choisis d'abord un dossier de téléchargement.",
+            error:
+              data.error || "Choisis d'abord un dossier de téléchargement.",
           };
         }
         const error = await shell.openPath(root);

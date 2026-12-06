@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 from pathlib import Path
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 from fastapi.testclient import TestClient
 
 import film_service

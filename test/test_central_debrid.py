@@ -1,10 +1,10 @@
 """The shared debrid account fills empty consumers without duplicating keys."""
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import json
 from pathlib import Path
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 from fastapi.testclient import TestClient
 
 from dowflow_extension.app import create_app

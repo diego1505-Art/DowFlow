@@ -15,7 +15,9 @@ function contentSecurityPolicy(isDev: boolean): string {
     "img-src 'self' * http: https: data: blob: liner-local:",
     "media-src 'self' * http: https: data: blob: liner-local:",
     "connect-src 'self' * http: https: ws: wss: data: blob:",
-    `frame-src https://*.tryliner.fun${isDev ? " http://localhost:* http://127.0.0.1:*" : ""}`,
+    // The DowFlow pages are served by the local backend Liner already owns
+    // (127.0.0.1:8765); the production build must allow that exact origin.
+    `frame-src https://*.tryliner.fun http://127.0.0.1:8765 http://localhost:8765${isDev ? " http://localhost:* http://127.0.0.1:*" : ""}`,
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

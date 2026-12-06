@@ -1,5 +1,3 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import io
 import json
 import os
@@ -10,9 +8,11 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
+
+import bootstrap
 import build_export
 import config
-import bootstrap
 
 
 class PortableConfigurationTests(unittest.TestCase):

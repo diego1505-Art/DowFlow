@@ -27,7 +27,6 @@ from fastapi.responses import (
 )
 
 from . import ADDON_ID, ADDON_NAME, __version__
-from .install import addon_state, install as install_addon
 from .catalog import (
     catalog_metas,
     format_size,
@@ -41,6 +40,7 @@ from .core.cache import TTLCache
 from .core.reliability import ReliabilityStore
 from .delivery import (
     DEBRID_PROVIDERS,
+    SOURCE_DEBRID_PROVIDERS,
     DebridConfig,
     DeliveryConfig,
     DeliveryError,
@@ -53,7 +53,6 @@ from .delivery import (
     ExtensionConfig,
     IntegrationsConfig,
     PreferencesConfig,
-    SOURCE_DEBRID_PROVIDERS,
     SourcesConfig,
     TargetTokenError,
     TorznabIndexerConfig,
@@ -80,6 +79,8 @@ from .external_players import (
     available_players,
     launch_external_player,
 )
+from .install import addon_state
+from .install import install as install_addon
 from .security import TokenError, make_token, parse_token
 from .service_manager import ServiceManager, docker_available
 from .settings import Settings, load_settings

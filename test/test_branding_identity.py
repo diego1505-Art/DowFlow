@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import re
 import unittest
 from pathlib import Path
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 ROOT = Path(__file__).resolve().parents[1]
 

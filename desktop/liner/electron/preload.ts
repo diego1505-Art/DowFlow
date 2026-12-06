@@ -120,9 +120,7 @@ export interface LinerElectronApi {
   setAlwaysOnTop: (enabled: boolean) => Promise<boolean>;
   localServerStatus: () => Promise<LocalServerStatus>;
   retryLocalServer: () => Promise<LocalServerStatus>;
-  onLocalServerStatus: (
-    cb: (status: LocalServerStatus) => void,
-  ) => () => void;
+  onLocalServerStatus: (cb: (status: LocalServerStatus) => void) => () => void;
   onWindowStateChange: (cb: (state: WindowState) => void) => () => void;
   onWindowRestored?: (cb: () => void) => () => void;
   onWindowMinimized?: (cb: () => void) => () => void;
@@ -387,8 +385,7 @@ const api: LinerElectronApi = {
     ipcRenderer.invoke("dowflow:download-status", jobId),
   musicSettings: () => ipcRenderer.invoke("dowflow:music-settings"),
   importCookies: () => ipcRenderer.invoke("dowflow:import-cookies"),
-  chooseDownloadRoot: () =>
-    ipcRenderer.invoke("dowflow:choose-download-root"),
+  chooseDownloadRoot: () => ipcRenderer.invoke("dowflow:choose-download-root"),
   openDownloadRoot: () => ipcRenderer.invoke("dowflow:open-download-root"),
   fetchLyrics: (request) => ipcRenderer.invoke("lyrics:fetch", request),
   openExportFolder: () => ipcRenderer.invoke("shell:open-export-folder"),

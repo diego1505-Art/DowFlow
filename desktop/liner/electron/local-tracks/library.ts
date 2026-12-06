@@ -48,7 +48,9 @@ const PARTIAL_SUFFIXES = [
 /** Temporary names yt-dlp/DowFlow use while a download is still running. */
 const isPartialName = (name: string) => {
   const lowered = name.toLowerCase();
-  return lowered.startsWith(".") || PARTIAL_SUFFIXES.some((s) => lowered.endsWith(s));
+  return (
+    lowered.startsWith(".") || PARTIAL_SUFFIXES.some((s) => lowered.endsWith(s))
+  );
 };
 
 /**
@@ -204,7 +206,11 @@ export class LocalTrackLibrary {
    */
   importExternalFolder(folder: string): Promise<LocalImportResult> {
     return this.serialized(async () => {
-      const result: LocalImportResult = { added: [], duplicates: 0, failed: [] };
+      const result: LocalImportResult = {
+        added: [],
+        duplicates: 0,
+        failed: [],
+      };
       let entries: Dirent[];
       try {
         entries = await fsp.readdir(folder, { withFileTypes: true });
@@ -253,7 +259,10 @@ export class LocalTrackLibrary {
           // ago may still be growing, and importing it copied a truncated track.
           const age = Date.now() - before.mtimeMs;
           if (age < SETTLE_MS) continue;
-          if (CONVERTED_EXTENSIONS.has(extension) && age < CONVERTED_SETTLE_MS) {
+          if (
+            CONVERTED_EXTENSIONS.has(extension) &&
+            age < CONVERTED_SETTLE_MS
+          ) {
             continue;
           }
           const stamp = stampOf(entry.name, before.size, before.mtimeMs);

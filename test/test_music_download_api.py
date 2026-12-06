@@ -1,8 +1,8 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import app as app_module
 

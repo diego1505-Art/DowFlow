@@ -1,5 +1,3 @@
-import _bootstrap  # noqa: F401  (puts the project root on sys.path)
-
 import json
 import os
 import subprocess
@@ -8,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

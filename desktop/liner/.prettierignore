@@ -2,6 +2,12 @@ node_modules
 dist
 dist-electron
 release
-pnpm-lock.yaml
+release-build
 electron/signer.ts
+pnpm-lock.yaml
 src/assets/animations
+native/**/build
+coverage
+.vite
+*.log
+tsconfig.tsbuildinfo

@@ -53,6 +53,9 @@
       "library": "Biblioteka",
       "settings": "Ustawienia"
     },
+    "dowflow": {
+      "back_to_menu": "Wróć do menu"
+    },
     "loading": "Ładowanie",
     "signed_in": "Zalogowano",
     "signed_out": "Wylogowano",

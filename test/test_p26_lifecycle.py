@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import _bootstrap  # noqa: F401
-
 import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import _bootstrap  # noqa: F401
 import httpx
 import pytest
 import uvicorn

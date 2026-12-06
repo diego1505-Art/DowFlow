@@ -29,7 +29,11 @@ function read(): Record<string, number> {
         for (const [id, value] of Object.entries(
           parsed as Record<string, unknown>,
         )) {
-          if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+          if (
+            typeof value === "number" &&
+            Number.isFinite(value) &&
+            value > 0
+          ) {
             loaded[id] = Math.round(value);
           }
         }

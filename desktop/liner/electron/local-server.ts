@@ -44,6 +44,12 @@ export interface LocalServerOptions {
   timeoutMs?: number;
   /** Injected by tests, or by a shell that already knows the backend build. */
   expectedBuildId?: string;
+  /**
+   * True when Liner was opened from the DowFlow menu: the menu's central
+   * server is a legitimate backend even when the installed Music edition has
+   * its own build id.  Normal launches keep rejecting an older external build.
+   */
+  allowExternalBuild?: boolean;
   /** Injected in tests; production uses global fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -308,6 +314,7 @@ export class LocalServerManager {
 
   private async verifyExistingBuild(): Promise<{
     ok: boolean;
+    mismatch?: boolean;
     message?: string;
   }> {
     let expected: string;
@@ -331,6 +338,7 @@ export class LocalServerManager {
     if (actual !== expected) {
       return {
         ok: false,
+        mismatch: true,
         message:
           `Un serveur DowFlow obsolète occupe déjà le port 8765 ` +
           `(build ${actual}, attendu ${expected}). Fermez-le puis relancez DowFlow.`,
@@ -372,10 +380,22 @@ export class LocalServerManager {
     if (existing === "central") {
       const verified = await this.verifyExistingBuild();
       if (!verified.ok) {
-        // The standalone DowFlow menu owns this port while it is open. The
-        // Music handover closes that menu, so keep watching: when the port is
-        // released, this Liner starts its own bundled backend instead of
-        // staying on an error screen until the user clicks Réessayer.
+        if (this.options.allowExternalBuild && verified.mismatch) {
+          // Liner was opened from the standalone menu.  That menu's central
+          // server is the live DowFlow backend for this session; keep using
+          // it even when the installed editions have different executable
+          // build ids, so the menu does not have to close.
+          this.owned = false;
+          this.startMonitor();
+          return this.publish(
+            "ready",
+            "Serveur local déjà actif (menu DowFlow)",
+            false,
+          );
+        }
+        // The standalone DowFlow menu owns this port while it is open. Keep
+        // watching: when the port is released, this Liner starts its own
+        // bundled backend instead of staying on an error screen.
         this.startExternalWait();
         return this.publish(
           "error",

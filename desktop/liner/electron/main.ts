@@ -1657,6 +1657,9 @@ if (!gotTheLock) {
       packaged: app.isPackaged,
       dataRoot: localServerDataRoot(),
       logFile: path.join(app.getPath("logs"), "local-server.log"),
+      // The DowFlow menu launches Music beside itself, so Music may reuse the
+      // menu's already-running backend even across installed editions.
+      allowExternalBuild: process.argv.includes("--attach-dowflow-menu"),
     });
     localServerManager.onStatus((status) => {
       localServerStatus = status;

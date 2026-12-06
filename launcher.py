@@ -106,17 +106,6 @@ def _start_update_log() -> None:
     _update_log_path = Path(tempfile.gettempdir()) / f"dowflow-update-{os.getpid()}.log"
 
 
-def _start_music_handover_log(root: Path) -> None:
-    """Keep a failed handover's reason in the log the error dialog names."""
-    global _update_log_path
-    try:
-        directory = root / "logs"
-        directory.mkdir(parents=True, exist_ok=True)
-        _update_log_path = directory / "music-handover.log"
-    except OSError:
-        _update_log_path = None
-
-
 def _delete_update_log() -> None:
     """Remove the temporary update log once the server has started."""
     global _update_log_path
@@ -1242,7 +1231,7 @@ class _WindowControls:
         self._open_music = open_music
 
     def open_music(self) -> dict:
-        """Hand the session to Liner and close this menu window."""
+        """Open Liner while keeping this menu and its server available."""
         if self._open_music is None:
             return {"success": False, "error": "DowFlow Music is not available."}
         return self._open_music()
@@ -1293,16 +1282,13 @@ def _run_application_window(
     stop_tail = threading.Event()
     log_path = get_data_root() / "logs" / "dowflow.log"
 
-    def handover_music() -> dict:
-        """The Music card replaces this menu with the Liner window."""
-        if process is None:
-            # An attached launcher does not own the server, so it cannot free
-            # the fixed port Liner needs for its own backend.
-            return {
-                "success": False,
-                "error": "Close the other DowFlow window first, then try again.",
-            }
-        return _handover_to_music(urlsplit(url).port or 8765)
+    def open_music_from_menu() -> dict:
+        """Open Liner beside this menu instead of replacing it.
+
+        Liner attaches to the central server this menu already runs, so the
+        menu and its other submenus stay usable while Music is open.
+        """
+        return _open_music_from_menu(root)
 
     window = webview.create_window(
         "DowFlow",
@@ -1311,7 +1297,7 @@ def _run_application_window(
         height=860,
         min_size=(900, 600),
         # The page asks for the native fullscreen state (see _WindowControls).
-        js_api=_WindowControls(handover_music),
+        js_api=_WindowControls(open_music_from_menu),
     )
 
     def watch_server() -> None:
@@ -1420,21 +1406,49 @@ def liner_profile_directory(root: Path) -> Path:
     return profile
 
 
-def liner_launch_command(root: Path) -> list[str]:
-    """Command that opens the locally built DowFlow Music on its own profile."""
+LINER_HOME_DEEPLINK = "liner://home"
+LINER_ATTACH_MENU_FLAG = "--attach-dowflow-menu"
+
+
+def liner_launch_command(
+    root: Path, *, attach_to_menu: bool = False
+) -> list[str]:
+    """Command that opens the locally built DowFlow Music on its own profile.
+
+    The home deeplink makes an already running Music window leave the embedded
+    DowFlow menu and show Music, instead of the launch merely focusing it on
+    whatever route it had last.  Only a launch from the menu passes
+    ``attach_to_menu``: a normal Music launch must keep rejecting a backend it
+    does not own.
+    """
     executable = liner_executable(root)
-    return [str(executable), f"--user-data-dir={liner_profile_directory(root)}"]
+    command = [
+        str(executable),
+        f"--user-data-dir={liner_profile_directory(root)}",
+        LINER_HOME_DEEPLINK,
+    ]
+    if attach_to_menu:
+        command.append(LINER_ATTACH_MENU_FLAG)
+    return command
 
 
 def liner_launcher_spec(
-    *, frozen: bool, executable: Path, source_dir: Path
+    *,
+    frozen: bool,
+    executable: Path,
+    source_dir: Path,
+    attach_to_menu: bool = False,
 ) -> tuple[list[str], Path] | None:
     """Return the command that opens the DowFlow Music (Liner) app.
 
-    Both the local server's menu endpoint and the launcher's handover helper
-    need the same lookup: the installed editions keep Liner under
-    ``submenus\\music`` while a source checkout uses its local build.
+    Both the local server's menu endpoint and the launcher's Music card need
+    the same lookup: the installed editions keep Liner under
+    ``submenus\\music`` while a source checkout uses its local build.  The
+    attach flag is only added for the menu's own launch.
     """
+    tail = [LINER_HOME_DEEPLINK]
+    if attach_to_menu:
+        tail.append(LINER_ATTACH_MENU_FLAG)
     if frozen:
         for candidate in (
             executable.parent / "dowflow-music.exe",
@@ -1442,7 +1456,7 @@ def liner_launcher_spec(
             executable.parent.parent / "submenus" / "music" / "dowflow-music.exe",
         ):
             if candidate.is_file():
-                return [str(candidate)], candidate.parent
+                return [str(candidate), *tail], candidate.parent
         return None
     app_dir = source_dir / "desktop" / "liner"
     if not (app_dir / "package.json").is_file():
@@ -1453,7 +1467,11 @@ def liner_launcher_spec(
     packaged = app_dir / "release-build" / "win-unpacked" / "dowflow-music.exe"
     if packaged.is_file():
         profile = liner_profile_directory(source_dir)
-        return [str(packaged), f"--user-data-dir={profile}"], app_dir
+        return [
+            str(packaged),
+            f"--user-data-dir={profile}",
+            *tail,
+        ], app_dir
     if not (app_dir / "dist-electron" / "main.js").is_file():
         return None
     if not (app_dir / "dist" / "index.html").is_file():
@@ -1463,7 +1481,12 @@ def liner_launcher_spec(
     if not electron_binary.is_file():
         return None
     profile = liner_profile_directory(source_dir)
-    return [str(electron_binary), str(app_dir), f"--user-data-dir={profile}"], app_dir
+    return [
+        str(electron_binary),
+        str(app_dir),
+        f"--user-data-dir={profile}",
+        *tail,
+    ], app_dir
 
 
 def liner_build_is_current(root: Path) -> bool:
@@ -1487,117 +1510,49 @@ def liner_build_is_current(root: Path) -> bool:
     return build >= sources
 
 
-def open_music(root: Path) -> int:
-    """Open DowFlow Music, rebuilding the packaged app when sources changed."""
-    liner = liner_directory(root)
-    if not (liner / "package.json").is_file():
-        _log(f"[ERROR] DowFlow Music is missing from {liner}.")
-        return 1
-    if not liner_build_is_current(root):
-        _log("[MUSIC] Rebuilding DowFlow Music (its sources changed)...")
-        from build_export import build_liner_app
+def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
+    """Open DowFlow Music without closing the menu or stopping its server.
 
-        try:
-            build_liner_app(root)
-        except RuntimeError as error:
-            _log(f"[ERROR] DowFlow Music could not be built: {error}")
-            _log("[ERROR] Close DowFlow Music if it is running, then retry.")
-            return 1
-    executable = liner_executable(root)
-    _log(f"[MUSIC] Opening {executable}")
-    try:
-        subprocess.Popen(
-            liner_launch_command(root),
-            cwd=str(executable.parent),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=SUBPROCESS_CREATION_FLAGS,
-            close_fds=True,
-        )
-    except OSError as error:
-        _log(f"[ERROR] DowFlow Music could not start: {error}")
-        return 1
-    return 0
-
-
-def _handover_to_music(port: int) -> dict:
-    """Start Liner after this window's server stops, then close this window.
-
-    Liner runs its own backend on the same fixed port and refuses a foreign
-    build id.  The detached helper waits for the port to be released, so
-    Liner starts cleanly while the menu window disappears instead of staying
-    open beside it.
+    Every launch uses this function: the native Music card, the browser
+    fallback endpoint and ``--music``.  Only the menu passes
+    ``attach_to_menu``, because it is the only launcher allowed to reuse the
+    menu's already-running central server across builds.  A source checkout
+    rebuilds a stale Liner package first, while a frozen install uses the
+    installed edition.  The short liveness probe catches a binary that
+    crashes at startup instead of reporting success with no Music window.
     """
-    frozen = getattr(sys, "frozen", False)
-    command = [sys.executable]
-    if not frozen:
-        command.append(str(Path(__file__).resolve()))
-    command.extend(["--open-music-after-exit", str(port)])
-    if os.name == "nt":
-        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+    if getattr(sys, "frozen", False):
+        spec = liner_launcher_spec(
+            frozen=True,
+            executable=Path(sys.executable).resolve(),
+            source_dir=root,
+            attach_to_menu=attach_to_menu,
         )
+        if spec is None:
+            _log("[ERROR] DowFlow Music (Liner) is not installed.")
+            return 1
+        command, working_dir = spec
     else:
-        creationflags = 0
-    try:
-        subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-            close_fds=True,
-        )
-    except OSError as error:
-        _log(f"[ERROR] Could not hand over to DowFlow Music: {error}")
-        return {"success": False, "error": str(error)}
-    window = _WindowControls._window()
-    if window is not None:
-        # Let the JS API call return before the window it belongs to goes away.
-        threading.Timer(0.25, window.destroy).start()
-    return {"success": True}
+        liner = liner_directory(root)
+        if not (liner / "package.json").is_file():
+            _log(f"[ERROR] DowFlow Music is missing from {liner}.")
+            return 1
+        if not liner_build_is_current(root):
+            _log("[MUSIC] Rebuilding DowFlow Music (its sources changed)...")
+            from build_export import build_liner_app
 
-
-def open_music_after_server_exit(root: Path, port: int) -> int:
-    """Wait for the menu backend to release its port, then open Liner."""
-    deadline = time.monotonic() + 30.0
-    while _port_is_open("127.0.0.1", port) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    if _port_is_open("127.0.0.1", port):
-        _log("[ERROR] The DowFlow server is still running; DowFlow Music was not started.")
-        _show_native_error(
-            "DowFlow Music could not start because the DowFlow server is still "
-            "running.\n\nClose DowFlow and try again.",
-            force=True,
-        )
-        return 1
-    if not getattr(sys, "frozen", False):
-        # Reuse the source launcher: it rebuilds a stale Liner build and keeps
-        # the local app on its own Electron profile.
-        code = open_music(root)
-        if code != 0:
-            _show_native_error(
-                "DowFlow Music could not be started.\n\n"
-                "See logs\\music-handover.log for details.",
-                force=True,
-            )
-        return code
-    spec = liner_launcher_spec(
-        frozen=True,
-        executable=Path(sys.executable).resolve(),
-        source_dir=root,
-    )
-    if spec is None:
-        _log("[ERROR] DowFlow Music (Liner) is not installed.")
-        _show_native_error(
-            "DowFlow Music is not installed.\n\nInstall the Music edition and try again.",
-            force=True,
-        )
-        return 1
-    command, working_dir = spec
+            try:
+                build_liner_app(root)
+            except RuntimeError as error:
+                _log(f"[ERROR] DowFlow Music could not be built: {error}")
+                _log("[ERROR] Close DowFlow Music if it is running, then retry.")
+                return 1
+        executable = liner_executable(root)
+        command = liner_launch_command(root, attach_to_menu=attach_to_menu)
+        working_dir = executable.parent
+    _log(f"[MUSIC] Opening {command[0]}")
     try:
-        subprocess.Popen(
+        process = subprocess.Popen(
             command,
             cwd=str(working_dir),
             stdin=subprocess.DEVNULL,
@@ -1608,12 +1563,26 @@ def open_music_after_server_exit(root: Path, port: int) -> int:
         )
     except OSError as error:
         _log(f"[ERROR] DowFlow Music could not start: {error}")
-        _show_native_error(
-            f"DowFlow Music could not start:\n\n{error}",
-            force=True,
-        )
+        return 1
+    try:
+        exit_code = process.wait(timeout=0.75)
+    except subprocess.TimeoutExpired:
+        return 0
+    if exit_code != 0:
+        _log(f"[ERROR] DowFlow Music stopped while starting (code {exit_code}).")
         return 1
     return 0
+
+
+def _open_music_from_menu(root: Path) -> dict:
+    """Open Music without closing the menu window or its server."""
+    code = launch_music(root, attach_to_menu=True)
+    if code != 0:
+        return {
+            "success": False,
+            "error": "DowFlow Music could not be started.",
+        }
+    return {"success": True}
 
 
 def main() -> int:
@@ -1659,18 +1628,8 @@ if __name__ == "__main__":
 
         print(get_runtime_build_id())
         raise SystemExit(0)
-    if "--open-music-after-exit" in sys.argv:
-        index = sys.argv.index("--open-music-after-exit")
-        try:
-            port = int(sys.argv[index + 1])
-        except (IndexError, ValueError):
-            port = 8765
-        root = project_root()
-        _start_music_handover_log(root)
-        _log(f"[MUSIC] Handover started {time.strftime('%Y-%m-%d %H:%M:%S')}.")
-        raise SystemExit(open_music_after_server_exit(root, port))
     if "--music" in sys.argv:
-        raise SystemExit(open_music(project_root()))
+        raise SystemExit(launch_music(project_root()))
     if getattr(sys, "frozen", False) and "--choose-folder" in sys.argv:
         from folder_picker import main as folder_picker_main
 

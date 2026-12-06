@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "@/languages";
+import { HEADER_HEIGHT } from "@/shared/lib/layout";
 import type { LocalServerStatus as Status } from "../../../../electron/local-server";
 
 const DEFAULT_ORIGIN = "http://127.0.0.1:8765";
-const SHELL_HEADER_HEIGHT = 50;
 
 function normalizeOrigin(origin: string): string {
   return origin.replace(/\/+$/, "");
@@ -105,7 +105,7 @@ export default function DowflowPage() {
     return (
       <div
         className="flex h-full w-full items-center justify-center"
-        style={{ paddingTop: SHELL_HEADER_HEIGHT }}
+        style={{ paddingTop: HEADER_HEIGHT }}
       >
         <div className="flex flex-col items-center gap-3 text-center">
           <p className="m-0 text-label text-text-secondary">
@@ -113,16 +113,26 @@ export default function DowflowPage() {
               ? t("common.local_server.error")
               : t("common.local_server.starting")}
           </p>
-          {failed && (
+          <div className="flex items-center gap-2">
+            {failed && (
+              <button
+                type="button"
+                onClick={() => void retry()}
+                disabled={retrying}
+                className="cursor-pointer rounded-full border border-border-primary/40 bg-transparent px-3 py-1 text-[11px] font-[600] text-text-primary transition-colors hover:bg-border-alpha-14 disabled:cursor-wait disabled:opacity-60"
+              >
+                {retrying ? "…" : t("common.local_server.retry")}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void retry()}
-              disabled={retrying}
-              className="cursor-pointer rounded-full border border-border-primary/40 bg-transparent px-3 py-1 text-[11px] font-[600] text-text-primary transition-colors hover:bg-border-alpha-14 disabled:cursor-wait disabled:opacity-60"
+              data-testid="dowflow-back-to-music"
+              onClick={() => navigate("/")}
+              className="cursor-pointer rounded-full border border-border-primary/40 bg-transparent px-3 py-1 text-[11px] font-[600] text-text-primary transition-colors hover:bg-border-alpha-14"
             >
-              {retrying ? "…" : t("common.local_server.retry")}
+              {t("common.back")}
             </button>
-          )}
+          </div>
         </div>
       </div>
     );
@@ -131,7 +141,7 @@ export default function DowflowPage() {
   return (
     <div
       className="h-full w-full overflow-hidden rounded-item bg-bg-canvas"
-      style={{ paddingTop: SHELL_HEADER_HEIGHT }}
+      style={{ paddingTop: HEADER_HEIGHT }}
     >
       <iframe
         ref={frameRef}

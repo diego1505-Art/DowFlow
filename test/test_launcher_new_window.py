@@ -6,8 +6,9 @@ default browser, while external links still open outside.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
@@ -28,76 +29,139 @@ def test_other_urls_keep_opening_outside() -> None:
     assert not launcher._is_local_configuration_url("pas une url")
 
 
-def test_the_music_card_hands_over_through_the_native_api() -> None:
+def test_the_music_card_opens_through_the_native_api() -> None:
     result = {"success": True}
     controls = launcher._WindowControls(lambda: result)
 
     assert controls.open_music() == result
 
 
-def test_without_a_handover_the_music_card_reports_an_error() -> None:
+def test_without_a_music_callback_the_card_reports_an_error() -> None:
     assert launcher._WindowControls().open_music()["success"] is False
 
 
-def test_the_handover_helper_waits_for_the_server_before_opening_liner() -> None:
-    with (
+def _source_launch_patches(liner: Path):
+    return (
+        patch.object(launcher, "liner_directory", return_value=liner),
+        patch.object(launcher, "liner_executable", return_value=liner / "music.exe"),
         patch.object(
-            launcher, "_port_is_open", side_effect=[True, True, False, False]
+            launcher,
+            "liner_launch_command",
+            return_value=[str(liner / "music.exe"), "liner://home"],
         ),
-        patch.object(launcher.time, "sleep") as sleep,
-        patch.object(launcher, "open_music", return_value=0) as open_music,
-    ):
-        assert launcher.open_music_after_server_exit(Path("."), 8765) == 0
-
-    assert sleep.call_count == 2
-    open_music.assert_called_once()
+    )
 
 
-def test_the_frozen_handover_opens_the_installed_liner() -> None:
+def test_launch_music_rebuilds_a_stale_source_build_first(tmp_path: Path) -> None:
+    liner = tmp_path / "desktop" / "liner"
+    liner.mkdir(parents=True)
+    (liner / "package.json").write_text("{}", encoding="utf-8")
+    process = Mock()
+    process.wait.side_effect = subprocess.TimeoutExpired("music.exe", 0.75)
+    directory, executable, command = _source_launch_patches(liner)
+
     with (
-        patch.object(launcher, "_port_is_open", side_effect=[True, False, False]),
-        patch.object(launcher.time, "sleep"),
+        directory,
+        executable,
+        command,
+        patch.object(launcher, "liner_build_is_current", return_value=False),
+        patch("build_export.build_liner_app") as build,
+        patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
+    ):
+        assert launcher.launch_music(tmp_path) == 0
+
+    build.assert_called_once_with(tmp_path)
+    popen.assert_called_once()
+
+
+def test_launch_music_reuses_a_current_source_build(tmp_path: Path) -> None:
+    liner = tmp_path / "desktop" / "liner"
+    liner.mkdir(parents=True)
+    (liner / "package.json").write_text("{}", encoding="utf-8")
+    process = Mock()
+    process.wait.side_effect = subprocess.TimeoutExpired("music.exe", 0.75)
+    directory, executable, command = _source_launch_patches(liner)
+
+    with (
+        directory,
+        executable,
+        command,
+        patch.object(launcher, "liner_build_is_current", return_value=True),
+        patch("build_export.build_liner_app") as build,
+        patch.object(launcher.subprocess, "Popen", return_value=process),
+    ):
+        assert launcher.launch_music(tmp_path) == 0
+
+    build.assert_not_called()
+
+
+def test_launch_music_uses_the_installed_edition_when_frozen(tmp_path: Path) -> None:
+    process = Mock()
+    process.wait.side_effect = subprocess.TimeoutExpired("music.exe", 0.75)
+    with (
         patch.object(launcher.sys, "frozen", True, create=True),
         patch.object(
             launcher,
             "liner_launcher_spec",
-            return_value=(["dowflow-music.exe"], Path(".")),
-        ),
-        patch.object(launcher.subprocess, "Popen") as popen,
+            return_value=(["dowflow-music.exe", "liner://home"], tmp_path),
+        ) as spec,
+        patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
     ):
-        assert launcher.open_music_after_server_exit(Path("."), 8765) == 0
+        assert launcher.launch_music(tmp_path) == 0
 
-    popen.assert_called_once()
-
-
-def test_handover_errors_are_kept_in_a_stable_log(tmp_path: Path) -> None:
-    previous = launcher._update_log_path
-    try:
-        launcher._start_music_handover_log(tmp_path)
-        launcher._log("[ERROR] test handover failure")
-
-        log = tmp_path / "logs" / "music-handover.log"
-        assert launcher._update_log_path == log
-        assert "test handover failure" in log.read_text(encoding="utf-8")
-    finally:
-        launcher._update_log_path = previous
+    assert popen.call_args.args[0] == ["dowflow-music.exe", "liner://home"]
+    assert spec.call_args.kwargs["attach_to_menu"] is False
 
 
-def test_the_native_handover_starts_the_helper_and_closes_the_menu() -> None:
-    class Window:
-        def destroy(self) -> None:
-            pass
-
-    window = Window()
+def test_launch_music_from_the_menu_asks_to_attach(tmp_path: Path) -> None:
+    process = Mock()
+    process.wait.side_effect = subprocess.TimeoutExpired("music.exe", 0.75)
     with (
-        patch.object(launcher.subprocess, "Popen") as popen,
-        patch.object(launcher._WindowControls, "_window", return_value=window),
-        patch.object(launcher.threading, "Timer") as timer,
+        patch.object(launcher.sys, "frozen", True, create=True),
+        patch.object(
+            launcher,
+            "liner_launcher_spec",
+            return_value=(
+                ["dowflow-music.exe", "liner://home", "--attach-dowflow-menu"],
+                tmp_path,
+            ),
+        ) as spec,
+        patch.object(launcher.subprocess, "Popen", return_value=process),
     ):
-        result = launcher._handover_to_music(8765)
+        assert launcher.launch_music(tmp_path, attach_to_menu=True) == 0
 
-    assert result == {"success": True}
-    popen.assert_called_once()
-    command = popen.call_args.args[0]
-    assert command[-2:] == ["--open-music-after-exit", "8765"]
-    assert timer.call_args.args[1] == window.destroy
+    assert spec.call_args.kwargs["attach_to_menu"] is True
+
+
+def test_launch_music_reports_an_immediate_crash(tmp_path: Path) -> None:
+    process = Mock()
+    process.wait.return_value = 1
+    with (
+        patch.object(launcher.sys, "frozen", True, create=True),
+        patch.object(
+            launcher,
+            "liner_launcher_spec",
+            return_value=(["dowflow-music.exe"], tmp_path),
+        ),
+        patch.object(launcher.subprocess, "Popen", return_value=process),
+    ):
+        assert launcher.launch_music(tmp_path) == 1
+
+
+def test_the_native_music_card_opens_liner_without_closing_the_menu(
+    tmp_path: Path,
+) -> None:
+    with patch.object(launcher, "launch_music", return_value=0) as launch:
+        assert launcher._open_music_from_menu(tmp_path) == {"success": True}
+
+    launch.assert_called_once_with(tmp_path, attach_to_menu=True)
+
+
+def test_the_native_music_card_reports_a_launch_failure_without_closing(
+    tmp_path: Path,
+) -> None:
+    with patch.object(launcher, "launch_music", return_value=1):
+        result = launcher._open_music_from_menu(tmp_path)
+
+    assert result["success"] is False
+    assert "could not be started" in result["error"]

@@ -16,6 +16,7 @@ export function HistoryNavIsland({ className }: HistoryNavIslandProps) {
 
   return (
     <div
+      data-testid="history-nav-island"
       data-no-window-drag
       data-no-tooltip="true"
       className={cn(

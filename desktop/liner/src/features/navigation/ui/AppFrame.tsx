@@ -73,6 +73,7 @@ import { UpdateModal, UpdateToastBridge } from "@/features/updater";
 import { YoutubeSignInNotice } from "@/features/youtube-auth";
 import { HumanCheckNotice } from "@/features/human-check";
 import { useOfflineModeStore } from "@/features/connectivity";
+import { useIsDowflowPage } from "@/features/dowflow";
 
 interface AppFrameProps {
   children: React.ReactNode;
@@ -251,12 +252,17 @@ export default function AppFrame({ children }: AppFrameProps) {
   const hasSearchQuery = searchQuery.trim().length > 0;
   const isFullscreenRoute = pathname === "/player";
   const isFullscreenPlayer = isFullscreenRoute || fullscreenPlayerOpen;
+  // DowFlow is already a complete application inside the local server. Keep
+  // the Liner window controls, but leave the embedded app its full canvas:
+  // no Liner sidebar, history island, mini player or queue panel around it.
+  const isDowflowPage = useIsDowflowPage();
+  const showMiniPlayer = shouldShowMiniPlayer && !isDowflowPage;
   const shellChildrenRef = useRef<React.ReactNode>(null);
   if (!isFullscreenRoute) {
     shellChildrenRef.current = children;
   }
   const isRightDrawerOpen =
-    queuePopupOpen && !searchOpen && !isFullscreenPlayer;
+    !isDowflowPage && queuePopupOpen && !searchOpen && !isFullscreenPlayer;
 
   const openFullscreenPlayer = useCallback(() => {
     setFullscreenPlayerOpen(true);
@@ -749,7 +755,10 @@ export default function AppFrame({ children }: AppFrameProps) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.22, ease: "easeOut" }}
-            className="absolute left-[64px] right-1.5 top-1.5 z-[45]"
+            className={cn(
+              "absolute right-1.5 top-1.5 z-[45]",
+              isDowflowPage ? "left-1.5" : "left-[64px]",
+            )}
           >
             <Header
               searchOpen={searchOpen}
@@ -765,15 +774,18 @@ export default function AppFrame({ children }: AppFrameProps) {
           fullscreenPlayerOpen && fullscreenEffectsReady && "invisible",
         )}
       >
-        <aside
-          ref={sidebarRef}
-          className="w-[52px] shrink-0 z-[45] relative flex flex-col"
-        >
-          <Sidebar
-            searchOpen={searchOpen}
-            onSearchToggle={handleSearchToggle}
-          />
-        </aside>
+        {!isDowflowPage && (
+          <aside
+            ref={sidebarRef}
+            data-testid="liner-sidebar"
+            className="w-[52px] shrink-0 z-[45] relative flex flex-col"
+          >
+            <Sidebar
+              searchOpen={searchOpen}
+              onSearchToggle={handleSearchToggle}
+            />
+          </aside>
+        )}
 
         <div className="flex-1 flex flex-col min-w-0 h-full relative gap-1.5 overflow-hidden">
           <main
@@ -782,7 +794,7 @@ export default function AppFrame({ children }: AppFrameProps) {
               // with their own 8px the hero lines up with the sidebar logo (16px)
               "flex-1 min-w-0 flex flex-col relative h-full overflow-hidden [--page-inset-top:8px]",
               "rounded-item",
-              shouldShowMiniPlayer && hasPageBackdrop
+              showMiniPlayer && hasPageBackdrop
                 ? "[--page-inset-bottom:64px] [--floating-inset-bottom:70px]"
                 : "[--page-inset-bottom:0px] [--floating-inset-bottom:0px]",
             )}
@@ -812,6 +824,7 @@ export default function AppFrame({ children }: AppFrameProps) {
                 {isRightDrawerOpen && (
                   <motion.aside
                     key="right-drawer"
+                    data-testid="liner-queue-drawer"
                     ref={queueDrawerRef}
                     initial={{ x: RIGHT_DRAWER_WIDTH }}
                     animate={{ x: 0 }}
@@ -827,9 +840,10 @@ export default function AppFrame({ children }: AppFrameProps) {
             )}
           </main>
 
-          {shouldShowMiniPlayer && (
+          {showMiniPlayer && (
             <div
               ref={miniPlayerContainerRef}
+              data-testid="liner-mini-player"
               // Above the right drawer (z-50) so the player's volume/speed/queue
               // popups, which live in this stacking context, aren't hidden by it.
               className={`relative z-[55] w-full shrink-0 ${hasPageBackdrop ? "-mt-[70px]" : ""}`}

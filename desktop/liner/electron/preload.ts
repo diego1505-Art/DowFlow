@@ -9,6 +9,9 @@ import type { SolveResult as YoutubeSolveResult } from "./youtube/n-solver";
 import type { MainNetResult } from "./netdiag";
 import type { NetProbeResult } from "./netprobe/types";
 import type { LocalServerStatus } from "./local-server";
+import type { DeeplinkTarget } from "./deeplink";
+
+export type { DeeplinkTarget };
 import type {
   LocalImportResult,
   LocalLibraryUsage,
@@ -27,11 +30,6 @@ export interface DiscordStatus {
   username?: string;
   avatarUrl?: string;
   viaArrpc?: boolean;
-}
-
-export interface DeeplinkTarget {
-  type: "artist" | "album" | "playlist" | "track";
-  id: string;
 }
 
 export interface ElectronCacheStats {

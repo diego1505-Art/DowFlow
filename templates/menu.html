@@ -257,10 +257,9 @@
                 window.parent.postMessage({ type: "dowflow:open-liner" }, "*");
                 return;
             }
-            // Native DowFlow window: Liner is a separate app with its own
-            // backend on the same fixed port. The native handover closes this
-            // menu (releasing the port) and starts Liner once it is free, so
-            // the user never keeps two windows for one app.
+            // Native DowFlow window: Liner attaches to this menu's running
+            // central server, so the menu stays open and keeps its other
+            // submenus available while Music opens in its own window.
             const nativeOpenMusic = window.pywebview?.api?.open_music;
             if (typeof nativeOpenMusic === "function") {
                 try {

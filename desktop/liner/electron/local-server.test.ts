@@ -94,6 +94,23 @@ describe("local server lifecycle", () => {
     );
   });
 
+  it("attaches to the menu's central server across editions when opened from the menu", async () => {
+    const manager = new LocalServerManager({
+      projectRoot: process.cwd(),
+      packaged: false,
+      expectedBuildId: "current-build",
+      allowExternalBuild: true,
+      fetchImpl: centralFetch("menu-build") as unknown as typeof fetch,
+    });
+
+    const status = await manager.start();
+
+    expect(status.state).toBe("ready");
+    expect(status.owned).toBe(false);
+    expect(status.message).toContain("menu DowFlow");
+    await manager.stop();
+  });
+
   it("refuses to attach to a central server with an older build", async () => {
     const fetchImpl = centralFetch("old-build");
     const manager = new LocalServerManager({

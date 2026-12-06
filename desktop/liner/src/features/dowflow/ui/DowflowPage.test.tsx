@@ -74,6 +74,42 @@ describe("DowflowPage", () => {
     expect(frame?.getAttribute("src")).toBe("http://127.0.0.1:8765/");
   });
 
+  it("offers a way back to Music when the embedded menu cannot start", async () => {
+    (window as any).linerElectron = {
+      localServerStatus: vi.fn().mockResolvedValue({
+        state: "error",
+        origin: "",
+        owned: true,
+        pid: 0,
+        restarts: 0,
+        message: "boom",
+      }),
+      onLocalServerStatus: vi.fn(() => () => {}),
+      retryLocalServer: vi.fn().mockResolvedValue(READY),
+    };
+
+    await act(async () => {
+      root.render(renderPage());
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const back = container.querySelector(
+      '[data-testid="dowflow-back-to-music"]',
+    );
+    expect(back).not.toBeNull();
+
+    await act(async () => {
+      (back as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+
+    expect(
+      container.querySelector('[data-testid="liner-home"]'),
+    ).not.toBeNull();
+  });
+
   it("offers a retry after an error and then embeds the recovered server", async () => {
     const retryLocalServer = vi.fn().mockResolvedValue(READY);
     (window as any).linerElectron = {

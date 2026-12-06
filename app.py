@@ -4,7 +4,6 @@ import importlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -455,60 +454,17 @@ def coming_soon_page():
     )
 
 
-def _liner_launcher_spec() -> tuple[list[str], Path] | None:
-    """Return the command that opens the DowFlow Music (Liner) desktop app.
-
-    The lookup lives in ``launcher.py`` because the Music handover runs in the
-    native window process, after this server has stopped.
-    """
-    from launcher import liner_launcher_spec
-
-    return liner_launcher_spec(
-        frozen=IS_FROZEN,
-        executable=Path(sys.executable).resolve(),
-        source_dir=SOURCE_DIR,
-    )
-
-
 @app.post("/api/music/open")
 def open_music_desktop_app():
-    """Open the DowFlow Music desktop app when no Electron bridge exists."""
-    spec = _liner_launcher_spec()
-    if spec is None:
-        return jsonify({
-            "success": False,
-            "error": "DowFlow Music (Liner) is not ready. Run start.bat music once to build it.",
-        }), 409
-    command, working_dir = spec
-    creation_flags = 0
-    if os.name == "nt":
-        creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
+    """Open DowFlow Music beside this menu when no Electron bridge exists."""
+    from launcher import launch_music
+
     try:
-        process = subprocess.Popen(
-            command,
-            cwd=str(working_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creation_flags,
-            close_fds=True,
-        )
-    except OSError as exc:
+        code = launch_music(SOURCE_DIR, attach_to_menu=True)
+    except Exception as exc:
         log.warning("Unable to open DowFlow Music: %s", exc)
         return jsonify({"success": False, "error": str(exc)}), 500
-    # Popen only proves the executable exists: a missing DLL or a broken
-    # install exits at once.  The menu closes itself after this success, so a
-    # crash here would leave the user with no window at all.  A launch that
-    # hands off to an already-running instance exits with code 0: that is a
-    # successful handover too.
-    try:
-        exit_code = process.wait(timeout=0.75)
-    except subprocess.TimeoutExpired:
-        return jsonify({"success": True})
-    if exit_code != 0:
-        log.warning("DowFlow Music stopped while starting (code %s)", exit_code)
+    if code != 0:
         return jsonify(
             {
                 "success": False,

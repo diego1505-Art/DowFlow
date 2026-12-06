@@ -54,8 +54,8 @@ def test_central_music_backend_serves_the_dowflow_pages() -> None:
             assert b'data-menu-id="video"' in menu.data
             assert b'data-menu-id="film"' in menu.data
             assert b"dowflow:open-liner" in menu.data
-            # The standalone window hands the session to Liner through the
-            # native API, which closes the menu instead of leaving two windows.
+            # The standalone window opens Music through the native API and
+            # keeps the menu; the browser fallback uses the same launch path.
             assert b"open_music" in menu.data
             assert b"/api/music/open" in menu.data
             csp = menu.headers["Content-Security-Policy"]

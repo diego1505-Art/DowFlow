@@ -22,6 +22,17 @@ describe("parseDeeplink", () => {
     });
   });
 
+  it("accepts the internal home launch signal", () => {
+    expect(parseDeeplink("liner://home")).toEqual({ type: "home" });
+    expect(parseDeeplink("liner://home/")).toEqual({ type: "home" });
+  });
+
+  it("does not let the home signal carry a payload", () => {
+    expect(parseDeeplink("liner://home?id=RGdkabupfPI")).toBeNull();
+    expect(parseDeeplink("liner://home/path")).toBeNull();
+    expect(parseDeeplink("liner://home#player")).toBeNull();
+  });
+
   it("accepts artist names used when a track has no channel id", () => {
     expect(parseDeeplink("liner://artist?id=LATIN%20MAFIA")).toEqual({
       type: "artist",

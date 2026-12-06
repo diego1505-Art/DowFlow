@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import tempfile
 import time
 import unittest
@@ -16,12 +15,13 @@ import launcher
 
 
 class LinerLauncherTests(unittest.TestCase):
-    def _spec_for(self, executable: Path):
-        with (
-            mock.patch.object(app, "IS_FROZEN", True),
-            mock.patch.object(app.sys, "executable", str(executable)),
-        ):
-            return app._liner_launcher_spec()
+    def _spec_for(self, executable: Path, *, attach_to_menu: bool = False):
+        return launcher.liner_launcher_spec(
+            frozen=True,
+            executable=executable.resolve(),
+            source_dir=executable.parent,
+            attach_to_menu=attach_to_menu,
+        )
 
     def test_menu_edition_finds_music_installed_beside_it(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -38,8 +38,27 @@ class LinerLauncherTests(unittest.TestCase):
             spec = self._spec_for(executable)
 
             self.assertIsNotNone(spec, "the menu must find the installed Music edition")
-            self.assertEqual(spec[0], [str(liner.resolve())])
+            self.assertEqual(spec[0], [str(liner.resolve()), "liner://home"])
             self.assertEqual(spec[1], music.resolve())
+
+    def test_only_the_menu_launch_marks_music_as_attached(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            music = Path(folder) / "DowFlow" / "submenus" / "music"
+            music.mkdir(parents=True)
+            executable = music / "dowflow-music.exe"
+            executable.write_text("exe", encoding="utf-8")
+
+            spec = self._spec_for(executable, attach_to_menu=True)
+
+            self.assertIsNotNone(spec)
+            self.assertEqual(
+                spec[0],
+                [
+                    str(executable.resolve()),
+                    "liner://home",
+                    "--attach-dowflow-menu",
+                ],
+            )
 
     def test_music_edition_finds_its_own_executable(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -51,7 +70,10 @@ class LinerLauncherTests(unittest.TestCase):
             spec = self._spec_for(executable)
 
             self.assertIsNotNone(spec)
-            self.assertEqual(spec[0], [str(executable.resolve())])
+            self.assertEqual(
+                spec[0],
+                [str(executable.resolve()), "liner://home"],
+            )
 
     def test_no_music_edition_returns_none(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -63,42 +85,28 @@ class LinerLauncherTests(unittest.TestCase):
             self.assertIsNone(self._spec_for(executable))
 
 
-class MusicHandoverTests(unittest.TestCase):
-    """The menu only closes itself when Liner actually took over."""
+class MusicLaunchEndpointTests(unittest.TestCase):
+    """Opening Music leaves the menu available and reports a failed launch."""
 
-    def _post(self, process):
-        with (
-            mock.patch.object(
-                app,
-                "_liner_launcher_spec",
-                return_value=(["dowflow-music.exe"], Path.cwd()),
-            ),
-            mock.patch.object(app.subprocess, "Popen", return_value=process),
-        ):
+    def _post(self, code: int):
+        with mock.patch.object(launcher, "launch_music", return_value=code):
             return app.app.test_client().post("/api/music/open")
 
-    def test_a_liner_that_crashes_keeps_the_menu_open(self) -> None:
-        class Process:
-            def wait(self, timeout=None):
-                return 1
-
-        response = self._post(Process())
+    def test_a_failed_launch_keeps_the_menu_available(self) -> None:
+        response = self._post(1)
 
         self.assertEqual(response.status_code, 500)
         self.assertFalse(response.get_json()["success"])
 
-    def test_a_running_liner_completes_the_handover(self) -> None:
-        class Process:
-            def wait(self, timeout=None):
-                raise subprocess.TimeoutExpired("dowflow-music.exe", timeout)
-
-        response = self._post(Process())
+    def test_a_running_music_app_leaves_the_menu_open(self) -> None:
+        with mock.patch.object(launcher, "launch_music", return_value=0) as launch:
+            response = app.app.test_client().post("/api/music/open")
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["success"])
+        launch.assert_called_once_with(app.SOURCE_DIR, attach_to_menu=True)
 
-
-    def test_source_mode_prefers_the_fresh_build(self) -> None:
+    def test_source_mode_uses_the_fresh_build(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "src"
             liner = source / "desktop" / "liner"
@@ -111,11 +119,11 @@ class MusicHandoverTests(unittest.TestCase):
             fresh = liner / "release-build" / "win-unpacked" / "dowflow-music.exe"
             fresh.write_text("exe", encoding="utf-8")
 
-            with (
-                mock.patch.object(app, "IS_FROZEN", False),
-                mock.patch.object(app, "SOURCE_DIR", source),
-            ):
-                spec = app._liner_launcher_spec()
+            spec = launcher.liner_launcher_spec(
+                frozen=False,
+                executable=Path("DowFlow.exe"),
+                source_dir=source,
+            )
 
             self.assertIsNotNone(spec)
             # The fresh local build runs on its own Electron profile so the
@@ -123,9 +131,24 @@ class MusicHandoverTests(unittest.TestCase):
             executable, *flags = spec[0]
             self.assertEqual(executable, str(fresh))
             self.assertEqual(
-                flags, [f"--user-data-dir={source / 'music-profile'}"]
+                flags,
+                [
+                    f"--user-data-dir={source / 'music-profile'}",
+                    "liner://home",
+                ],
             )
             self.assertTrue((source / "music-profile").is_dir())
+
+    def test_source_launch_returns_to_music_without_attaching_normally(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            command = launcher.liner_launch_command(Path(folder))
+            menu_command = launcher.liner_launch_command(
+                Path(folder), attach_to_menu=True
+            )
+
+        self.assertIn("liner://home", command)
+        self.assertNotIn("--attach-dowflow-menu", command)
+        self.assertIn("--attach-dowflow-menu", menu_command)
 
 class MusicBuildFreshnessTests(unittest.TestCase):
     """start.bat music must rebuild the packaged app when sources changed."""

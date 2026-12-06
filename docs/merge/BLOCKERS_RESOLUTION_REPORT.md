@@ -74,8 +74,8 @@ Chemins de distribution :
 | `build_export.py` → `EDITIONS["music"]` (`"liner": True`, `"app_exe": "dowflow-music.exe"`) | Construit l'édition Music |
 | `build_export.py` → `build_liner_app()` | `electron-builder` produit `dowflow-music.exe` et un installateur NSIS |
 | `build/installer.iss` → `LinerDir` → `{app}\submenus\music` | L'installateur DowFlow copie l'application Liner |
-| `app.py` → `_liner_launcher_spec()` et `/api/music/open` | Le menu DowFlow ouvre DowFlow Music |
-| `start.bat music` → `launcher.py --music` → `open_music()` | Lancement local et reconstruction |
+| `app.py` → `/api/music/open` → `launcher.launch_music()` | Le menu DowFlow ouvre DowFlow Music sans se fermer |
+| `start.bat music` → `launcher.py --music` → `launch_music()` | Lancement local et reconstruction |
 | `desktop/liner/package.json` | `productName: DowFlow Music`, `appId: com.dowflow.music`, protocole `liner`, publication GitHub `diego1505-Art/DowFlow` |
 
 ### 2.2 Conditions exactes de la licence
@@ -141,7 +141,7 @@ autorisation écrite n'est pas obtenue.** Cela concerne :
 - `build_export.py` (édition `music` et édition `all`) ;
 - `build/installer.iss` (`LinerDir`) ;
 - `app.py` (`/api/music/open`) ;
-- `start.bat music`, `launcher.py --music` et `open_music()` ;
+- `start.bat music`, `launcher.py --music` et `launch_music()` ;
 - `test_electron_shell.py`, `test_liner_launcher.py`, `test_liner_update.py`,
   `test_music_packaging.py`.
 

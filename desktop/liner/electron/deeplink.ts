@@ -18,10 +18,11 @@ const DEEP_LINK_IDS: Record<string, RegExp> = {
   track: /^[A-Za-z0-9_-]{11}$/,
 };
 
-export interface DeeplinkTarget {
-  type: "artist" | "album" | "playlist" | "track";
-  id: string;
-}
+export type DeeplinkTarget =
+  | { type: "artist" | "album" | "playlist" | "track"; id: string }
+  // Internal launch signal: the DowFlow menu asks the running Music window to
+  // come back to its home instead of reopening the embedded DowFlow route.
+  | { type: "home" };
 
 export function parseDeeplink(raw: string): DeeplinkTarget | null {
   let url: URL;
@@ -32,6 +33,12 @@ export function parseDeeplink(raw: string): DeeplinkTarget | null {
   }
   if (url.protocol !== `${DEEP_LINK_SCHEME}:`) return null;
   const type = url.hostname.toLowerCase();
+  if (type === "home") {
+    // No payload and no path: home is only a launch signal, not a share target.
+    if (url.pathname !== "" && url.pathname !== "/") return null;
+    if (url.search !== "" || url.hash !== "") return null;
+    return { type: "home" };
+  }
   const pattern = DEEP_LINK_IDS[type];
   if (!pattern) return null;
   // exactly one id param, extras rejected so ?id=a&id=b can't pick a winner
@@ -39,7 +46,7 @@ export function parseDeeplink(raw: string): DeeplinkTarget | null {
   if (ids.length !== 1) return null;
   const id = ids[0]!;
   if (!pattern.test(id)) return null;
-  return { type: type as DeeplinkTarget["type"], id };
+  return { type: type as "artist" | "album" | "playlist" | "track", id };
 }
 
 export function findDeeplinkArg(argv: string[]): string | undefined {

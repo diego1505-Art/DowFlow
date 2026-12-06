@@ -1,12 +1,8 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import type { DeeplinkTarget } from "../../electron/deeplink";
 import { api, toClientTrack } from "@/shared/api";
 import { playerEngine } from "@/features/player";
-
-interface DeeplinkTarget {
-  type: "artist" | "album" | "playlist" | "track";
-  id: string;
-}
 
 // opens shared entities arriving via liner:// deeplinks (main pre-validates)
 export default function DeeplinkHandler() {
@@ -17,6 +13,9 @@ export default function DeeplinkHandler() {
       void (async () => {
         try {
           switch (target.type) {
+            case "home":
+              navigate("/");
+              break;
             case "artist":
               navigate(`/artist?id=${encodeURIComponent(target.id)}`);
               break;

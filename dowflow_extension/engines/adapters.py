@@ -9,7 +9,13 @@ from __future__ import annotations
 import shutil
 from urllib.parse import urlsplit
 
-from .setup import loostream_url_issues, parse_wastream_url
+from ..delivery.config import EngineConfig
+from .setup import (
+    loostream_base_url,
+    loostream_url_issues,
+    parse_wastream_url,
+    update_loostream_url,
+)
 from .stremio import StremioEngine
 
 
@@ -21,6 +27,11 @@ class CometEngine(StremioEngine):
 class WAStreamEngine(StremioEngine):
     engine_id = "wastream"
     label = "WAStream"
+
+    @property
+    def public_url(self) -> str:
+        # The per-user prefix contains the encrypted debrid account.
+        return parse_wastream_url(self.base_url).get("base") or self.base_url
 
     @property
     def configured(self) -> bool:
@@ -50,6 +61,18 @@ class WAStreamEngine(StremioEngine):
 class LooStreamEngine(StremioEngine):
     engine_id = "loostream"
     label = "LooStream"
+
+    def __init__(self, config: EngineConfig):
+        super().__init__(config)
+        # The central TMDB key arrives in ``config.tmdb_api_key``, but the
+        # engine only reads its encoded URL.  Rebuild that URL once so the key
+        # actually reaches LooStream instead of staying an unused field.
+        if config.tmdb_api_key:
+            self.base_url = update_loostream_url(config.url, config.tmdb_api_key)
+
+    @property
+    def public_url(self) -> str:
+        return loostream_base_url(self.base_url)
 
     @property
     def configured(self) -> bool:
@@ -82,6 +105,17 @@ class MediaFusionEngine(StremioEngine):
 
     engine_id = "mediafusion"
     label = "MediaFusion"
+
+    @property
+    def public_url(self) -> str:
+        # A MediaFusion manifest URL can embed a per-user secret prefix.
+        try:
+            parts = urlsplit(self.base_url)
+        except ValueError:
+            return ""
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}"
+        return ""
 
     @property
     def _local_without_docker(self) -> bool:

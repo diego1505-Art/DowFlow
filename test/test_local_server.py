@@ -187,6 +187,10 @@ def test_addon_manifest_and_pages_are_available(central) -> None:
         assert client.get("/addon/manifest.json").json()["id"] == payload["id"]
         assert client.get("/configure").status_code == 200
         assert client.get("/sources").status_code == 200
+        # These two pages call the addon API at the central root, not under
+        # /addon: both prefixes must stay aliased on 8765.
+        assert client.get("/api/indexers").status_code == 200
+        assert client.get("/api/player/status").status_code == 200
         assert client.get("/health").status_code == 200
 
 

@@ -12,7 +12,7 @@ import httpx
 from ..delivery.config import SOURCE_DEBRID_PROVIDERS, SourcesConfig
 from .debrid import DebridJobRunner, redact_provider_url
 from .hashlists import Hashlist, parse_hashlist
-from .providers import DebridError, DebridPending
+from .providers import DebridError, DebridPending, build_provider
 from .store import SourceError, SourceNotFound, SourceStore, SourceValidationError
 from .torrents import (
     extract_torrent_inputs,
@@ -79,18 +79,19 @@ class SourceManager:
     def require_enabled(self) -> None:
         if not self.enabled:
             raise SourceValidationError(
-                "Source Manager désactivé ; activez-le dans la configuration DowFlow"
+                "Source Manager désactivé ; ajoute un débrideur centralisé dans la configuration DowFlow"
             )
 
     def provider_names(self) -> list[str]:
         return list(SOURCE_DEBRID_PROVIDERS)
 
+    def provider_token(self, provider: str) -> str:
+        """The one lookup rule for every provider token in the configuration."""
+        name = (provider or "").strip().lower()
+        return str(getattr(self.config, f"{name}_token", "") or "")
+
     def configured_providers(self) -> list[str]:
-        return [
-            name
-            for name in self.provider_names()
-            if bool(getattr(self.config, f"{name}_token", ""))
-        ]
+        return [name for name in self.provider_names() if self.provider_token(name)]
 
     @property
     def dmm_configured(self) -> bool:
@@ -115,6 +116,27 @@ class SourceManager:
                 "hashlist_mapped": 0,
             },
         }
+
+    def validate_provider(self, provider: str = "") -> dict[str, Any]:
+        """Validate one configured provider without touching torrents or files.
+
+        Only the provider's read-only account endpoint is called.  The store is
+        never opened, so a failed token check cannot create or migrate a
+        database.
+        """
+        self.require_enabled()
+        name = (provider or self.config.provider or "").strip().lower()
+        if name not in SOURCE_DEBRID_PROVIDERS:
+            raise SourceValidationError(f"provider Debrid inconnu ({name})")
+        token = self.provider_token(name)
+        if not token:
+            raise SourceValidationError(f"aucune clé {name} configurée")
+        client = build_provider(name, token, timeout=float(self.config.timeout))
+        try:
+            account = client.account()
+        finally:
+            client.close()
+        return {"ok": True, **account}
 
     def add_text(self, text: str, *, provider: str = "") -> dict[str, Any]:
         self.require_enabled()
@@ -632,9 +654,7 @@ class SourceManager:
         )
         if link is None:
             return None
-        token = str(
-            getattr(self.config, f"{link['provider']}_token", "") or ""
-        )
+        token = self.provider_token(link["provider"])
         url, redacted = redact_provider_url(link["url"], token)
         if redacted or not url.startswith(("http://", "https://")):
             # A URL carrying the provider token is never exposed or served.
@@ -724,9 +744,7 @@ class SourceManager:
         self.require_enabled()
         result: list[dict[str, Any]] = []
         for link in self.store.get_links(source_id, provider):
-            token = str(
-                getattr(self.config, f"{link['provider']}_token", "") or ""
-            )
+            token = self.provider_token(link["provider"])
             url, redacted = redact_provider_url(link["url"], token)
             result.append({**link, "url": url, "redacted": redacted})
         return result
@@ -738,9 +756,7 @@ class SourceManager:
         self.require_enabled()
         result: list[dict[str, Any]] = []
         for item in self.store.get_provider_files(source_id, provider):
-            token = str(
-                getattr(self.config, f"{item['provider']}_token", "") or ""
-            )
+            token = self.provider_token(item["provider"])
             url, redacted = redact_provider_url(item["url"], token)
             result.append({**item, "url": url, "redacted": redacted})
         return result

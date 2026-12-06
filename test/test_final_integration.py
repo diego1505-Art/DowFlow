@@ -120,7 +120,9 @@ def test_app_exposes_reliability_and_profile(tmp_path: Path) -> None:
     assert "engines" in reliability.json()
     page = client.get("/configure")
     assert page.status_code == 200
-    assert "Profil de recherche" in page.text
+    assert "Langues audio préférées" in page.text
+    assert "Sous-titres préférés" in page.text
+    assert "Profil de recherche" not in page.text
     assert "Fiabilité persistante" not in page.text
     assert "<summary>Diagnostics</summary>" not in page.text
 

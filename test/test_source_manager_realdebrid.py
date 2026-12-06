@@ -1,3 +1,4 @@
+import json
 import unittest
 
 import httpx
@@ -71,6 +72,36 @@ class RealDebridContractTests(unittest.TestCase):
 
         with self.assertRaises(DebridPending):
             RealDebridProvider("secret-token", client=_client(handler)).resolve(MAGNET)
+
+    def test_account_validation_is_read_only_and_never_returns_the_token(self):
+        seen = []
+
+        def handler(request):
+            seen.append((request.method, request.url.path))
+            if request.url.path.endswith("/user"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "username": "tester",
+                        "email": "private@example.test",
+                        "premium": 86400,
+                        "expiration": "2026-12-31T00:00:00Z",
+                        "type": "premium",
+                    },
+                )
+            return httpx.Response(500)
+
+        account = RealDebridProvider(
+            "secret-token", client=_client(handler)
+        ).account()
+
+        self.assertEqual(seen, [("GET", "/rest/1.0/user")])
+        self.assertEqual(account["provider"], "realdebrid")
+        self.assertTrue(account["premium"])
+        self.assertEqual(account["account_type"], "premium")
+        payload = json.dumps(account)
+        self.assertNotIn("secret-token", payload)
+        self.assertNotIn("private@example.test", payload)
 
     def test_malformed_file_id_does_not_crash(self):
         def handler(request):

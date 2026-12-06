@@ -2010,7 +2010,7 @@ diff --git a/src/components/MainNavBars/MainNavBars.tsx b/src/components/MainNav
 index 1b8037e..d0b36de 100644
 --- a/src/components/MainNavBars/MainNavBars.tsx
 +++ b/src/components/MainNavBars/MainNavBars.tsx
-@@ -4,9 +4,29 @@ import React, { memo } from 'react';
+@@ -4,9 +4,46 @@ import React, { memo } from 'react';
  import classnames from 'classnames';
  import { VerticalNavBar, HorizontalNavBar } from 'stremio/components/NavBar';
  import { useContentGamepadNavigation, useVerticalNavGamepadNavigation } from 'stremio/services/GamepadNavigation';
@@ -2022,16 +2022,33 @@ index 1b8037e..d0b36de 100644
 +
 +const onDowflowMenu = (event: React.MouseEvent) => {
 +    // Standalone Stremio has no DowFlow menu: keep the normal navigation.
++    // Central DowFlow serves Stremio at /stremio, including when the page is
++    // opened outside the film iframe; there the root is the DowFlow menu.
 +    if (window.self === window.top) {
++        if (window.location.pathname.startsWith('/stremio')) {
++            event.preventDefault();
++            window.location.assign('/');
++        }
 +        return;
 +    }
 +
 +    event.preventDefault();
 +
 +    try {
-+        window.parent.postMessage({ type: 'dowflow:menu' }, '*');
++        // The page around Stremio is DowFlow's own film shell on the same
++        // origin.  Navigate it directly: the former postMessage-only path did
++        // nothing when that shell did not mount its listener, which left the
++        // Menu tab dead.
++        window.parent.location.assign('/');
++        return;
 +    } catch (error) {
-+        // Nothing to tell: the tab simply stays put.
++        // A different embedder may be cross-origin.  Keep the message protocol
++        // for that case instead of navigating a window we do not own.
++        try {
++            window.parent.postMessage({ type: 'dowflow:menu' }, '*');
++        } catch (postError) {
++            // Nothing to tell: the tab simply stays put.
++        }
 +    }
 +};
 +

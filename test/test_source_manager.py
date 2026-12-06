@@ -258,6 +258,65 @@ class SourceManagerTests(unittest.TestCase):
 
 
 class SourceApiTests(unittest.TestCase):
+    def test_provider_validation_is_read_only_and_same_origin_only(self):
+        class FakeAccountProvider:
+            def account(self):
+                return {
+                    "provider": "realdebrid",
+                    "username": "tester",
+                    "account_type": "premium",
+                    "premium": True,
+                    "premium_seconds": 3600,
+                    "expiration": "2026-12-31T00:00:00Z",
+                }
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = create_app(
+                Settings(
+                    db_path=root / "dowflow.db",
+                    sources_db_path=root / "sources.db",
+                    secret=b"test-secret",
+                    config_path=root / "config.json",
+                ),
+                config_path=root / "config.json",
+            )
+            client = TestClient(app)
+            configured = client.post(
+                "/api/config",
+                json={
+                    "sources": {
+                        "enabled": True,
+                        "provider": "realdebrid",
+                        "realdebrid_token": "secret-token",
+                    }
+                },
+            )
+            self.assertEqual(configured.status_code, 200)
+
+            denied = client.get(
+                "/api/sources/providers/realdebrid/validate",
+                headers={"Origin": "https://malicious.example"},
+            )
+            self.assertEqual(denied.status_code, 403)
+
+            with patch(
+                "dowflow_extension.sources.manager.build_provider",
+                return_value=FakeAccountProvider(),
+            ):
+                validated = client.get(
+                    "/api/sources/providers/realdebrid/validate"
+                )
+            self.assertEqual(validated.status_code, 200, validated.text)
+            self.assertTrue(validated.json()["ok"])
+            self.assertTrue(validated.json()["premium"])
+            self.assertNotIn("secret-token", validated.text.lower())
+            # The read-only check must not create the source database or a job.
+            self.assertFalse((root / "sources.db").exists())
+
     def test_config_roundtrip_and_import_deduplication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -338,7 +397,8 @@ class SourceApiTests(unittest.TestCase):
             self.assertIn("Source Manager", page.text)
             config_page = client.get("/dowflow/config")
             self.assertEqual(config_page.status_code, 200)
-            self.assertIn("Source Manager DMM", config_page.text)
+            self.assertIn("Source Manager", config_page.text)
+            self.assertIn('href="/sources"', config_page.text)
 
             denied = client.get(
                 "/api/sources", headers={"Origin": "https://malicious.example"}

@@ -125,9 +125,15 @@ après retour    : « aucune modification », bouton désactivé, brouillon effa
 lignes Engines  : 3 · champ jeton TMDB WAStream présent
 ```
 
-## 4. Section Engines
+## 4. Section Engines (historique)
 
-Chaque moteur affiche : nom et URL réellement appelée, activation, état réel,
+> **Mise à jour B2.0 (6 décembre 2026) :** les panneaux de configuration
+> Engines ne sont plus rendus dans `/configure`. Les endpoints
+> `/api/engines/setup` et `/api/services/restart` ont été retirés avec eux ;
+> `/api/engines` reste le diagnostic en lecture seule. Voir
+> `docs/B2.0-DEBRID-AUDIT.md` pour l'architecture actuelle.
+
+Chaque moteur affichait : nom et URL réellement appelée, activation, état réel,
 temps de réponse, nombre de résultats, dernière erreur, bouton **Tester**,
 bouton **Redémarrer** (actif uniquement si le Service Manager possède le
 processus — sinon désactivé avec la raison), et un panneau de configuration.
@@ -143,8 +149,8 @@ Endpoints ajoutés :
 GET  /api/engines                  état réel + services + manques de configuration
 GET  /api/engines/test/stream      test progressif (SSE)
 POST /api/engines/test             test JSON de tous/plusieurs moteurs
-POST /api/engines/setup            configure WAStream ou LooStream
-POST /api/services/restart         redémarrage supervisé uniquement
+POST /api/engines/setup            retiré en B2.0
+POST /api/services/restart         retiré en B2.0
 ```
 
 Toutes les écritures vérifient l'origine (`Origin` non local → 403) ; le
@@ -233,7 +239,7 @@ UI /configure (DOM)                         navigation, 3 lignes Engines, brouil
 
 Tests ajoutés : `test/test_ux_performance.py` (8 tests) — URL LooStream
 aller/retour et diagnostics, `.env` WAStream idempotent, sondes parallèles et
-cache, présence de la navigation et de la section Engines, garde d'origine,
+cache, présence de la navigation et des préférences de qualité/langues, garde d'origine,
 configuration LooStream sans clé TMDB, configuration WAStream sans débrideur,
 équivalence du classement avec cache de features.
 

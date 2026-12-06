@@ -46,7 +46,10 @@ def test_stremio_configure_button_and_local_page(tmp_path: Path) -> None:
     assert 'id="close-config"' in page.text
     assert 'id="addon-card"' not in page.text
     assert "Performances" not in page.text
-    assert 'id="cache_stable_only"' in page.text
+    assert 'id="preferred_quality"' in page.text
+    assert 'data-language-picker="audio"' in page.text
+    assert 'data-language-picker="subtitles"' in page.text
+    assert 'id="cache_stable_only"' not in page.text
     for field_id in (
         "max_concurrent_searches",
         "engine_retries",

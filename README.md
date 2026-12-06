@@ -91,7 +91,7 @@ Stremio's Configure button opens the local page directly:
 http://127.0.0.1:8765/configure
 ```
 
-There is no separate dashboard: `/configure` is the single administration page, and `/` redirects to it. It has collapsed sections for the Delivery Engine, Engines, search settings, performance, integrations and diagnostics. Engine rows show their real state, latency and result count; the action button restarts or starts the local service. **Fermer** returns to Stremio's addons page with the local `dowflowApi` and `streamingServerUrl` parameters, so the DowFlow addon is installed in that Stremio profile; a tab opened by Stremio is simply closed when the browser allows it.
+`/` is the DowFlow menu; `/configure` is the addon administration page. It has collapsed sections for the Delivery Engine, the central debrid account, Torznab indexers, search quality/languages and integrations. Per-engine URL panels and service restart controls are no longer shown: a central debrid or TMDB credential fills the compatible engines, and `/sources` manages magnets, collections and local debrid jobs. **Fermer** returns to Stremio's addons page with the local `dowflowApi` and `streamingServerUrl` parameters, so the DowFlow addon is installed in that Stremio profile; a tab opened by Stremio is simply closed when the browser allows it.
 
 ### Engines
 
@@ -180,7 +180,7 @@ The manager owns the processes it starts, refuses to stop an external process it
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **578 passed, 1 skipped**. The Liner shell keeps its own Vitest suite: `cd desktop/liner && pnpm test` (**1076 passed, 1 skipped**). Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
+The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **590 passed, 1 skipped**. The Liner shell keeps its own Vitest suite: `cd desktop/liner && pnpm test` (**1086 passed, 1 skipped**). Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
 
 ## Windows build and installers
 

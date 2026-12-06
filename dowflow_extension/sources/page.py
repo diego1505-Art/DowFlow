@@ -671,7 +671,11 @@ async function refresh() {
     renderStatus(status);
     if (!status.enabled) {
       setSourceControlsEnabled(false);
-      text('sources-message', 'Active le Source Manager dans la configuration pour importer des sources.', 'bad');
+      state.players = {};
+      renderDetail(null);
+      renderCollections([]);
+      renderHashlists([]);
+      text('sources-message', 'Ajoute un débrideur centralisé dans la configuration pour activer le Source Manager.', 'bad');
       document.getElementById('sources-body').innerHTML = '<tr><td colspan="5" class="small">Source Manager désactivé.</td></tr>';
       document.getElementById('collections-body').innerHTML = '<tr><td colspan="3" class="small">Source Manager désactivé.</td></tr>';
       return;

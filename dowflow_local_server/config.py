@@ -192,6 +192,7 @@ ADDON_ROOT_ALIASES: tuple[str, ...] = (
     "/api/sources",
     "/api/collections",
     "/api/engines",
+    "/api/indexers",
+    "/api/player",
     "/api/addon",
-    "/api/services/restart",
 )

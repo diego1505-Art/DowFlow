@@ -111,6 +111,45 @@ describe("local server lifecycle", () => {
     await manager.stop();
   });
 
+  it("attaches from the menu even without a local backend to compare builds", async () => {
+    const fetchImpl = centralFetch("menu-build");
+    const manager = new LocalServerManager({
+      projectRoot: process.cwd(),
+      // A Music build launched from the menu ships no resources/backend, so
+      // resolving its own build id fails before any comparison can happen.
+      packaged: true,
+      resourcesPath: `${process.cwd()}/missing-resources`,
+      allowExternalBuild: true,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    const status = await manager.start();
+
+    expect(status.state).toBe("ready");
+    expect(status.owned).toBe(false);
+    expect(status.message).toContain("menu DowFlow");
+    // The menu's server is trusted immediately: no build-id probe may delay
+    // the window the user is waiting for.
+    const calls = fetchImpl.mock.calls.map(([url]) => String(url));
+    expect(calls.some((url) => url.endsWith("/api/status"))).toBe(false);
+    await manager.stop();
+  });
+
+  it("keeps refusing the menu server when no menu launched this instance", async () => {
+    const manager = new LocalServerManager({
+      projectRoot: process.cwd(),
+      packaged: true,
+      resourcesPath: `${process.cwd()}/missing-resources`,
+      fetchImpl: centralFetch("menu-build") as unknown as typeof fetch,
+    });
+
+    const status = await manager.start();
+
+    expect(status.state).toBe("error");
+    expect(status.owned).toBe(false);
+    await manager.stop();
+  });
+
   it("refuses to attach to a central server with an older build", async () => {
     const fetchImpl = centralFetch("old-build");
     const manager = new LocalServerManager({

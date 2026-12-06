@@ -1,8 +1,8 @@
 """UX & Performance 3.0 regression tests.
 
 Covers the measured latency fixes (parallel cached service probes, pooled HTTP
-clients), the configuration page navigation, the engine section and the real
-WAStream/LooStream configuration helpers.
+clients), the configuration page navigation, the quality and language
+preferences and the WAStream/LooStream configuration helpers.
 """
 
 from __future__ import annotations
@@ -15,9 +15,9 @@ from pathlib import Path
 import _bootstrap  # noqa: F401
 from fastapi.testclient import TestClient
 
-from dowflow_extension.app import create_app
+from dowflow_extension.app import QUALITY_CHOICES, create_app
 from dowflow_extension.core.ranking import extract_features, rank_streams
-from dowflow_extension.delivery import PreferencesConfig
+from dowflow_extension.delivery import QUALITY_RESOLUTIONS, PreferencesConfig
 from dowflow_extension.engines.setup import (
     build_loostream_config,
     build_loostream_url,
@@ -139,7 +139,9 @@ def test_service_probes_are_parallel_and_cached(monkeypatch, tmp_path: Path) -> 
     assert len(calls) == 6
 
 
-def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> None:
+def test_configuration_page_exposes_quality_and_language_preferences_only(
+    tmp_path: Path,
+) -> None:
     client = _app(tmp_path)
     page = client.get("/configure")
     assert page.status_code == 200
@@ -149,19 +151,52 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "Tableau de bord" not in html
     assert "Addon local" not in html
     assert "Tester tous les moteurs" not in html
-    assert "Configuration WAStream" in html
-    assert "Configuration MediaFusion" in html
-    assert "Configuration LooStream" in html
-    assert "engine-row-comet" in html
-    assert "engine-row-wastream" in html
-    form_start = html.index('id="config-form"')
-    form_end = html.index("</form>", form_start)
-    for engine in ("comet", "wastream", "loostream", "keyless", "mediafusion"):
-        position = html.index(f"id='{engine}_enabled'")
-        assert form_start < position < form_end
-    # Every block can be collapsed, including Engines and the search settings.
-    assert '<details class="card" id="engines-card" open>' in html
+    # The manual engine configuration is gone: the central key panels below
+    # fill the compatible engines automatically.
+    assert 'id="engines-card"' not in html
+    assert "Configuration Comet" not in html
+    assert "Configuration WAStream" not in html
+    assert "Configuration LooStream" not in html
+    assert "Configuration MediaFusion" not in html
+    assert "engine-row-comet" not in html
+    assert 'id="comet_enabled"' not in html
+    assert 'id="wastream_url"' not in html
+    assert 'id="loostream_url"' not in html
+    assert 'id="mediafusion_url"' not in html
+    assert "Source Manager DMM" not in html
+    assert 'href="/sources"' in html
+    # Search preferences keep the quality selector and both language panels.
     assert "<summary>Recherche et qualité</summary>" in html
+    assert 'id="preferred_quality"' in html
+    for quality, _label in QUALITY_CHOICES:
+        assert f'<option value="{quality}"' in html
+    assert '<option value="auto" selected>' in html
+    assert 'data-language-picker="audio"' in html
+    assert 'data-language-picker="subtitles"' in html
+    assert 'id="preferred_audio_languages"' in html
+    assert 'id="preferred_subtitles"' in html
+    assert 'data-language-input="preferred_audio_languages"' in html
+    assert 'data-language-input="preferred_subtitles"' in html
+    # The picker must read its hidden field from that explicit mapping: a
+    # suffix-based guess (`preferred_audio`) silently lost the saved audio
+    # preferences and saved an empty list.
+    assert 'languageInput(kind)' in html
+    assert "'preferred_' + kind" not in html
+    for old_setting in (
+        "search_profile",
+        "max_results",
+        "overall_timeout",
+        "prefer_hdr",
+        "prefer_dolby_vision",
+        "prefer_hevc",
+        "cache_enabled",
+        "cache_ttl",
+        "cache_max_entries",
+        "min_resolution",
+        "excluded_qualities",
+        "max_size_gb",
+    ):
+        assert old_setting not in html
     assert "#/addons" in html
     assert 'window.confirm("Supprimer l\'indexeur « "' in html
     assert "confirm('Supprimer l'indexeur" not in html
@@ -170,44 +205,65 @@ def test_configuration_page_exposes_navigation_and_engines(tmp_path: Path) -> No
     assert "sessionStorage" in html
 
 
-def test_remote_mediafusion_does_not_show_the_local_docker_warning(
+def test_search_preferences_round_trip_through_the_simplified_form(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "config.json").write_text(
-        json.dumps(
-            {
-                "engines": {
-                    "mediafusion": {
-                        "enabled": True,
-                        "url": "https://mediafusion.invalid/secret",
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    client = _app(tmp_path)
-    html = client.get("/configure").text
-    assert "Docker Desktop n'est pas installé sur ce PC" not in html
-    assert "data-restart='mediafusion'" not in html
-
-
-def test_engine_activation_flags_round_trip_through_the_config_form(tmp_path: Path) -> None:
     client = _app(tmp_path)
     response = client.post(
         "/api/config",
         json={
-            "engines": {
-                "keyless": {"enabled": False},
-                "mediafusion": {"enabled": True},
+            "preferences": {
+                "preferred_quality": "1080p",
+                "preferred_audio_languages": ["ja", "fr"],
+                "preferred_subtitles": ["fr"],
             }
         },
         headers=OWN_ORIGIN,
     )
     assert response.status_code == 200
+    data = response.json()
+    assert data["preferences"]["preferred_audio_languages"] == ["ja", "fr"]
+    assert data["preferences"]["preferred_subtitles"] == ["fr"]
+    assert data["preferences"]["preferred_quality"] == "1080p"
     page = client.get("/configure").text
-    assert "id='keyless_enabled' checked" not in page
-    assert "id='mediafusion_enabled' checked" in page
+    assert '<option value="1080p" selected>' in page
+    assert 'value="ja,fr"' in page
+    assert 'value="fr"' in page
+    assert 'value="ja" checked' in page
+    assert 'value="fr" checked' in page
+
+    # 360p is an accepted legacy value: it must stay selectable instead of
+    # being shown as "Automatique" and overwritten on the next save.
+    legacy = client.post(
+        "/api/config",
+        json={"preferences": {"preferred_quality": "360p"}},
+        headers=OWN_ORIGIN,
+    )
+    assert legacy.status_code == 200
+    assert legacy.json()["preferences"]["preferred_quality"] == "360p"
+    assert '<option value="360p" selected>' in client.get("/configure").text
+
+
+def test_preferred_quality_ranks_its_own_resolution_first() -> None:
+    resolutions = tuple(QUALITY_RESOLUTIONS)
+    streams = [
+        {
+            "name": f"DowFlow · Test · {resolution}",
+            "url": f"https://cdn.example/{resolution}.mp4",
+        }
+        for resolution in resolutions
+    ]
+    # A decorated 4K stream must not override an explicitly chosen quality.
+    streams.append(
+        {
+            "name": "DowFlow · Test · 2160p Dolby Vision HDR HEVC",
+            "url": "https://cdn.example/2160p-dv.mp4",
+            "behaviorHints": {"filename": "Movie.2160p.DV.HDR.HEVC.mkv"},
+        }
+    )
+    for preferred in resolutions:
+        ranked = rank_streams(streams, PreferencesConfig(preferred_quality=preferred))
+        assert preferred in ranked[0]["name"]
 
 
 def test_addon_install_writes_and_reports_the_profile(tmp_path: Path, monkeypatch) -> None:
@@ -281,40 +337,41 @@ def test_loostream_without_tmdb_key_is_configured() -> None:
     assert registry.get("loostream").configured is True
 
 
-def test_engine_panels_offer_start_for_stopped_services() -> None:
-    from dowflow_extension.app import _engine_panels
+def test_central_tmdb_key_rebuilds_the_loostream_url() -> None:
+    from dowflow_extension.delivery.config import (
+        EngineConfig,
+        EnginesConfig,
+        ExtensionConfig,
+        IntegrationsConfig,
+        apply_central_credentials,
+    )
+    from dowflow_extension.engines.registry import build_registry
+    from dowflow_extension.engines.setup import (
+        build_loostream_config,
+        build_loostream_url,
+        decode_loostream_url,
+        loostream_url_issues,
+    )
 
-    statuses = {
-        "comet": {"enabled": True, "online": True, "message": "en ligne", "url": "http://127.0.0.1:8000"},
-        "wastream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7000"},
-        "loostream": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7002"},
-        "keyless": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:7010"},
-        "mediafusion": {"enabled": True, "online": False, "message": "injoignable", "url": "http://127.0.0.1:8010"},
-    }
-    services = {
-        "comet": {"running": True, "owned": True},
-        "wastream": {"running": False, "owned": False},
-        "loostream": {"running": False, "owned": False},
-        "keyless": {"running": False, "owned": False},
-        "mediafusion": {"running": False, "owned": False},
-    }
-    panels = _engine_panels(statuses, services, {})
-    actions = "".join(panel["actions"] for panel in panels.values())
-    assert actions.count("Démarrer</button>") == 4
-    assert "disabled" not in actions
-    assert "state-mediafusion" in panels["mediafusion"]["summary"]
-
-    services["comet"] = {"running": True, "owned": False}
-    panels = _engine_panels(statuses, services, {})
-    actions = "".join(panel["actions"] for panel in panels.values())
-    assert actions.count("disabled") == 1
-
-    services["mediafusion"] = {"running": False, "owned": False, "available": False}
-    panels = _engine_panels(statuses, services, {})
-    mediafusion_actions = panels["mediafusion"]["actions"]
-    assert "mediafusion_enabled" in mediafusion_actions
-    assert "disabled" in mediafusion_actions
-    assert "Docker" in mediafusion_actions
+    old_url = build_loostream_url(
+        "http://127.0.0.1:7002",
+        build_loostream_config(pseudo="DowFlow", tmdb_api_key="old-key"),
+    )
+    config = ExtensionConfig(
+        integrations=IntegrationsConfig(
+            tmdb_enabled=True,
+            tmdb_api_key="central-key",
+        ),
+        engines=EnginesConfig(
+            loostream=EngineConfig(enabled=True, url=old_url),
+        ),
+    )
+    runtime = apply_central_credentials(config)
+    assert runtime.engines.loostream.tmdb_api_key == "central-key"
+    engine = build_registry(runtime.engines).get("loostream")
+    assert engine.base_url != old_url
+    assert decode_loostream_url(engine.base_url)["pseudo"] == "DowFlow"
+    assert loostream_url_issues(engine.base_url) == []
 
 
 def test_mediafusion_local_without_docker_is_unconfigured(monkeypatch) -> None:
@@ -370,39 +427,6 @@ def test_engines_api_and_origin_guard(tmp_path: Path) -> None:
         json={"media_type": "movie", "item_id": "tt0012349"},
     )
     assert forbidden.status_code == 403
-
-
-def test_loostream_setup_accepts_missing_tmdb_key(tmp_path: Path) -> None:
-    client = _app(tmp_path)
-    response = client.post(
-        "/api/engines/setup",
-        headers=OWN_ORIGIN,
-        json={"engine": "loostream", "pseudo": "DowFlow", "proxy_mode": "direct"},
-    )
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["ok"] is True
-    assert payload["issues"] == []
-    assert "pseudo" in payload["message"].lower()
-    assert "/" in payload["url"].split("127.0.0.1:7002", 1)[1]
-    assert payload["decoded"]["pseudo"] == "DowFlow"
-
-    config = client.get("/api/config").json()
-    assert config["engines"]["loostream"]["pseudo"] == "DowFlow"
-    assert config["engines"]["loostream"]["proxy_mode"] == "direct"
-
-
-def test_wastream_setup_requires_debrid_credentials(tmp_path: Path) -> None:
-    client = _app(tmp_path)
-    response = client.post(
-        "/api/engines/setup",
-        headers=OWN_ORIGIN,
-        json={"engine": "wastream", "source_url": "", "debrid_service": "alldebrid"},
-    )
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["ok"] is False
-    assert any("débrideur" in issue for issue in payload["issues"])
 
 
 def test_rank_streams_features_cache_is_equivalent() -> None:

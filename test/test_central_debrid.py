@@ -10,15 +10,20 @@ from fastapi.testclient import TestClient
 from dowflow_extension.app import create_app
 from dowflow_extension.delivery import (
     DebridConfig,
+    DeliveryConfig,
     EngineConfig,
     EnginesConfig,
     ExtensionConfig,
+    IntegrationsConfig,
     SourcesConfig,
+    TorznabIndexerConfig,
+    apply_central_credentials,
     apply_central_debrid,
     load_extension_config,
     save_extension_config,
     wastream_debrid_service,
 )
+from dowflow_extension.delivery.config import LocalSourcesConfig
 from dowflow_extension.settings import Settings
 
 
@@ -83,6 +88,8 @@ def test_central_key_fills_sources_and_wastream_only_when_empty() -> None:
     # manager never reads.
     assert runtime.sources.provider == "alldebrid"
     assert runtime.sources.alldebrid_token == "central"
+    # A central key is enough to use the manager: no separate switch to find.
+    assert runtime.sources.enabled is True
     assert runtime.engines.wastream.debrid_api_key == "central"
     assert runtime.engines.wastream.debrid_service == "alldebrid"
     # The saved configuration keeps the single key: nothing was copied into it.
@@ -104,6 +111,16 @@ def test_central_key_fills_sources_and_wastream_only_when_empty() -> None:
     assert preserved.sources.alldebrid_token == "own-token"
     assert preserved.engines.wastream.debrid_api_key == "own-wastream"
 
+    # With the activation checkbox gone, a central account also makes an
+    # already-keyed Source Manager usable instead of leaving it off.
+    disabled_source = ExtensionConfig(
+        debrid=DebridConfig(enabled=True, provider="alldebrid", api_key="central"),
+        sources=SourcesConfig(alldebrid_token="own-token", enabled=False),
+    )
+    activated = apply_central_credentials(disabled_source)
+    assert activated.sources.enabled is True
+    assert activated.sources.alldebrid_token == "own-token"
+
 
 def test_realdebrid_reaches_sources_but_never_wastream() -> None:
     config = ExtensionConfig(
@@ -118,6 +135,59 @@ def test_realdebrid_reaches_sources_but_never_wastream() -> None:
     assert wastream_debrid_service("realdebrid") == ""
     assert wastream_debrid_service("1fichier") == "1fichier"
     assert wastream_debrid_service("onefichier") == "1fichier"
+
+
+def test_central_tmdb_key_fills_both_keyless_engines() -> None:
+    config = ExtensionConfig(
+        integrations=IntegrationsConfig(tmdb_enabled=True, tmdb_api_key="tmdb-key"),
+        engines=EnginesConfig(
+            wastream=EngineConfig(enabled=True, url="http://127.0.0.1:7000/abc/def"),
+            loostream=EngineConfig(enabled=True, url="http://127.0.0.1:7002"),
+        ),
+    )
+    runtime = apply_central_credentials(config)
+    assert runtime.engines.wastream.tmdb_api_key == "tmdb-key"
+    assert runtime.engines.loostream.tmdb_api_key == "tmdb-key"
+    assert runtime.engines.loostream.enabled is True
+    assert config.engines.wastream.tmdb_api_key == ""
+    assert config.engines.loostream.tmdb_api_key == ""
+
+    fresh = ExtensionConfig(
+        integrations=IntegrationsConfig(tmdb_enabled=True, tmdb_api_key="tmdb-key"),
+        engines=EnginesConfig(loostream=EngineConfig(url="http://127.0.0.1:7002")),
+    )
+    assert apply_central_credentials(fresh).engines.loostream.enabled is True
+
+    prefixed_wastream = ExtensionConfig(
+        debrid=DebridConfig(enabled=True, provider="alldebrid", api_key="central"),
+        integrations=IntegrationsConfig(tmdb_enabled=True, tmdb_api_key="tmdb-key"),
+        engines=EnginesConfig(
+            wastream=EngineConfig(url="http://127.0.0.1:7000/abc/def")
+        ),
+    )
+    completed = apply_central_credentials(prefixed_wastream)
+    assert completed.engines.wastream.enabled is True
+    assert completed.engines.wastream.debrid_api_key == "central"
+
+    explicit = ExtensionConfig(
+        integrations=IntegrationsConfig(tmdb_enabled=True, tmdb_api_key="tmdb-key"),
+        engines=EnginesConfig(
+            wastream=EngineConfig(tmdb_api_key="own-wastream"),
+            loostream=EngineConfig(tmdb_api_key="own-loo"),
+        ),
+    )
+    preserved = apply_central_credentials(explicit)
+    assert preserved.engines.wastream.tmdb_api_key == "own-wastream"
+    assert preserved.engines.loostream.tmdb_api_key == "own-loo"
+
+    disabled = ExtensionConfig(
+        integrations=IntegrationsConfig(tmdb_enabled=False, tmdb_api_key="tmdb-key"),
+        engines=EnginesConfig(
+            wastream=EngineConfig(),
+            loostream=EngineConfig(),
+        ),
+    )
+    assert apply_central_credentials(disabled) is disabled
 
 
 def test_disabled_or_empty_central_account_changes_nothing() -> None:
@@ -263,57 +333,319 @@ def test_config_api_forgets_the_key_when_the_provider_changes(tmp_path: Path) ->
     assert "rd-key" not in (tmp_path / "config.json").read_text(encoding="utf-8")
 
 
-def test_wastream_setup_uses_the_central_key_without_copying_it(
-    tmp_path: Path, monkeypatch
-) -> None:
-    app = create_app(_settings(tmp_path), config_path=tmp_path / "config.json")
-    client = TestClient(app)
-    created: dict[str, str] = {}
-
-    monkeypatch.setattr(
-        "dowflow_extension.app.ensure_wastream_env",
-        lambda **_kwargs: {"sources": {}},
+def test_engine_status_url_hides_the_encoded_loostream_configuration() -> None:
+    from dowflow_extension.engines.registry import build_registry
+    from dowflow_extension.engines.setup import (
+        build_loostream_config,
+        build_loostream_url,
+        decode_loostream_url,
     )
 
-    def fake_create(_base, **kwargs):
-        created.update(kwargs)
-        return {"ok": True, "url": "http://127.0.0.1:7000/user/pass"}
+    url = build_loostream_url(
+        "http://127.0.0.1:7002",
+        build_loostream_config(pseudo="DowFlow", tmdb_api_key="central-key"),
+    )
+    engine = build_registry(
+        EnginesConfig(
+            loostream=EngineConfig(enabled=True, url=url, tmdb_api_key="central-key")
+        )
+    ).get("loostream")
+    assert engine is not None
+    public = engine.public_url
+    assert public == "http://127.0.0.1:7002"
+    assert decode_loostream_url(public) == {}
+    status = engine._status(
+        online=False,
+        status=None,
+        message="test",
+        manifest=None,
+    )
+    assert status["url"] == public
 
-    monkeypatch.setattr("dowflow_extension.app.create_wastream_user", fake_create)
 
-    saved = client.post(
-        "/api/config",
-        json={
-            "debrid": {
-                "enabled": True,
-                "provider": "alldebrid",
-                "api_key": "central-key",
+def test_health_and_engine_api_do_not_expose_the_encoded_url(tmp_path: Path) -> None:
+    from dowflow_extension.engines.setup import (
+        build_loostream_config,
+        build_loostream_url,
+    )
+
+    old_url = build_loostream_url(
+        "http://127.0.0.1:7002",
+        build_loostream_config(pseudo="DowFlow", tmdb_api_key="old-key"),
+    )
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "integrations": {
+                    "tmdb_enabled": True,
+                    "tmdb_api_key": "central-key",
+                },
+                "engines": {
+                    "loostream": {"enabled": True, "url": old_url},
+                },
             }
-        },
+        ),
+        encoding="utf-8",
     )
-    assert saved.status_code == 200
+    app = create_app(_settings(tmp_path), config_path=config_path)
+    engine = app.state.engines.get("loostream")
 
-    response = client.post(
-        "/api/engines/setup",
-        json={
-            "engine": "wastream",
-            "password": "password123",
-            "source_url": "https://example.org",
-            "tmdb_api_token": "tmdb-token",
-        },
+    async def fake_status(force: bool = False) -> dict:
+        return {
+            "loostream": engine._status(
+                online=False,
+                status=None,
+                message="test",
+                manifest=None,
+            )
+        }
+
+    app.state.engines.status_all = fake_status
+    client = TestClient(app)
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["engines"]["loostream"]["url"] == "http://127.0.0.1:7002"
+    api = client.get("/api/engines")
+    assert api.status_code == 200
+    loo = next(item for item in api.json()["engines"] if item["id"] == "loostream")
+    assert loo["url"] == "http://127.0.0.1:7002"
+    assert api.json()["loostream_issues"] == []
+
+
+def test_public_config_and_status_omit_engine_secret_urls() -> None:
+    from dowflow_extension.engines.registry import build_registry
+
+    config = ExtensionConfig(
+        engines=EnginesConfig(
+            wastream=EngineConfig(
+                enabled=True,
+                url="http://127.0.0.1:7000/user/encrypted-secret",
+            ),
+            mediafusion=EngineConfig(
+                enabled=True,
+                url="https://mf.example/secret-prefix/manifest.json",
+            ),
+        )
     )
+    public = config.public_dict()["engines"]
+    assert "url" not in public["wastream"]
+    assert "url" not in public["mediafusion"]
+
+    registry = build_registry(config.engines)
+    wastream = registry.get("wastream")
+    mediafusion = registry.get("mediafusion")
+    assert wastream.public_url == "http://127.0.0.1:7000"
+    assert mediafusion.public_url == "https://mf.example"
+
+
+def test_clear_secrets_removes_encoded_engine_keys(tmp_path: Path) -> None:
+    from dowflow_extension.engines.setup import (
+        build_loostream_config,
+        build_loostream_url,
+        decode_loostream_url,
+    )
+
+    old_url = build_loostream_url(
+        "http://127.0.0.1:7002",
+        build_loostream_config(pseudo="DowFlow", tmdb_api_key="old-key"),
+    )
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "engines": {
+                    "loostream": {
+                        "enabled": True,
+                        "url": old_url,
+                        "tmdb_api_key": "old-key",
+                    },
+                    "wastream": {
+                        "enabled": True,
+                        "url": "http://127.0.0.1:7000/uuid/secret",
+                        "debrid_api_key": "old-debrid",
+                        "tmdb_api_key": "old-tmdb",
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    client = TestClient(create_app(_settings(tmp_path), config_path=config_path))
+    response = client.post("/api/config", json={"clear_secrets": True})
     assert response.status_code == 200
-    assert response.json()["ok"] is True
-    # WAStream received the central key once, for account creation.
-    assert created["debrid_api_key"] == "central-key"
-    assert created["debrid_service"] == "alldebrid"
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    loo = saved["engines"]["loostream"]
+    wastream = saved["engines"]["wastream"]
+    assert loo["tmdb_api_key"] == ""
+    decoded = decode_loostream_url(loo["url"])
+    assert "tmdbKey" not in decoded
+    assert "mfPass" not in decoded
+    assert decoded["pseudo"] == "DowFlow"
+    assert loo["url"].startswith("http://127.0.0.1:7002/")
+    assert wastream["debrid_api_key"] == ""
+    assert wastream["tmdb_api_key"] == ""
+    assert wastream["url"] == "http://127.0.0.1:7000"
 
-    stored = load_extension_config(tmp_path / "config.json")
-    assert stored.debrid.api_key == "central-key"
-    assert stored.engines.wastream.debrid_api_key == ""
-    assert stored.engines.wastream.debrid_service == "alldebrid"
-    raw = (tmp_path / "config.json").read_text(encoding="utf-8")
-    assert raw.count("central-key") == 1
+
+def test_clear_secrets_removes_every_saved_credential(tmp_path: Path) -> None:
+    from dowflow_extension.engines.setup import (
+        build_loostream_config,
+        build_loostream_url,
+        decode_loostream_url,
+    )
+
+    old_loo = build_loostream_url(
+        "http://127.0.0.1:7002",
+        build_loostream_config(
+            pseudo="DowFlow",
+            tmdb_api_key="loo-tmdb",
+            proxy_mode="mediaflow",
+            mediaflow_url="https://mf.example",
+            mediaflow_password="loo-mf-pass",
+        ),
+    )
+    config = ExtensionConfig(
+        delivery=DeliveryConfig(mediaflow_api_password="delivery-mf-pass"),
+        integrations=IntegrationsConfig(
+            tmdb_api_key="tmdb-key",
+            aiostreams_api_key="aiostreams-key",
+            aiostreams_url="https://aio.example?token=ai-secret",
+            trakt_client_id="trakt-key",
+        ),
+        debrid=DebridConfig(
+            enabled=True, provider="realdebrid", api_key="central-key"
+        ),
+        engines=EnginesConfig(
+            wastream=EngineConfig(
+                enabled=True,
+                url="http://127.0.0.1:7000/user/encrypted-prefix",
+                debrid_api_key="wastream-debrid",
+                tmdb_api_key="wastream-tmdb",
+            ),
+            loostream=EngineConfig(
+                enabled=True, url=old_loo, tmdb_api_key="loo-tmdb"
+            ),
+            mediafusion=EngineConfig(
+                enabled=True,
+                url="https://mf.example/private-prefix/manifest.json?token=mf-token",
+            ),
+            local_sources=LocalSourcesConfig(
+                torznab_url="http://127.0.0.1:9696/1/api?apikey=legacy-secret",
+                torznab_indexers=(
+                    TorznabIndexerConfig(
+                        id="indexer-1",
+                        name="Indexer",
+                        url="http://127.0.0.1:9696/1/api?apikey=indexer-secret",
+                        api_key="indexer-secret",
+                    ),
+                ),
+            ),
+        ),
+        sources=SourcesConfig(
+            enabled=True,
+            provider="realdebrid",
+            realdebrid_token="rd-token",
+            alldebrid_token="ad-token",
+            torbox_token="tb-token",
+            dmm_api_key="dmm-key",
+        ),
+    )
+    config_path = tmp_path / "config.json"
+    save_extension_config(config, config_path)
+
+    client = TestClient(create_app(_settings(tmp_path), config_path=config_path))
+    response = client.post("/api/config", json={"clear_secrets": True})
+    assert response.status_code == 200
+
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    for section, fields in {
+        "delivery": ("mediaflow_api_password",),
+        "integrations": (
+            "tmdb_api_key",
+            "aiostreams_api_key",
+            "trakt_client_id",
+        ),
+        "debrid": ("api_key",),
+        "sources": (
+            "realdebrid_token",
+            "alldebrid_token",
+            "torbox_token",
+            "dmm_api_key",
+        ),
+    }.items():
+        for field in fields:
+            assert saved[section][field] == "", (section, field, saved[section])
+
+    wastream = saved["engines"]["wastream"]
+    assert wastream["url"] == "http://127.0.0.1:7000"
+    assert wastream["debrid_api_key"] == ""
+    assert wastream["tmdb_api_key"] == ""
+
+    loostream = saved["engines"]["loostream"]
+    assert loostream["tmdb_api_key"] == ""
+    decoded = decode_loostream_url(loostream["url"])
+    assert "tmdbKey" not in decoded
+    assert "mfPass" not in decoded
+
+    mediafusion = saved["engines"]["mediafusion"]
+    assert mediafusion["url"] == "https://mf.example"
+    assert mediafusion["enabled"] is False
+
+    assert saved["integrations"]["aiostreams_url"] == "https://aio.example"
+
+    local_sources = saved["engines"]["local_sources"]
+    assert local_sources["torznab_url"] == "http://127.0.0.1:9696/1/api"
+    indexer = local_sources["torznab_indexers"][0]
+    assert indexer["url"] == "http://127.0.0.1:9696/1/api"
+    assert indexer["api_key"] == ""
+
+    serialized = json.dumps(saved)
+    for secret in (
+        "central-key",
+        "wastream-debrid",
+        "wastream-tmdb",
+        "loo-tmdb",
+        "loo-mf-pass",
+        "delivery-mf-pass",
+        "tmdb-key",
+        "aiostreams-key",
+        "trakt-key",
+        "ai-secret",
+        "indexer-secret",
+        "legacy-secret",
+        "mf-token",
+        "rd-token",
+        "ad-token",
+        "tb-token",
+        "dmm-key",
+        "private-prefix",
+    ):
+        assert secret not in serialized
+
+
+def test_clear_mediafusion_keeps_a_safe_path_and_drops_a_secret_prefix() -> None:
+    from dowflow_extension.app import _mediafusion_public_url
+
+    assert (
+        _mediafusion_public_url("https://mf.example/addon/manifest.json?token=x")
+        == "https://mf.example/addon/manifest.json"
+    )
+    assert (
+        _mediafusion_public_url(
+            "https://mf.example/private-prefix/manifest.json?token=x"
+        )
+        == "https://mf.example"
+    )
+
+
+def test_clear_loostream_drops_an_unparseable_secret_path() -> None:
+    from dowflow_extension.engines.setup import strip_loostream_secrets
+
+    assert (
+        strip_loostream_secrets("http://127.0.0.1:7002/plain-secret-token")
+        == "http://127.0.0.1:7002"
+    )
 
 
 def test_config_api_saves_the_central_account_and_hides_it(tmp_path: Path) -> None:
@@ -346,7 +678,8 @@ def test_config_api_saves_the_central_account_and_hides_it(tmp_path: Path) -> No
     assert page.status_code == 200
     assert "Débrideur centralisé" in page.text
     assert "top-secret" not in page.text
-    # The page shows the effective Source Manager configuration, not the raw
-    # one where the central provider and token were still missing.
-    assert "fournie par le débrideur centralisé" in page.text
+    # The Source Manager is now reached from its own page; the central account
+    # still arrives in its runtime configuration without being displayed here.
+    assert 'href="/sources"' in page.text
+    assert "fournie par le débrideur centralisé" not in page.text
     assert '<option value="alldebrid" selected>' in page.text

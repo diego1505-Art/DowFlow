@@ -46,8 +46,9 @@ export interface LocalServerOptions {
   expectedBuildId?: string;
   /**
    * True when Liner was opened from the DowFlow menu: the menu's central
-   * server is a legitimate backend even when the installed Music edition has
-   * its own build id.  Normal launches keep rejecting an older external build.
+   * server is a legitimate backend even when its build id differs, or when
+   * this Music build ships no backend to compare it with.  Normal launches
+   * keep rejecting an older external build.
    */
   allowExternalBuild?: boolean;
   /** Injected in tests; production uses global fetch. */
@@ -138,9 +139,9 @@ export function resolveLocalServerCommand(options: {
  * Ask the exact backend this manager will launch for its build id.
  *
  * A source checkout answers through ``config.get_runtime_build_id``; a
- * packaged backend answers through its ``--build-id`` entry point.  The
- * command is deliberately not skipped: attaching to a server we cannot
- * verify would silently keep old code alive.
+ * packaged backend answers through its ``--build-id`` entry point.  Normal
+ * launches verify the exact backend before attaching; a Music launched from
+ * the DowFlow menu skips this probe and trusts that menu's server instead.
  */
 export function resolveLocalServerBuildId(options: {
   projectRoot: string;
@@ -314,7 +315,6 @@ export class LocalServerManager {
 
   private async verifyExistingBuild(): Promise<{
     ok: boolean;
-    mismatch?: boolean;
     message?: string;
   }> {
     let expected: string;
@@ -338,7 +338,6 @@ export class LocalServerManager {
     if (actual !== expected) {
       return {
         ok: false,
-        mismatch: true,
         message:
           `Un serveur DowFlow obsolète occupe déjà le port 8765 ` +
           `(build ${actual}, attendu ${expected}). Fermez-le puis relancez DowFlow.`,
@@ -378,21 +377,22 @@ export class LocalServerManager {
     this.publish("starting", "Démarrage du serveur local…", false);
     const existing = await this.health();
     if (existing === "central") {
+      if (this.options.allowExternalBuild) {
+        // Liner was opened from the standalone menu.  That menu's central
+        // server is the live DowFlow backend for this session, so attach
+        // before any build-id probe: a Music build launched from the menu may
+        // ship no backend to compute one, and the probe must not delay the
+        // window the user is waiting for.
+        this.owned = false;
+        this.startMonitor();
+        return this.publish(
+          "ready",
+          "Serveur local déjà actif (menu DowFlow)",
+          false,
+        );
+      }
       const verified = await this.verifyExistingBuild();
       if (!verified.ok) {
-        if (this.options.allowExternalBuild && verified.mismatch) {
-          // Liner was opened from the standalone menu.  That menu's central
-          // server is the live DowFlow backend for this session; keep using
-          // it even when the installed editions have different executable
-          // build ids, so the menu does not have to close.
-          this.owned = false;
-          this.startMonitor();
-          return this.publish(
-            "ready",
-            "Serveur local déjà actif (menu DowFlow)",
-            false,
-          );
-        }
         // The standalone DowFlow menu owns this port while it is open. Keep
         // watching: when the port is released, this Liner starts its own
         // bundled backend instead of staying on an error screen.

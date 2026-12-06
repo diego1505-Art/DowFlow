@@ -13,7 +13,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 from string import Template
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -40,6 +40,7 @@ from .core.cache import TTLCache
 from .core.reliability import ReliabilityStore
 from .delivery import (
     DEBRID_PROVIDERS,
+    QUALITY_RESOLUTIONS,
     SOURCE_DEBRID_PROVIDERS,
     DebridConfig,
     DeliveryConfig,
@@ -56,22 +57,17 @@ from .delivery import (
     SourcesConfig,
     TargetTokenError,
     TorznabIndexerConfig,
-    apply_central_debrid,
+    apply_central_credentials,
     load_extension_config,
     save_extension_config,
+    split_torznab_url,
     wastream_debrid_service,
 )
 from .engines import build_registry
 from .engines.setup import (
-    DEBRID_SERVICES,
-    LOO_PROXY_MODES,
-    build_loostream_config,
-    build_loostream_url,
-    create_wastream_user,
-    decode_loostream_url,
-    ensure_wastream_env,
     loostream_url_issues,
     parse_wastream_url,
+    strip_loostream_secrets,
     wastream_env_status,
 )
 from .external_players import (
@@ -82,7 +78,7 @@ from .external_players import (
 from .install import addon_state
 from .install import install as install_addon
 from .security import TokenError, make_token, parse_token
-from .service_manager import ServiceManager, docker_available
+from .service_manager import ServiceManager
 from .settings import Settings, load_settings
 from .sources import (
     DebridError,
@@ -178,17 +174,31 @@ button:hover { filter:brightness(1.08); }
 .state.offline .dot { background:var(--bad); }
 .state.idle .dot { background:#6b7a90; }
 .small { font-size:12px; color:var(--muted); }
+.language-row { align-items:start; }
+.language-field { position:relative; min-width:0; }
+.language-label { display:block; color:var(--muted); font-size:13px; margin:12px 0 5px; }
+.language-picker { position:relative; }
+.language-picker > summary { display:flex; align-items:center; justify-content:space-between; gap:10px;
+  min-height:39px; padding:9px 10px; border:1px solid var(--line); border-radius:8px;
+  background:#0a0f16; color:var(--text); font:14px system-ui, "Segoe UI", sans-serif;
+  cursor:pointer; list-style:none; }
+.language-picker > summary::-webkit-details-marker { display:none; }
+.language-picker > summary::before { content:none; }
+.language-summary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.language-chevron { color:var(--muted); transition:transform .15s ease; }
+.language-picker[open] .language-chevron { transform:rotate(180deg); }
+.quality-select { width:100%; min-height:39px; padding:9px 10px; border:1px solid var(--line);
+  border-radius:8px; background:#0a0f16; color:var(--text);
+  font:14px system-ui, "Segoe UI", sans-serif; }
+.language-panel { position:absolute; z-index:20; left:0; right:0; top:auto; bottom:calc(100% + 6px);
+  max-height:280px; overflow:auto; padding:7px; border:1px solid var(--line);
+  border-radius:10px; background:#101722; box-shadow:0 18px 45px rgba(0,0,0,.45); }
+.language-option { display:flex; align-items:center; gap:9px; margin:0; padding:7px 8px;
+  border-radius:6px; color:var(--text); font-size:13px; cursor:pointer; }
+.language-option:hover { background:#182334; }
+.language-option input { width:auto; margin:0; accent-color:var(--accent); }
 .engine-actions { display:flex; gap:6px; flex-wrap:wrap; }
 .engine-actions .btn { padding:6px 10px; font-size:12px; }
-details.engine-config { margin-top:10px; border-top:1px solid var(--line); padding-top:10px; }
-details.engine-config summary { display:flex; flex-wrap:wrap; align-items:center; gap:9px;
-                                cursor:pointer; color:var(--text); font-size:14px; }
-.engine-title { font-weight:600; }
-.engine-stat { color:var(--muted); font-size:12px; }
-details.engine-config .state { font-size:12px; }
-.engine-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:12px; }
-.engine-toolbar .check { margin:0; }
-.engine-toolbar .btn { margin-top:0; padding:6px 10px; font-size:12px; }
 .progress { height:4px; background:#0a0f16; border:1px solid var(--line); border-radius:4px;
             margin-top:10px; overflow:hidden; }
 .progress span { display:block; height:100%; width:0; background:var(--accent);
@@ -246,104 +256,9 @@ $load_error_html
   <input type="password" id="mediaflow_api_password" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
 </details>
 
-<details class="card" id="engines-card" open>
-  <summary>Engines</summary>
-  <p class="muted">Chaque moteur reste indépendant : état réel, latence, résultats et redémarrage.</p>
-  <details class="engine-config" id="engine-row-comet" data-engine="comet">
-    <summary>$comet_summary</summary>
-    <div class="engine-toolbar">$comet_actions</div>
-    $comet_error_html
-    <div class="row">
-      <div><label for="comet_url">URL Comet</label><input type="text" id="comet_url" value="$comet_engine_url" placeholder="http://127.0.0.1:8000"></div>
-      <div><label for="comet_priority">Priorité</label><input type="number" id="comet_priority" min="0" max="1000" value="$comet_priority"></div>
-      <div><label for="comet_timeout">Timeout (s)</label><input type="number" id="comet_timeout" min="1" max="120" value="$comet_timeout"></div>
-    </div>
-    <p class="small">Comet n'est jamais modifié par DowFlow ; DowFlow relaie uniquement ses flux.</p>
-  </details>
-
-  <details class="engine-config" id="engine-row-wastream" data-engine="wastream">
-    <summary>$wastream_summary</summary>
-    <div class="engine-toolbar">$wastream_actions</div>
-    $wastream_error_html
-    <div class="row">
-      <div><label for="wastream_url">URL WAStream</label><input type="text" id="wastream_url" value="$wastream_url" placeholder="http://127.0.0.1:7000/&lt;uuid&gt;/&lt;mot-de-passe-chiffré&gt;"></div>
-      <div><label for="wastream_priority">Priorité</label><input type="number" id="wastream_priority" min="0" max="1000" value="$wastream_priority"></div>
-      <div><label for="wastream_timeout">Timeout (s)</label><input type="number" id="wastream_timeout" min="1" max="120" value="$wastream_timeout"></div>
-    </div>
-    <div class="row">
-      <div><label for="wastream_source_url">Domaine source (Wawacity)</label><input type="text" id="wastream_source_url" value="$wastream_source_url" placeholder="https://exemple.tld"></div>
-      <div><label for="wastream_debrid_service">Débrideur</label><select id="wastream_debrid_service" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">$debrid_options</select></div>
-      <div><label for="wastream_debrid_key">Clé API débrideur</label><input type="password" id="wastream_debrid_key" value="" autocomplete="new-password" placeholder="$wastream_debrid_state"></div>
-      <div><label for="wastream_password">Mot de passe utilisateur WAStream</label><input type="password" id="wastream_password" value="" autocomplete="new-password" placeholder="8 caractères minimum"></div>
-      <div><label for="wastream_tmdb_token">Jeton TMDB (requis par WAStream)</label><input type="password" id="wastream_tmdb_token" value="" autocomplete="new-password" placeholder="$wastream_tmdb_state"></div>
-    </div>
-    <button type="button" class="btn" id="apply-wastream">Configurer WAStream</button>
-    <p class="small" id="wastream-setup-state">$wastream_setup_state</p>
-  </details>
-
-  <details class="engine-config" id="engine-row-loostream" data-engine="loostream">
-    <summary>$loostream_summary</summary>
-    <div class="engine-toolbar">$loostream_actions</div>
-    $loostream_error_html
-    <div class="row">
-      <div><label for="loostream_url">URL LooStream</label><input type="text" id="loostream_url" value="$loostream_url" placeholder="http://127.0.0.1:7002/&lt;configuration&gt;"></div>
-      <div><label for="loostream_priority">Priorité</label><input type="number" id="loostream_priority" min="0" max="1000" value="$loostream_priority"></div>
-      <div><label for="loostream_timeout">Timeout (s)</label><input type="number" id="loostream_timeout" min="1" max="120" value="$loostream_timeout"></div>
-    </div>
-    <div class="row">
-      <div><label for="loostream_pseudo">Pseudo (obligatoire)</label><input type="text" id="loostream_pseudo" value="$loostream_pseudo" placeholder="DowFlow"></div>
-      <div><label for="loostream_tmdb_key">Clé API TMDB (optionnelle)</label><input type="password" id="loostream_tmdb_key" value="" autocomplete="new-password" placeholder="$loostream_tmdb_state"></div>
-      <div><label for="loostream_proxy">Mode de livraison</label><select id="loostream_proxy" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">$proxy_options</select></div>
-    </div>
-    <button type="button" class="btn" id="apply-loostream">Configurer LooStream</button>
-    <p class="small" id="loostream-setup-state">$loostream_setup_state</p>
-  </details>
-
-  <details class="engine-config" id="engine-row-keyless" data-engine="keyless">
-    <summary>$keyless_summary</summary>
-    <div class="engine-toolbar">$keyless_actions</div>
-    $keyless_error_html
-    <div class="row">
-      <div><label for="keyless_url">URL Keyless local</label><input type="text" id="keyless_url" value="$keyless_url" placeholder="http://127.0.0.1:7010"></div>
-      <div><label for="keyless_priority">Priorité</label><input type="number" id="keyless_priority" min="0" max="1000" value="$keyless_priority"></div>
-      <div><label for="keyless_timeout">Timeout (s)</label><input type="number" id="keyless_timeout" min="1" max="120" value="$keyless_timeout"></div>
-    </div>
-    <p class="small">Keyless local agrège un index public sans clé, puis les briques locales si elles tournent (Prowlarr, torrents-api, Bitmagnet). Démarrage : <code>python -m keyless_core</code> · diagnostic : <code>/health</code>.</p>
-  </details>
-
-  <details class="engine-config" id="engine-row-mediafusion" data-engine="mediafusion">
-    <summary>$mediafusion_summary</summary>
-    <div class="engine-toolbar">$mediafusion_actions</div>
-    $mediafusion_error_html
-    <div class="row">
-      <div><label for="mediafusion_url">URL MediaFusion</label><input type="text" id="mediafusion_url" value="$mediafusion_url" placeholder="http://127.0.0.1:8010"></div>
-      <div><label for="mediafusion_priority">Priorité</label><input type="number" id="mediafusion_priority" min="0" max="1000" value="$mediafusion_priority"></div>
-      <div><label for="mediafusion_timeout">Timeout (s)</label><input type="number" id="mediafusion_timeout" min="1" max="120" value="$mediafusion_timeout"></div>
-    </div>
-    <p class="small">MediaFusion est un addon Rust indépendant (API + worker, PostgreSQL + Redis). Le sidecar local écoute sur <code>8010</code> et nécessite Docker Desktop ; DowFlow peut le démarrer via Docker Compose. Une instance distante fonctionne sans Docker : colle son URL de manifeste ; le préfixe secret est conservé et aucun compte MediaFusion n'est stocké.</p>
-    $mediafusion_docker_html
-  </details>
-
-  <details class="engine-config"><summary>Source Manager DMM — magnets, collections, débridage</summary>
-    <div class="row">
-      <div><label for="sources_provider">Débrideur par défaut</label><select id="sources_provider" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">$sources_provider_options</select></div>
-      <div><label for="sources_timeout">Timeout Debrid (s)</label><input type="number" id="sources_timeout" min="5" max="120" value="$sources_timeout"></div>
-    </div>
-    <div class="row">
-      <div><label for="sources_realdebrid_token">Clé Real-Debrid</label><input type="password" id="sources_realdebrid_token" value="" autocomplete="new-password" placeholder="$sources_realdebrid_state"></div>
-      <div><label for="sources_alldebrid_token">Clé AllDebrid</label><input type="password" id="sources_alldebrid_token" value="" autocomplete="new-password" placeholder="$sources_alldebrid_state"></div>
-      <div><label for="sources_torbox_token">Clé TorBox</label><input type="password" id="sources_torbox_token" value="" autocomplete="new-password" placeholder="$sources_torbox_state"></div>
-    </div>
-    <div class="check"><input type="checkbox" id="sources_enabled" $sources_enabled_checked><label for="sources_enabled">Activer le Source Manager local</label></div>
-    <p class="small">Stockage SQLite séparé (<code>dowflow-sources.db</code>) : magnets, déduplication par infohash, fichiers, liens débridés et collections. Aucun compte DMM ni MySQL n'est requis. <a href="/sources">Ouvrir le Source Manager</a></p>
-  </details>
-
-  <p class="small">Un moteur en ligne mais sans flux reste affiché comme non validé : WAStream exige un débrideur et une source. LooStream fonctionne avec le pseudo seul (sources par titre) ; la clé TMDB débloque les sources par identifiant. Keyless local ne demande aucune clé.</p>
-</details>
-
 <details class="card" id="debrid-card" open>
   <summary>Débrideur centralisé</summary>
-  <p class="muted">Une seule clé pour tout DowFlow : elle alimente le Source Manager et WAStream quand leur propre champ est vide. Comet et MediaFusion gardent leur configuration interne ; DowFlow ne réécrit jamais leurs réglages. Après un changement de clé, relancez la configuration WAStream pour mettre à jour le compte distant.</p>
+  <p class="muted">Une seule clé pour tout DowFlow : les moteurs compatibles sont complétés automatiquement, sans URL ni priorité à saisir. Comet et MediaFusion gardent leur configuration interne ; DowFlow ne réécrit jamais leurs réglages.</p>
   <div class="check"><input type="checkbox" id="debrid_enabled" $debrid_checked> <label for="debrid_enabled">Activer le débrideur centralisé</label></div>
   <div class="row">
     <div><label for="debrid_provider">Débrideur</label>
@@ -351,11 +266,12 @@ $load_error_html
     <div><label for="debrid_api_key">Clé API</label><input type="password" id="debrid_api_key" value="" autocomplete="new-password" placeholder="$debrid_state"></div>
   </div>
   <p class="small">$debrid_scope</p>
+  <p class="small"><a href="/sources">Ouvrir le Source Manager</a> — magnets, collections et débridage local.</p>
 </details>
 
 <details class="card" id="indexers-card" open>
   <summary>Indexeurs Torznab — Prowlarr et Jackett (facultatif)</summary>
-  <p class="muted">Chaque indexeur est indépendant : URL et clé API restent locales, les erreurs et timeouts sont isolés. Aucun Prowlarr ou Jackett n'est démarré par DowFlow.</p>
+  <p class="muted">Ajoutez le nom, l'URL Torznab et la clé API : l'indexeur est relié automatiquement au moteur local. Les erreurs et timeouts restent isolés ; aucun Prowlarr ou Jackett n'est démarré par DowFlow.</p>
   <div class="table-wrap">
     <table class="engine-table">
       <thead><tr><th>Nom</th><th>Type</th><th>Activation</th><th>Dernier état</th><th>Dernier diagnostic</th><th>Actions</th></tr></thead>
@@ -387,56 +303,30 @@ $load_error_html
 
 <details class="card" open>
   <summary>Recherche et qualité</summary>
-  <p class="muted">Le classement est natif : résolution, HDR, codec, langues, taille, fiabilité et latence.</p>
-  <div class="row">
-    <div><label for="search_profile">Profil de recherche</label>
-      <select id="search_profile" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
-        <option value="fast" $profile_fast>Rapide · grâce courte, annulation des lents</option>
-        <option value="balanced" $profile_balanced>Équilibré · partiels raisonnables</option>
-        <option value="complete" $profile_complete>Complet · attend tous les moteurs</option>
-      </select></div>
-    <div><label for="preferred_quality">Qualité préférée</label>
-      <select id="preferred_quality" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
-        <option value="auto" $quality_auto>Auto (meilleure disponible)</option>
-        <option value="2160p" $quality_2160>2160p / 4K</option>
-        <option value="1080p" $quality_1080>1080p</option>
-        <option value="720p" $quality_720>720p</option>
-        <option value="480p" $quality_480>480p</option>
-      </select></div>
-    <div><label for="max_results">Résultats maximum</label><input type="number" id="max_results" min="1" max="200" value="$max_results"></div>
-    <div><label for="overall_timeout">Timeout global (s)</label><input type="number" id="overall_timeout" min="5" max="120" value="$overall_timeout"></div>
+  <p class="muted">Choisissez la qualité et les langues à privilégier. Les filtres et le cache restent automatiques.</p>
+  <div class="row language-row">
+    <div class="language-field">
+      <label class="language-label" for="preferred_quality">Qualité préférée</label>
+      <select id="preferred_quality" class="quality-select">$preferred_quality_options</select>
+    </div>
+    <div class="language-field">
+      <span class="language-label">Langues audio préférées</span>
+      <details class="language-picker" data-language-picker="audio" data-language-input="preferred_audio_languages">
+        <summary><span class="language-summary">$preferred_audio_summary</span><span class="language-chevron">▾</span></summary>
+        <div class="language-panel">$preferred_audio_options</div>
+      </details>
+      <input type="hidden" id="preferred_audio_languages" value="$preferred_audio_languages">
+    </div>
+    <div class="language-field">
+      <span class="language-label">Sous-titres préférés</span>
+      <details class="language-picker" data-language-picker="subtitles" data-language-input="preferred_subtitles">
+        <summary><span class="language-summary">$preferred_subtitles_summary</span><span class="language-chevron">▾</span></summary>
+        <div class="language-panel">$preferred_subtitles_options</div>
+      </details>
+      <input type="hidden" id="preferred_subtitles" value="$preferred_subtitles">
+    </div>
   </div>
-  <details class="more">
-  <summary>Filtres, langues et cache</summary>
-  <div class="row">
-    <div><label for="min_resolution">Résolution minimale</label>
-      <select id="min_resolution" style="width:100%;background:#0a0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px">
-        <option value="auto" $min_auto>Aucune contrainte</option>
-        <option value="2160p" $min_2160>2160p</option>
-        <option value="1440p" $min_1440>1440p</option>
-        <option value="1080p" $min_1080>1080p</option>
-        <option value="720p" $min_720>720p</option>
-        <option value="480p" $min_480>480p</option>
-      </select></div>
-    <div><label for="excluded_qualities">Résolutions exclues</label><input type="text" id="excluded_qualities" value="$excluded_qualities" placeholder="360p, 480p"></div>
-    <div><label for="max_size_gb">Taille maximale (Go, 0 = illimité)</label><input type="number" id="max_size_gb" min="0" max="2000" step="0.5" value="$max_size_gb"></div>
-  </div>
-  <div class="row">
-    <div><label for="preferred_audio_languages">Langues audio préférées (codes, séparés par des virgules)</label><input type="text" id="preferred_audio_languages" value="$preferred_audio_languages" placeholder="fr, en"></div>
-    <div><label for="preferred_subtitles">Sous-titres préférés (codes)</label><input type="text" id="preferred_subtitles" value="$preferred_subtitles" placeholder="fr"></div>
-  </div>
-  <div class="check"><input type="checkbox" id="prefer_hdr" $prefer_hdr_checked> <label for="prefer_hdr">Privilégier HDR</label></div>
-  <div class="check"><input type="checkbox" id="prefer_dolby_vision" $prefer_dv_checked> <label for="prefer_dolby_vision">Privilégier Dolby Vision</label></div>
-  <div class="check"><input type="checkbox" id="prefer_hevc" $prefer_hevc_checked> <label for="prefer_hevc">Privilégier HEVC / x265</label></div>
-  <div class="check"><input type="checkbox" id="cache_enabled" $cache_enabled_checked> <label for="cache_enabled">Activer le cache des résultats</label></div>
-  <div class="check"><input type="checkbox" id="cache_stable_only" $cache_stable_checked> <label for="cache_stable_only">Ne mettre en cache que les identifiants stables (recommandé)</label></div>
-  <div class="row">
-    <div><label for="cache_ttl">TTL du cache (s)</label><input type="number" id="cache_ttl" min="5" max="3600" value="$cache_ttl"></div>
-    <div><label for="cache_max_entries">Entrées maximum</label><input type="number" id="cache_max_entries" min="1" max="256" value="$cache_max_entries"></div>
-    <div><label for="cache_url_ttl">TTL des URLs temporaires (s)</label><input type="number" id="cache_url_ttl" min="5" max="300" value="$cache_url_ttl"></div>
-  </div>
-  <p class="muted">Avec l'option recommandée, un résultat contenant seulement une URL temporaire n'est jamais réutilisé.</p>
-  </details>
+  <p class="small">La qualité choisie passe en tête du classement ; « Automatique » privilégie la meilleure définition disponible. Aucune langue cochée signifie « automatique » ; l'ordre des choix sert de priorité.</p>
 </details>
 
 <details class="card">
@@ -445,6 +335,7 @@ $load_error_html
   <div class="check"><input type="checkbox" id="tmdb_enabled" $tmdb_checked> <label for="tmdb_enabled">TMDB ($tmdb_configured)</label></div>
   <label for="tmdb_api_key">Clé API TMDB</label>
   <input type="password" id="tmdb_api_key" value="" autocomplete="new-password" placeholder="laisser vide pour conserver">
+  <p class="small">Une fois TMDB activé, la clé est reprise automatiquement par LooStream et WAStream ; aucune seconde saisie n'est nécessaire.</p>
 
   <div class="check"><input type="checkbox" id="aiostreams_enabled" $aiostreams_checked> <label for="aiostreams_enabled">AIOStreams ($aiostreams_configured)</label></div>
   <label for="aiostreams_url">URL AIOStreams</label>
@@ -469,6 +360,16 @@ $load_error_html
 <script>
 function checked(id) { return document.getElementById(id).checked; }
 function val(id) { return document.getElementById(id).value; }
+function languageInput(kind) {
+  const picker = document.querySelector('[data-language-picker="' + kind + '"]');
+  const id = picker ? picker.getAttribute('data-language-input') : '';
+  return id ? document.getElementById(id) : null;
+}
+function languageCodes(kind) {
+  const input = languageInput(kind);
+  if (!input) { return []; }
+  return input.value.split(',').map(function (item) { return item.trim(); }).filter(Boolean);
+}
 document.getElementById('save-button').addEventListener('click', async function () {
   const delivery = {
     direct_enabled: checked('direct_enabled'),
@@ -496,50 +397,12 @@ document.getElementById('save-button').addEventListener('click', async function 
     provider: val('debrid_provider')
   };
   if (val('debrid_api_key')) { debrid.api_key = val('debrid_api_key'); }
-  if (checked('clear_secrets')) { debrid.api_key = ''; }
-  const engines = {
-    comet: {enabled: checked('comet_enabled'), url: val('comet_url'), priority: Number(val('comet_priority')), timeout: Number(val('comet_timeout'))},
-    wastream: {enabled: checked('wastream_enabled'), url: val('wastream_url'), priority: Number(val('wastream_priority')), timeout: Number(val('wastream_timeout'))},
-    loostream: {enabled: checked('loostream_enabled'), url: val('loostream_url'), priority: Number(val('loostream_priority')), timeout: Number(val('loostream_timeout'))},
-    keyless: {enabled: checked('keyless_enabled'), url: val('keyless_url'), priority: Number(val('keyless_priority')), timeout: Number(val('keyless_timeout'))},
-    mediafusion: {enabled: checked('mediafusion_enabled'), url: val('mediafusion_url'), priority: Number(val('mediafusion_priority')), timeout: Number(val('mediafusion_timeout'))}
-  };
-  const sources = {
-    enabled: checked('sources_enabled'),
-    provider: val('sources_provider'),
-    timeout: Number(val('sources_timeout'))
-  };
-  if (val('sources_realdebrid_token')) sources.realdebrid_token = val('sources_realdebrid_token');
-  if (val('sources_alldebrid_token')) sources.alldebrid_token = val('sources_alldebrid_token');
-  if (val('sources_torbox_token')) sources.torbox_token = val('sources_torbox_token');
   const preferences = {
-    search_profile: val('search_profile'),
     preferred_quality: val('preferred_quality'),
-    preferred_audio_languages: val('preferred_audio_languages').split(',').map(function (item) { return item.trim(); }).filter(Boolean),
-    preferred_subtitles: val('preferred_subtitles').split(',').map(function (item) { return item.trim(); }).filter(Boolean),
-    prefer_hdr: checked('prefer_hdr'),
-    prefer_dolby_vision: checked('prefer_dolby_vision'),
-    prefer_hevc: checked('prefer_hevc'),
-    max_results: Number(val('max_results')),
-    cache_enabled: checked('cache_enabled'),
-    cache_ttl: Number(val('cache_ttl')),
-    cache_max_entries: Number(val('cache_max_entries')),
-    overall_timeout: Number(val('overall_timeout')),
-    min_resolution: val('min_resolution'),
-    excluded_qualities: val('excluded_qualities').split(',').map(function (item) { return item.trim(); }).filter(Boolean),
-    max_size_gb: Number(val('max_size_gb')),
-    cache_stable_only: checked('cache_stable_only'),
-    cache_url_ttl: Number(val('cache_url_ttl'))
+    preferred_audio_languages: languageCodes('audio'),
+    preferred_subtitles: languageCodes('subtitles')
   };
-  if (checked('clear_secrets')) {
-    delivery.mediaflow_api_password = '';
-    integrations.tmdb_api_key = '';
-    integrations.aiostreams_api_key = '';
-    integrations.trakt_client_id = '';
-    sources.realdebrid_token = '';
-    sources.alldebrid_token = '';
-    sources.torbox_token = '';
-  } else {
+  if (!checked('clear_secrets')) {
     if (val('mediaflow_api_password')) { delivery.mediaflow_api_password = val('mediaflow_api_password'); }
     if (val('tmdb_api_key')) { integrations.tmdb_api_key = val('tmdb_api_key'); }
     if (val('aiostreams_api_key')) { integrations.aiostreams_api_key = val('aiostreams_api_key'); }
@@ -551,7 +414,13 @@ document.getElementById('save-button').addEventListener('click', async function 
     const response = await fetch('/api/config', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({delivery: delivery, integrations: integrations, debrid: debrid, engines: engines, sources: sources, preferences: preferences})
+      body: JSON.stringify({
+        delivery: delivery,
+        integrations: integrations,
+        debrid: debrid,
+        preferences: preferences,
+        clear_secrets: checked('clear_secrets')
+      })
     });
     const data = await response.json();
     if (!response.ok) {
@@ -561,7 +430,13 @@ document.getElementById('save-button').addEventListener('click', async function 
     }
     state.textContent = 'Configuration enregistrée.' + (data.backup ? ' Sauvegarde : ' + data.backup : '');
     state.className = 'ok';
-    if ($('debrid_api_key')) { $('debrid_api_key').value = ''; }
+    if ($('clear_secrets')) { $('clear_secrets').checked = false; }
+    [
+      'debrid_api_key', 'mediaflow_api_password', 'tmdb_api_key',
+      'aiostreams_api_key', 'trakt_client_id'
+    ].forEach(function (id) {
+      if ($(id)) { $(id).value = ''; }
+    });
     if (typeof markSaved === 'function') { markSaved(); }
   } catch (error) {
     state.textContent = 'Erreur réseau : ' + error;
@@ -571,11 +446,11 @@ document.getElementById('save-button').addEventListener('click', async function 
 </script>
 <script>
 // ---------------------------------------------------------------------------
-// Navigation, brouillon local et tableau Engines.
+// Navigation, brouillon local et préférences de langues.
 // Aucune sauvegarde n'est déclenchée par une simple modification de champ.
 // ---------------------------------------------------------------------------
 const CONFIG_REVISION = '$config_revision';
-const DRAFT_KEY = 'dowflow-config-draft-v2';
+const DRAFT_KEY = 'dowflow-config-draft-v3';
 
 function $(id) { return document.getElementById(id); }
 function field(id) { return $(id); }
@@ -639,6 +514,8 @@ function restoreDraft() {
   }
   let restored = false;
   Object.keys(draft.fields).forEach(function (id) {
+    // "Effacer les secrets" is a one-shot action, never a restored draft.
+    if (id === 'clear_secrets') { return; }
     const node = field(id);
     if (!node) { return; }
     if (node.type === 'password') {
@@ -702,130 +579,104 @@ window.addEventListener('beforeunload', function (event) {
 });
 
 // ---------------------------------------------------------------------------
-// Engines : état réel et redémarrage.
+// Langues : panneaux déroulants à choix multiples.
+// L'ordre des cases cochées devient l'ordre de priorité du classement.
 // ---------------------------------------------------------------------------
-function setState(engine, online, message, unconfigured) {
-  const wrap = $('state-' + engine);
-  const text = $('state-text-' + engine);
-  if (wrap) {
-    wrap.className = 'state ' + (online ? 'online' : (unconfigured ? 'unconfigured' : 'offline'));
-  }
-  if (text) { text.textContent = message; }
+const LANGUAGE_AUTO = 'Automatique (aucune préférence)';
+
+function languagePanel(kind) {
+  return document.querySelector('[data-language-picker="' + kind + '"] .language-panel');
 }
 
-function updateEngineRow(data) {
-  const engine = data.id;
-  if (!engine || !$('state-' + engine)) { return; }
-  const online = !!data.online;
-  const message = data.message || (online ? 'en ligne' : 'hors ligne');
-  setState(engine, online, message, data.error_kind === 'unconfigured');
-  // Le rafraîchissement périodique envoie last_latency_ms/last_count : on
-  // garde la valeur affichée quand la mise à jour n'en apporte pas.
-  if ($('latency-' + engine)) {
-    const latency = data.latency_ms != null ? data.latency_ms : data.last_latency_ms;
-    if (latency != null) { $('latency-' + engine).textContent = latency + ' ms'; }
-  }
-  if ($('count-' + engine)) {
-    const count = data.count != null ? data.count : data.last_count;
-    if (count != null) { $('count-' + engine).textContent = String(count); }
-  }
-  if ($('error-' + engine)) {
-    const error = data.error || data.last_error || data.configuration_hint || '';
-    const unconfigured = data.error_kind === 'unconfigured';
-    $('error-' + engine).textContent = error || '—';
-    $('error-' + engine).className = error ? (unconfigured ? 'small' : 'small bad') : 'small';
-  }
-}
-
-async function refreshEngines() {
-  try {
-    const response = await fetch('/api/engines', {cache: 'no-store'});
-    if (!response.ok) { return; }
-    const data = await response.json();
-    (data.engines || []).forEach(updateEngineRow);
-    document.querySelectorAll('[data-restart]').forEach(function (button) {
-      const name = button.getAttribute('data-restart');
-      const service = (data.services || {})[name] || {};
-      const running = !!service.running;
-      const available = service.available !== false;
-      button.textContent = running ? 'Redémarrer' : 'Démarrer';
-      button.disabled = (running && !service.owned) || (!running && !available);
-      button.title = !running
-        ? (available ? 'Démarrer via le Service Manager' : "Docker Desktop n'est pas installé")
-        : (service.owned ? 'Redémarrer via le Service Manager' : 'Processus non possédé par DowFlow : arrêt refusé');
-    });
-  } catch (error) { /* le serveur local est peut-être en cours de redémarrage */ }
-}
-
-async function restartEngine(name) {
-  const state = $('error-' + name);
-  if (state) { state.textContent = 'redémarrage…'; state.className = 'small'; }
-  try {
-    const response = await fetch('/api/services/restart', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({name: name})
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      if (state) { state.textContent = data.detail || 'redémarrage refusé'; state.className = 'small bad'; }
-      return;
+function languageLabel(kind, code) {
+  const panel = languagePanel(kind);
+  const options = panel ? panel.querySelectorAll('input[type="checkbox"]') : [];
+  for (let index = 0; index < options.length; index += 1) {
+    if (options[index].value === code) {
+      const option = options[index].parentElement;
+      return option ? option.textContent.trim() : code;
     }
-    if (state) { state.textContent = data.message || 'redémarré'; state.className = 'small ok'; }
-    await refreshEngines();
-  } catch (error) {
-    if (state) { state.textContent = 'erreur réseau : ' + error; state.className = 'small bad'; }
   }
+  return code;
 }
 
-document.querySelectorAll('[data-restart]').forEach(function (button) {
-  button.addEventListener('click', function () { restartEngine(button.getAttribute('data-restart')); });
+function updateLanguageSummary(kind) {
+  const picker = document.querySelector('[data-language-picker="' + kind + '"]');
+  const summary = picker && picker.querySelector('.language-summary');
+  if (!summary) { return; }
+  const codes = languageCodes(kind);
+  summary.textContent = codes.length
+    ? codes.map(function (code) { return languageLabel(kind, code); }).join(', ')
+    : LANGUAGE_AUTO;
+}
+
+function syncLanguagePicker(kind) {
+  const codes = languageCodes(kind);
+  const selected = {};
+  codes.forEach(function (code) { selected[code] = true; });
+  const panel = languagePanel(kind);
+  if (!panel) { return; }
+  panel.querySelectorAll('input[type="checkbox"]').forEach(function (input) {
+    input.checked = !!selected[input.value];
+  });
+  updateLanguageSummary(kind);
+}
+
+function syncLanguagePickers() {
+  syncLanguagePicker('audio');
+  syncLanguagePicker('subtitles');
+}
+
+function updateLanguageFromPanel(kind, input) {
+  const codes = languageCodes(kind);
+  const index = codes.indexOf(input.value);
+  if (input.checked && index === -1) { codes.push(input.value); }
+  if (!input.checked && index !== -1) { codes.splice(index, 1); }
+  const hidden = languageInput(kind);
+  if (hidden) { hidden.value = codes.join(','); }
+  updateLanguageSummary(kind);
+}
+
+document.querySelectorAll('[data-language-picker]').forEach(function (picker) {
+  const kind = picker.getAttribute('data-language-picker');
+  const panel = picker.querySelector('.language-panel');
+  if (!kind || !panel) { return; }
+  panel.addEventListener('change', function (event) {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.type === 'checkbox') {
+      updateLanguageFromPanel(kind, input);
+    }
+  });
 });
 
-async function applyEngine(engine) {
-  const state = $(engine + '-setup-state');
-  const body = {engine: engine};
-  if (engine === 'wastream') {
-    body.source_url = $('wastream_source_url') ? $('wastream_source_url').value.trim() : '';
-    body.debrid_service = $('wastream_debrid_service') ? $('wastream_debrid_service').value : '';
-    body.debrid_api_key = $('wastream_debrid_key') ? $('wastream_debrid_key').value.trim() : '';
-    body.tmdb_api_token = $('wastream_tmdb_token') ? $('wastream_tmdb_token').value.trim() : '';
-    body.password = $('wastream_password') ? $('wastream_password').value : '';
-  } else {
-    body.pseudo = $('loostream_pseudo') ? $('loostream_pseudo').value.trim() : '';
-    body.tmdb_api_key = $('loostream_tmdb_key') ? $('loostream_tmdb_key').value.trim() : '';
-    body.proxy_mode = $('loostream_proxy') ? $('loostream_proxy').value : 'direct';
-  }
-  if (state) { state.textContent = 'application en cours…'; state.className = 'small'; }
-  try {
-    const response = await fetch('/api/engines/setup', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(body)
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      if (state) { state.textContent = data.detail || 'échec de configuration'; state.className = 'small bad'; }
-      return;
-    }
-    if (state) {
-      state.textContent = data.message + (data.issues && data.issues.length ? ' · ' + data.issues.join(' · ') : '');
-      state.className = 'small ' + (data.ok ? 'ok' : 'bad');
-    }
-    if (data.url && $(engine + '_url')) { $(engine + '_url').value = data.url; }
-    if (engine === 'wastream' && $('wastream_debrid_key')) { $('wastream_debrid_key').value = ''; }
-    if (engine === 'wastream' && $('wastream_tmdb_token')) { $('wastream_tmdb_token').value = ''; }
-    if (engine === 'loostream' && $('loostream_tmdb_key')) { $('loostream_tmdb_key').value = ''; }
-    updateDirty();
-    await refreshEngines();
-  } catch (error) {
-    if (state) { state.textContent = 'erreur réseau : ' + error; state.className = 'small bad'; }
-  }
+// Fermer le panneau sur Échap ou sur tout clic extérieur, y compris un
+// élément situé au-dessus du fond transparent (barre d'enregistrement).
+document.addEventListener('click', function (event) {
+  document.querySelectorAll('.language-picker[open]').forEach(function (picker) {
+    if (!picker.contains(event.target)) { picker.open = false; }
+  });
+});
+document.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') { closeLanguagePickers(); }
+});
+
+syncLanguagePickers();
+
+// Un panneau ouvert au-dessus du bouton Enregistrer : un clic extérieur le
+// referme avant que l'action demandée (enregistrer, naviguer) ne s'exécute.
+function closeLanguagePickers() {
+  document.querySelectorAll('.language-picker[open]').forEach(function (picker) {
+    picker.open = false;
+  });
 }
-
-if ($('apply-wastream')) { $('apply-wastream').addEventListener('click', function () { applyEngine('wastream'); }); }
-if ($('apply-loostream')) { $('apply-loostream').addEventListener('click', function () { applyEngine('loostream'); }); }
-
+document.querySelectorAll('[data-language-picker]').forEach(function (picker) {
+  picker.addEventListener('toggle', function () {
+    if (!picker.open) { return; }
+    document.querySelectorAll('.language-picker[open]').forEach(function (other) {
+      if (other !== picker) { other.open = false; }
+    });
+  });
+});
 // Le formulaire n'autosauvegarde rien : un clic sans modification est ignoré.
 const originalSave = $('save-button');
 if (originalSave) {
@@ -1004,7 +855,6 @@ async function saveIndexer() {
     indexerState('Indexeur enregistré.' + (data.backup ? ' Sauvegarde : ' + data.backup : ''), 'ok');
     resetIndexerForm();
     await loadIndexers();
-    await refreshEngines();
   } catch (error) {
     indexerState('Erreur réseau : ' + error, 'bad');
   }
@@ -1050,7 +900,6 @@ async function toggleIndexer(indexer, enabled) {
     }
     indexerState((indexer.name || indexer.id) + (enabled ? ' activé.' : ' désactivé.'), 'ok');
     await loadIndexers();
-    await refreshEngines();
   } catch (error) {
     indexerState('Erreur réseau : ' + error, 'bad');
   }
@@ -1068,7 +917,6 @@ async function deleteIndexer(indexer) {
     indexerState('Indexeur supprimé.', 'ok');
     resetIndexerForm();
     await loadIndexers();
-    await refreshEngines();
   } catch (error) {
     indexerState('Erreur réseau : ' + error, 'bad');
   }
@@ -1081,9 +929,8 @@ window.setInterval(loadIndexers, 15000);
 
 baseline = snapshotFields();
 restoreDraft();
+syncLanguagePickers();
 updateDirty();
-refreshEngines();
-window.setInterval(refreshEngines, 15000);
 </script>
 </body></html>"""
 )
@@ -1207,116 +1054,101 @@ def _selected(value: object, expected: str) -> str:
     return "selected" if str(value) == expected else ""
 
 
+LANGUAGE_CHOICES: tuple[tuple[str, str], ...] = (
+    ("fr", "Français"),
+    ("en", "Anglais"),
+    ("es", "Espagnol"),
+    ("de", "Allemand"),
+    ("it", "Italien"),
+    ("pt", "Portugais"),
+    ("pt-BR", "Portugais (Brésil)"),
+    ("ru", "Russe"),
+    ("ja", "Japonais"),
+    ("ko", "Coréen"),
+    ("zh", "Chinois"),
+    ("ar", "Arabe"),
+    ("hi", "Hindi"),
+    ("tr", "Turc"),
+    ("pl", "Polonais"),
+    ("uk", "Ukrainien"),
+    ("nl", "Néerlandais"),
+    ("sv", "Suédois"),
+    ("no", "Norvégien"),
+    ("da", "Danois"),
+    ("fi", "Finnois"),
+    ("cs", "Tchèque"),
+    ("hu", "Hongrois"),
+    ("bg", "Bulgare"),
+    ("ro", "Roumain"),
+    ("el", "Grec"),
+    ("ca", "Catalan"),
+    ("eu", "Basque"),
+    ("he", "Hébreu"),
+    ("vi", "Vietnamien"),
+    ("th", "Thaï"),
+    ("id", "Indonésien"),
+    ("fa", "Persan"),
+    ("ta", "Tamoul"),
+    ("te", "Télougou"),
+    ("bn", "Bengali"),
+    ("ur", "Ourdou"),
+    ("multi", "Multi"),
+)
+_LANGUAGE_LABELS = dict(LANGUAGE_CHOICES)
+
+
+def _language_summary(codes: tuple[str, ...]) -> str:
+    if not codes:
+        return "Automatique (aucune préférence)"
+    return ", ".join(_LANGUAGE_LABELS.get(code, code) for code in codes)
+
+
+def _language_options(codes: tuple[str, ...]) -> str:
+    """Render the checkbox panel while preserving an older unknown code."""
+    selected = set(codes)
+    choices = list(LANGUAGE_CHOICES)
+    known = {code for code, _label in choices}
+    choices.extend((code, code) for code in codes if code and code not in known)
+    return "".join(
+        (
+            f'<label class="language-option">'
+            f'<input type="checkbox" value="{html.escape(code)}"'
+            f'{" checked" if code in selected else ""}>'
+            f'<span>{html.escape(label)}</span></label>'
+        )
+        for code, label in choices
+    )
+
+
+_QUALITY_LABELS = {
+    "2160p": "4K (2160p)",
+    "1440p": "1440p (QHD)",
+    "1080p": "1080p (Full HD)",
+    "720p": "720p (HD)",
+    "480p": "480p (SD)",
+    "360p": "360p (Très basse)",
+}
+QUALITY_CHOICES: tuple[tuple[str, str], ...] = (
+    ("auto", "Automatique (meilleure disponible)"),
+    *tuple(
+        (value, _QUALITY_LABELS.get(value, value)) for value in QUALITY_RESOLUTIONS
+    ),
+)
+
+
+def _quality_options(current: str) -> str:
+    """Render every accepted quality, including a legacy 360p value."""
+    return "".join(
+        f'<option value="{html.escape(value)}" {_selected(current, value)}>'
+        f"{html.escape(label)}</option>"
+        for value, label in QUALITY_CHOICES
+    )
+
+
 def _config_revision(configuration: ExtensionConfig) -> str:
     """Short fingerprint used to discard a stale local draft."""
     payload = json.dumps(configuration.public_dict(), sort_keys=True, ensure_ascii=False)
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
-
-
-def _is_local_mediafusion_url(value: str) -> bool:
-    """True only for the documented local sidecar (127.0.0.1:8010)."""
-    try:
-        parts = urlsplit(str(value or "").strip())
-    except ValueError:
-        return False
-    host = (parts.hostname or "").casefold()
-    port = parts.port or (443 if parts.scheme == "https" else 80)
-    return host in {"127.0.0.1", "localhost", "::1"} and port == 8010
-
-
-def _engine_panels(
-    engine_statuses: dict,
-    services: dict,
-    public_engines: dict,
-) -> dict[str, dict[str, str]]:
-    """Render the live state and controls of every engine section."""
-    labels = (
-        ("comet", "Configuration Comet"),
-        ("wastream", "Configuration WAStream — débrideur et source"),
-        ("loostream", "Configuration LooStream — pseudo, TMDB et proxy"),
-        ("keyless", "Configuration Keyless local — briques et latence"),
-        ("mediafusion", "Configuration MediaFusion — API + worker"),
-    )
-    panels: dict[str, dict[str, str]] = {}
-    for name, label in labels:
-        state = engine_statuses.get(name) or {}
-        public = public_engines.get(name) or {}
-        enabled = bool(state.get("enabled", public.get("enabled")))
-        online = bool(state.get("online"))
-        service = services.get(name) or {}
-        running = bool(service.get("running"))
-        owned = bool(service.get("owned"))
-        mediafusion_url = ""
-        if name == "mediafusion":
-            mediafusion_url = str(
-                (public_engines.get("mediafusion") or {}).get("url")
-                or state.get("url")
-                or ""
-            )
-        local_sidecar = name == "mediafusion" and _is_local_mediafusion_url(
-            mediafusion_url
-        )
-        # A remote MediaFusion is not the local Compose sidecar: its Start
-        # button would start an unrelated stack, so it is not rendered.
-        show_restart = not (name == "mediafusion" and not local_sidecar)
-        available = bool(service.get("available", True)) or not local_sidecar
-        latency = state.get("last_latency_ms")
-        count = state.get("last_count")
-        message = str(state.get("message") or ("en ligne" if online else "hors ligne"))
-        unconfigured = state.get("error_kind") == "unconfigured"
-        error = str(state.get("last_error") or "")
-        if not error and not online and state.get("error_kind"):
-            error = str(state.get("configuration_hint") or message)
-        cls = "online" if online else ("unconfigured" if unconfigured else "offline")
-        latency_text = f"{latency} ms" if latency is not None else "—"
-        count_text = str(count) if count is not None else "—"
-        summary = (
-            f"<span class='engine-title'>{html.escape(label)}</span>"
-            f"<span class='state {cls}' id='state-{name}'>"
-            f"<span class='dot'></span><span id='state-text-{name}'>"
-            f"{html.escape(message)}</span></span>"
-            f"<span class='engine-stat'>latence "
-            f"<span class='mono' id='latency-{name}'>{latency_text}</span></span>"
-            f"<span class='engine-stat'>résultats "
-            f"<span class='mono' id='count-{name}'>{count_text}</span> flux</span>"
-        )
-        restart_label = "Redémarrer" if running else "Démarrer"
-        disabled = (running and not owned) or (not running and not available)
-        if running and not owned:
-            title = "Processus non possédé par DowFlow : arrêt refusé"
-        elif not available:
-            title = "Docker Desktop n'est pas installé"
-        else:
-            title = "Démarrer via le Service Manager"
-        restart = ""
-        if show_restart:
-            restart = (
-                f"<button type='button' class='btn' data-restart='{name}'"
-                f"{' disabled' if disabled else ''} title='{html.escape(title)}'>"
-                f"{restart_label}</button>"
-            )
-        actions = (
-            f"<label class='check engine-enable'>"
-            f"<input type='checkbox' id='{name}_enabled'"
-            f"{' checked' if enabled else ''}> Activé</label>"
-            f"{restart}"
-        )
-        error_class = "small" if unconfigured else ("small bad" if error else "small")
-        panels[name] = {
-            "summary": summary,
-            "actions": actions,
-            "error_html": (
-                f"<p class='{error_class}' id='error-{name}'>"
-                f"{html.escape(error) or '—'}</p>"
-            ),
-        }
-    return panels
-
-
-def _secret_state(configured: bool, inherited: bool) -> str:
-    if configured:
-        return "clé enregistrée"
-    return "fournie par le débrideur centralisé" if inherited else "clé non configurée"
 
 
 def _debrid_scope(provider: str, enabled: bool) -> str:
@@ -1347,21 +1179,110 @@ def _origin(url: str, default: str) -> str:
     return default
 
 
-def _wastream_hint(engine: dict) -> str:
-    parts = [
-        "débrideur configuré" if engine.get("debrid_configured") else "clé débrideur absente",
-        "jeton TMDB présent" if engine.get("tmdb_configured") else "jeton TMDB absent",
-        "URL utilisateur présente"
-        if parse_wastream_url(str(engine.get("url") or ""))["prefixed"]
-        else "URL sans préfixe utilisateur",
-        "source déclarée" if engine.get("source_url") else "domaine source non déclaré",
-    ]
-    return " · ".join(parts)
+def _strip_url_credentials(url: str) -> str:
+    """Remove userinfo, query and fragment from a configured URL."""
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return ""
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
-def _loostream_hint(configuration: ExtensionConfig) -> str:
-    issues = loostream_url_issues(configuration.engines.loostream.url)
-    return " · ".join(issues) if issues else "configuration complète · pseudo présent (clé TMDB optionnelle)"
+_SAFE_MEDIAFUSION_PATHS = frozenset(
+    {"", "/manifest.json", "/addon/manifest.json", "/stremio/manifest.json"}
+)
+
+
+def _mediafusion_public_url(url: str) -> str:
+    """Drop an unsafe MediaFusion path or any URL query/fragment secret.
+
+    Common endpoint paths are preserved so clearing secrets does not destroy a
+    legitimate remote installation.  A prefixed manifest
+    (``https://host/<secret>/manifest.json``) is reduced to its origin; query
+    tokens and userinfo are always removed.  The caller disables the engine
+    when the path had to be dropped.
+    """
+    clean = _strip_url_credentials(url)
+    if not clean:
+        return ""
+    parts = urlsplit(clean)
+    path = parts.path.rstrip("/") or ""
+    if path in _SAFE_MEDIAFUSION_PATHS:
+        return clean
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _clear_saved_secrets(config: ExtensionConfig) -> ExtensionConfig:
+    """Remove every credential from a saved configuration.
+
+    This is the single server-side owner of the destructive clear action.  It
+    covers fields the page still renders, legacy engine fields it no longer
+    renders, indexer keys and secrets embedded in engine or integration URLs.
+    """
+    wastream = config.engines.wastream
+    loostream = config.engines.loostream
+    mediafusion = config.engines.mediafusion
+    local_sources = config.engines.local_sources
+    mediafusion_url = _mediafusion_public_url(mediafusion.url)
+    legacy_torznab_url, _ = split_torznab_url(local_sources.torznab_url)
+    indexers = tuple(
+        replace(
+            indexer,
+            url=split_torznab_url(indexer.url)[0] or "",
+            api_key="",
+        )
+        for indexer in local_sources.torznab_indexers
+    )
+    return replace(
+        config,
+        delivery=replace(config.delivery, mediaflow_api_password=""),
+        integrations=replace(
+            config.integrations,
+            tmdb_api_key="",
+            aiostreams_api_key="",
+            aiostreams_url=_strip_url_credentials(config.integrations.aiostreams_url),
+            trakt_client_id="",
+        ),
+        debrid=replace(config.debrid, api_key=""),
+        engines=replace(
+            config.engines,
+            wastream=replace(
+                wastream,
+                url=parse_wastream_url(wastream.url).get("base") or wastream.url,
+                debrid_api_key="",
+                tmdb_api_key="",
+            ),
+            loostream=replace(
+                loostream,
+                url=strip_loostream_secrets(loostream.url),
+                tmdb_api_key="",
+            ),
+            mediafusion=replace(
+                mediafusion,
+                url=mediafusion_url,
+                enabled=(
+                    mediafusion.enabled
+                    if mediafusion_url == mediafusion.url
+                    else False
+                ),
+            ),
+            local_sources=replace(
+                local_sources,
+                torznab_url=legacy_torznab_url,
+                torznab_indexers=indexers,
+            ),
+        ),
+        sources=replace(
+            config.sources,
+            realdebrid_token="",
+            alldebrid_token="",
+            torbox_token="",
+            dmm_api_key="",
+        ),
+    )
 
 
 def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
@@ -1371,7 +1292,7 @@ def _apply_extension_config(request: Request, config: ExtensionConfig) -> None:
     Manager receive the derived view that fills their empty credentials.
     """
     app = request.app
-    runtime = apply_central_debrid(config)
+    runtime = apply_central_credentials(config)
     app.state.extension_config = config
     app.state.engines = build_registry(
         runtime.engines,
@@ -1606,7 +1527,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or load_settings()
     configuration = load_extension_config(config_path or settings.config_path)
-    runtime_configuration = apply_central_debrid(configuration)
+    runtime_configuration = apply_central_credentials(configuration)
     app = FastAPI(
         title=ADDON_NAME,
         version=__version__,
@@ -1957,6 +1878,7 @@ def create_app(
         engines_payload = payload.get("engines", {})
         sources_payload = payload.get("sources", {})
         preferences_payload = payload.get("preferences", {})
+        clear_secrets = payload.get("clear_secrets") is True
         if not all(
             isinstance(section, dict)
             for section in (
@@ -1998,6 +1920,9 @@ def create_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        if clear_secrets:
+            new_config = _clear_saved_secrets(new_config)
+
         try:
             backup = save_extension_config(new_config, request.app.state.config_path)
         except OSError as exc:
@@ -2021,6 +1946,17 @@ def create_app(
             manager.status(),
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/api/sources/providers/{provider}/validate")
+    async def api_source_provider_validate(provider: str, request: Request):
+        """Read-only token check; never adds a magnet or a torrent."""
+        _require_own_origin(request, settings)
+        manager: SourceManager = request.app.state.sources
+        try:
+            result = await asyncio.to_thread(manager.validate_provider, provider)
+        except (ValueError, SourceValidationError, DebridError) as exc:
+            _raise_source_error(exc)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/sources")
     async def api_sources(request: Request):
@@ -2521,13 +2457,22 @@ def create_app(
         items = []
         for engine in registry:
             state = dict(statuses.get(engine.engine_id) or {})
-            state.setdefault("url", engine.base_url)
+            state.setdefault("id", engine.engine_id)
+            state.setdefault("label", engine.label)
+            state.setdefault(
+                "url",
+                getattr(engine, "public_url", getattr(engine, "base_url", "")),
+            )
             items.append(state)
+        loostream = registry.get("loostream")
+        loostream_url = loostream.base_url if loostream else ""
         return JSONResponse(
             {
                 "engines": items,
                 "services": services,
-                "loostream_issues": loostream_url_issues(configuration.engines.loostream.url),
+                "loostream_issues": loostream_url_issues(
+                    loostream_url or configuration.engines.loostream.url
+                ),
                 "wastream_env": wastream_env_status(),
                 "profile": request.app.state.unified.resolved_profile(),
             },
@@ -2810,177 +2755,6 @@ def create_app(
             },
         )
 
-    @app.post("/api/engines/setup")
-    async def api_engine_setup(request: Request):
-        _require_own_origin(request, settings)
-        payload = await _read_json(request)
-        name = str(payload.get("engine") or "").strip().lower()
-        current: ExtensionConfig = request.app.state.extension_config
-        issues: list[str] = []
-        message = ""
-
-        if name == "loostream":
-            engine = current.engines.loostream
-            pseudo = str(payload.get("pseudo") or engine.pseudo or "DowFlow").strip()
-            tmdb_key = (
-                str(payload.get("tmdb_api_key") or "").strip()
-                or engine.tmdb_api_key
-                or current.integrations.tmdb_api_key
-            )
-            proxy = str(payload.get("proxy_mode") or engine.proxy_mode)
-            quality = {
-                "auto": "1080p",
-                "2160p": "4K",
-                "1440p": "1080p",
-                "1080p": "1080p",
-                "720p": "720p",
-                "480p": "480p",
-            }.get(current.preferences.preferred_quality, "1080p")
-            loo_config = build_loostream_config(
-                pseudo=pseudo,
-                tmdb_api_key=tmdb_key,
-                proxy_mode=proxy,
-                quality=quality,
-                mediaflow_url=current.delivery.mediaflow_url,
-                mediaflow_password=current.delivery.mediaflow_api_password,
-            )
-            url = build_loostream_url(
-                _origin(engine.url, "http://127.0.0.1:7002"), loo_config
-            )
-            issues = loostream_url_issues(url)
-            new_engine = replace(
-                engine,
-                enabled=True if not issues else engine.enabled,
-                url=url,
-                pseudo=pseudo,
-                tmdb_api_key=tmdb_key,
-                proxy_mode=proxy,
-            )
-            message = (
-                "LooStream configuré : pseudo présent (clé TMDB optionnelle)"
-                if not issues
-                else "LooStream enregistré, mais il reste des paramètres manquants"
-            )
-            new_config = replace(
-                current, engines=replace(current.engines, loostream=new_engine)
-            )
-            save_extension_config(new_config, request.app.state.config_path)
-            previous = request.app.state.engines
-            _apply_extension_config(request, new_config)
-            await previous.aclose()
-            return JSONResponse(
-                {
-                    "ok": not issues,
-                    "url": url,
-                    "issues": issues,
-                    "message": message,
-                    "decoded": decode_loostream_url(url),
-                },
-                headers={"Cache-Control": "no-store"},
-            )
-
-        if name == "wastream":
-            engine = current.engines.wastream
-            source_url = str(payload.get("source_url") or engine.source_url or "").strip()
-            requested_service = str(payload.get("debrid_service") or "").strip()
-            requested_key = str(payload.get("debrid_api_key") or "").strip()
-            central = current.debrid
-            central_service = wastream_debrid_service(central.provider)
-            use_central = (
-                not requested_key
-                and not engine.debrid_api_key
-                and central.enabled
-                and bool(central.api_key)
-                and bool(central_service)
-            )
-            debrid_service = requested_service or (
-                central_service
-                if use_central
-                else engine.debrid_service or "alldebrid"
-            )
-            debrid_key = (
-                requested_key
-                or engine.debrid_api_key
-                or (central.api_key if use_central else "")
-            )
-            # A key supplied by the central account is used to create the
-            # WAStream user but never copied into the engine: the saved file
-            # keeps one copy, and changing the central key keeps working.
-            stored_debrid_key = requested_key or engine.debrid_api_key
-            password = str(payload.get("password") or "")
-            tmdb_token = (
-                str(payload.get("tmdb_api_token") or "").strip()
-                or engine.tmdb_api_key
-                or current.integrations.tmdb_api_key
-            )
-            env = await asyncio.to_thread(ensure_wastream_env, source_url=source_url)
-            base = parse_wastream_url(engine.url).get("base") or "http://127.0.0.1:7000"
-            url = engine.url
-            if debrid_key:
-                if len(password) < 8:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Mot de passe utilisateur WAStream requis (8 caractères minimum) pour créer le compte.",
-                    )
-                result = await asyncio.to_thread(
-                    create_wastream_user,
-                    base,
-                    password=password,
-                    debrid_service=debrid_service,
-                    debrid_api_key=debrid_key,
-                    source_url=source_url,
-                    tmdb_api_token=tmdb_token,
-                )
-                if result.get("ok"):
-                    url = str(result.get("url") or url)
-                else:
-                    issues.append(str(result.get("error") or "échec WAStream"))
-            if not debrid_key:
-                issues.append(
-                    "clé API débrideur absente : WAStream ne peut résoudre aucun lien"
-                )
-            if not tmdb_token:
-                issues.append(
-                    "jeton TMDB absent : WAStream échoue sur la résolution de métadonnées (No TMDB token)"
-                )
-            if not source_url and not env.get("sources"):
-                issues.append("aucune source déclarée : WAStream ne trouvera aucun contenu")
-            if not parse_wastream_url(url).get("prefixed"):
-                issues.append(
-                    "URL sans préfixe utilisateur : WAStream répond 404 sur /manifest.json"
-                )
-            new_engine = replace(
-                engine,
-                enabled=True if not issues else engine.enabled,
-                url=url,
-                source_url=source_url,
-                debrid_service=debrid_service,
-                debrid_api_key=stored_debrid_key,
-                tmdb_api_key=tmdb_token,
-            )
-            new_config = replace(
-                current, engines=replace(current.engines, wastream=new_engine)
-            )
-            save_extension_config(new_config, request.app.state.config_path)
-            previous = request.app.state.engines
-            _apply_extension_config(request, new_config)
-            await previous.aclose()
-            return JSONResponse(
-                {
-                    "ok": not issues,
-                    "url": url,
-                    "issues": issues,
-                    "message": (
-                        "WAStream configuré : utilisateur et débrideur enregistrés"
-                        if not issues
-                        else "WAStream enregistré, mais il reste des paramètres manquants"
-                    ),
-                },
-                headers={"Cache-Control": "no-store"},
-            )
-
-        raise HTTPException(status_code=400, detail="moteur inconnu")
-
     @app.get("/api/addon")
     def api_addon_status(request: Request):
         """Is our addon present in the Stremio profile, and where does it point?"""
@@ -3015,42 +2789,6 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.post("/api/services/restart")
-    async def api_service_restart(request: Request):
-        _require_own_origin(request, settings)
-        payload = await _read_json(request)
-        name = str(payload.get("name") or "").strip()
-        if not name:
-            raise HTTPException(status_code=400, detail="nom de service requis")
-        manager: ServiceManager = request.app.state.service_manager
-        try:
-            result = await asyncio.wait_for(
-                asyncio.to_thread(manager.restart, [name]), timeout=90
-            )
-        except asyncio.TimeoutError as exc:
-            raise HTTPException(
-                status_code=504, detail="redémarrage trop long, état inchangé"
-            ) from exc
-        except Exception as exc:  # pragma: no cover - defensive
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        if name in result.get("stopped", []):
-            message = f"{name} redémarré par le Service Manager"
-        elif name in result.get("started", []):
-            message = f"{name} démarré par le Service Manager"
-        else:
-            message = (
-                f"{name} n'a pas été arrêté : processus externe ou non possédé par DowFlow"
-            )
-        return JSONResponse(
-            {
-                "message": message,
-                "stopped": result.get("stopped", []),
-                "started": result.get("started", []),
-                "errors": result.get("errors", []),
-            },
-            headers={"Cache-Control": "no-store"},
-        )
-
     @app.get("/dowflow/config", response_class=HTMLResponse)
     async def dowflow_config(request: Request) -> HTMLResponse:
         configuration: ExtensionConfig = request.app.state.extension_config
@@ -3058,31 +2796,11 @@ def create_app(
         delivery = public["delivery"]
         integrations = public["integrations"]
         debrid = public["debrid"]
-        engines = public["engines"]
-        sources = public["sources"]
-        # A central key fills the WAStream/Source Manager fields in memory only:
-        # the page must show the values the engines actually use.
-        runtime_configuration = apply_central_debrid(configuration)
-        runtime_engines = runtime_configuration.engines.public_dict()
-        runtime_sources = runtime_configuration.sources.public_dict()
         preferences = public["preferences"]
-        async def _service_snapshot() -> dict:
-            try:
-                return await asyncio.wait_for(
-                    asyncio.to_thread(request.app.state.service_manager.status),
-                    timeout=1.5,
-                )
-            except Exception as exc:
-                return {"error": str(exc)}
-
-        # Every panel is independent: fetch them concurrently instead of paying
-        # the sum of their latencies on each page load.
-        delivery_result, engines_result, service_status = await asyncio.gather(
+        delivery_result = (await asyncio.gather(
             request.app.state.delivery.status(),
-            request.app.state.engines.status_all(),
-            _service_snapshot(),
             return_exceptions=True,
-        )
+        ))[0]
         if isinstance(delivery_result, dict):
             status = delivery_result
         else:
@@ -3092,36 +2810,15 @@ def create_app(
                 "connections": {"active": 0, "limit": 0},
                 "allowed_domains": [],
             }
-        if not isinstance(service_status, dict):
-            service_status = {"error": str(service_status)}
-        engine_statuses = engines_result if isinstance(engines_result, dict) else {}
         mediaflow = status.get("mediaflow", {"message": "indisponible"})
-        preferred_quality = preferences["preferred_quality"]
         load_error_html = ""
         if configuration.load_error:
             load_error_html = (
                 "<div class='note bad'>Configuration non chargée : "
                 f"{html.escape(configuration.load_error)}</div>"
             )
-        engine_panel_values = {
-            f"{name}_{part}": value
-            for name, parts in _engine_panels(
-                engine_statuses,
-                service_status.get("services") or {},
-                engines,
-            ).items()
-            for part, value in parts.items()
-        }
-        mediafusion_url = str(engines["mediafusion"].get("url") or "")
-        mediafusion_docker_html = (
-            ""
-            if docker_available() or not _is_local_mediafusion_url(mediafusion_url)
-            else (
-                "<p class='small bad'>Docker Desktop n'est pas installé sur ce PC : "
-                "MediaFusion local ne peut pas démarrer. Installe Docker Desktop "
-                "puis relance DowFlow, ou laisse MediaFusion désactivé.</p>"
-            )
-        )
+        audio_languages = tuple(preferences["preferred_audio_languages"])
+        subtitle_languages = tuple(preferences["preferred_subtitles"])
         page = CONFIG_PAGE.safe_substitute(
             version=html.escape(__version__),
             addon_name=html.escape(ADDON_NAME),
@@ -3146,26 +2843,6 @@ def create_app(
                 else "mot de passe non configuré"
             ),
             mediaflow_state=html.escape(str(mediaflow.get("message", "état inconnu"))),
-            comet_enabled_checked=_checked(engines["comet"]["enabled"]),
-            comet_engine_url=html.escape(
-                str(engine_statuses.get("comet", {}).get("url") or engines["comet"]["url"])
-            ),
-            comet_priority=engines["comet"]["priority"],
-            comet_timeout=engines["comet"]["timeout"],
-            wastream_enabled_checked=_checked(engines["wastream"]["enabled"]),
-            wastream_url=html.escape(engines["wastream"]["url"]),
-            wastream_priority=engines["wastream"]["priority"],
-            wastream_timeout=engines["wastream"]["timeout"],
-            loostream_enabled_checked=_checked(engines["loostream"]["enabled"]),
-            loostream_url=html.escape(engines["loostream"]["url"]),
-            loostream_priority=engines["loostream"]["priority"],
-            loostream_timeout=engines["loostream"]["timeout"],
-            keyless_url=html.escape(engines["keyless"]["url"]),
-            keyless_priority=engines["keyless"]["priority"],
-            keyless_timeout=engines["keyless"]["timeout"],
-            mediafusion_url=html.escape(engines["mediafusion"]["url"]),
-            mediafusion_priority=engines["mediafusion"]["priority"],
-            mediafusion_timeout=engines["mediafusion"]["timeout"],
             debrid_checked=_checked(debrid["enabled"]),
             debrid_provider_options=_option_rows(
                 DEBRID_PROVIDERS, str(debrid.get("provider") or "realdebrid")
@@ -3176,82 +2853,16 @@ def create_app(
             debrid_scope=html.escape(
                 _debrid_scope(str(debrid["provider"]), bool(debrid["enabled"]))
             ),
-            sources_enabled_checked=_checked(sources["enabled"]),
-            sources_provider_options=_option_rows(
-                SOURCE_DEBRID_PROVIDERS,
-                str(runtime_sources.get("provider") or "realdebrid"),
-            ),
-            sources_timeout=sources["timeout"],
-            sources_realdebrid_state=_secret_state(
-                sources.get("realdebrid_configured"),
-                runtime_sources.get("realdebrid_configured"),
-            ),
-            sources_alldebrid_state=_secret_state(
-                sources.get("alldebrid_configured"),
-                runtime_sources.get("alldebrid_configured"),
-            ),
-            sources_torbox_state=_secret_state(
-                sources.get("torbox_configured"),
-                runtime_sources.get("torbox_configured"),
-            ),
             config_revision=_config_revision(configuration),
-            wastream_source_url=html.escape(str(engines["wastream"].get("source_url") or "")),
-            wastream_debrid_state=_secret_state(
-                engines["wastream"].get("debrid_configured"),
-                runtime_engines["wastream"].get("debrid_configured"),
+            preferred_quality_options=_quality_options(preferences["preferred_quality"]),
+            preferred_audio_languages=html.escape(",".join(audio_languages)),
+            preferred_subtitles=html.escape(",".join(subtitle_languages)),
+            preferred_audio_summary=html.escape(_language_summary(audio_languages)),
+            preferred_audio_options=_language_options(audio_languages),
+            preferred_subtitles_summary=html.escape(
+                _language_summary(subtitle_languages)
             ),
-            debrid_options=_option_rows(
-                DEBRID_SERVICES,
-                str(runtime_engines["wastream"].get("debrid_service") or "alldebrid"),
-            ),
-            wastream_setup_state=html.escape(_wastream_hint(runtime_engines["wastream"])),
-            wastream_tmdb_state=(
-                "jeton TMDB enregistré"
-                if engines["wastream"].get("tmdb_configured")
-                else "jeton TMDB non configuré"
-            ),
-            loostream_pseudo=html.escape(str(engines["loostream"].get("pseudo") or "")),
-            loostream_tmdb_state=(
-                "clé TMDB enregistrée"
-                if engines["loostream"].get("tmdb_configured")
-                else "clé TMDB non configurée (optionnelle)"
-            ),
-            proxy_options=_option_rows(
-                LOO_PROXY_MODES, str(engines["loostream"].get("proxy_mode") or "direct")
-            ),
-            loostream_setup_state=html.escape(_loostream_hint(configuration)),
-            profile_fast=_selected(preferences["search_profile"], "fast"),
-            profile_balanced=_selected(preferences["search_profile"], "balanced"),
-            profile_complete=_selected(preferences["search_profile"], "complete"),
-            quality_auto=_selected(preferred_quality, "auto"),
-            quality_2160=_selected(preferred_quality, "2160p"),
-            quality_1080=_selected(preferred_quality, "1080p"),
-            quality_720=_selected(preferred_quality, "720p"),
-            quality_480=_selected(preferred_quality, "480p"),
-            preferred_audio_languages=html.escape(
-                ", ".join(preferences["preferred_audio_languages"])
-            ),
-            preferred_subtitles=html.escape(
-                ", ".join(preferences["preferred_subtitles"])
-            ),
-            prefer_hdr_checked=_checked(preferences["prefer_hdr"]),
-            prefer_dv_checked=_checked(preferences["prefer_dolby_vision"]),
-            prefer_hevc_checked=_checked(preferences["prefer_hevc"]),
-            max_results=preferences["max_results"],
-            overall_timeout=preferences["overall_timeout"],
-            min_auto=_selected(preferences["min_resolution"], "auto"),
-            min_2160=_selected(preferences["min_resolution"], "2160p"),
-            min_1440=_selected(preferences["min_resolution"], "1440p"),
-            min_1080=_selected(preferences["min_resolution"], "1080p"),
-            min_720=_selected(preferences["min_resolution"], "720p"),
-            min_480=_selected(preferences["min_resolution"], "480p"),
-            excluded_qualities=html.escape(", ".join(preferences["excluded_qualities"])),
-            max_size_gb=preferences["max_size_gb"],
-            cache_enabled_checked=_checked(preferences["cache_enabled"]),
-            cache_stable_checked=_checked(preferences["cache_stable_only"]),
-            cache_ttl=preferences["cache_ttl"],
-            cache_max_entries=preferences["cache_max_entries"],
-            cache_url_ttl=preferences["cache_url_ttl"],
+            preferred_subtitles_options=_language_options(subtitle_languages),
             tmdb_checked=_checked(integrations["tmdb_enabled"]),
             tmdb_configured=(
                 "clé enregistrée" if integrations["tmdb_configured"] else "non configuré"
@@ -3265,8 +2876,6 @@ def create_app(
             trakt_configured=(
                 "client ID enregistré" if integrations["trakt_configured"] else "non configuré"
             ),
-            mediafusion_docker_html=mediafusion_docker_html,
-            **engine_panel_values,
         )
         return HTMLResponse(page)
 

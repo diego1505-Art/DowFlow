@@ -280,6 +280,13 @@ class DebridProvider:
     def resolve(self, magnet: str, *, max_files: int = MAX_FILES) -> DebridResolution:
         raise NotImplementedError
 
+    def account(self) -> dict[str, Any]:
+        """Read-only account check; never adds, selects or unlocks a torrent."""
+        raise DebridError(
+            f"{self.name} : validation de compte non prise en charge",
+            kind="config",
+        )
+
     # ── stepwise contract (Real-Debrid) ────────────────────────────────
     def add_magnet(self, magnet: str) -> str:
         raise NotImplementedError(f"{self.name} ne gère pas l'ajout étape par étape")
@@ -316,6 +323,25 @@ class RealDebridProvider(DebridProvider):
         if not torrent_id:
             raise DebridError("Real-Debrid n'a pas renvoyé d'identifiant")
         return torrent_id
+
+    def account(self) -> dict[str, Any]:
+        """Check the configured token through Real-Debrid's read-only /user.
+
+        The response deliberately keeps only non-secret account fields: the
+        API token, e-mail address and avatar never reach the API answer.
+        """
+        payload = self._json(
+            self._request("GET", f"{self.base_url}/user")
+        )
+        premium_seconds = _safe_int(payload.get("premium"))
+        return {
+            "provider": self.name,
+            "username": str(payload.get("username") or "")[:200],
+            "account_type": str(payload.get("type") or "")[:40],
+            "premium": premium_seconds > 0,
+            "premium_seconds": premium_seconds,
+            "expiration": str(payload.get("expiration") or "")[:40],
+        }
 
     def snapshot(self, provider_id: str) -> ProviderSnapshot:
         """Read the torrent state without ever selecting files implicitly.

@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from ..delivery.config import PreferencesConfig
+from ..delivery.config import QUALITY_RESOLUTIONS, PreferencesConfig
 from ..engines.normalize import dedup_key
 
 _RESOLUTION = re.compile(
@@ -165,17 +165,19 @@ def _quality_bonus(resolution: int | None, preferred: str) -> float:
             480: 1.0,
             360: 0.0,
         }.get(resolution or 0, 3.0)
-    target = {"2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480}.get(preferred)
+    target = QUALITY_RESOLUTIONS.get(preferred)
     if target is None or resolution is None:
         return 0.0
-    if resolution == target:
-        return 22.0
     steps = abs(resolution - target)
+    if steps == 0:
+        # A chosen quality is decisive: the exact resolution must outrank a
+        # 4K stream even when that stream also carries HDR/Dolby Vision/HEVC.
+        return 80.0
     if steps <= 360:
-        return 10.0
+        return 20.0
     if steps <= 720:
-        return 2.0
-    return -8.0
+        return 0.0
+    return -20.0
 
 
 def score_stream(

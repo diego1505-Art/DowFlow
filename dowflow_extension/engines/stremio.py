@@ -68,6 +68,11 @@ class StremioEngine:
         return "URL non configurée"
 
     @property
+    def public_url(self) -> str:
+        """URL safe to expose in status; overridden by URL-encoded engines."""
+        return self.base_url
+
+    @property
     def priority(self) -> int:
         return int(self.config.priority)
 
@@ -376,7 +381,7 @@ class StremioEngine:
             "label": self.label,
             "enabled": bool(self.config.enabled),
             "configured": bool(self.configured),
-            "url": self.base_url,
+            "url": self.public_url,
             "online": online,
             "status": status,
             "priority": self.priority,

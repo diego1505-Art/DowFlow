@@ -216,11 +216,21 @@ def _as_profile(value: Any, default: str = "balanced") -> str:
     return normalized if normalized in {"fast", "balanced", "complete"} else default
 
 
+QUALITY_RESOLUTIONS: dict[str, int] = {
+    "2160p": 2160,
+    "1440p": 1440,
+    "1080p": 1080,
+    "720p": 720,
+    "480p": 480,
+    "360p": 360,
+}
+
+
 def _as_quality(value: Any, default: str = "auto") -> str:
     normalized = str(value or "").strip().lower()
     aliases = {"4k": "2160p", "uhd": "2160p", "fullhd": "1080p", "fhd": "1080p"}
     normalized = aliases.get(normalized, normalized)
-    if normalized in {"auto", "2160p", "1440p", "1080p", "720p", "480p", "360p"}:
+    if normalized == "auto" or normalized in QUALITY_RESOLUTIONS:
         return normalized
     return default
 
@@ -513,9 +523,12 @@ class EngineConfig:
         )
 
     def public_dict(self) -> dict[str, Any]:
+        # Engine URLs can carry per-user secrets (WAStream credentials,
+        # MediaFusion manifest prefixes, LooStream's base64 configuration).
+        # The configuration page no longer displays them, so never include
+        # them in the public config payload.
         return {
             "enabled": self.enabled,
-            "url": self.url,
             "priority": self.priority,
             "timeout": self.timeout,
             "max_results": self.max_results,
@@ -1029,8 +1042,8 @@ _WASTREAM_DEBRID_NAMES = {
 class DebridConfig:
     """One debrid account shared by every local consumer.
 
-    The key is stored once.  :func:`apply_central_debrid` derives the runtime
-    view that fills an empty Source Manager token and an empty WAStream
+    The key is stored once.  :func:`apply_central_credentials` derives the
+    runtime view that fills an empty Source Manager token and an empty WAStream
     account, so the same key is no longer written four times.  Engines with
     their own remote configuration (Comet, MediaFusion) keep it: DowFlow
     never rewrites a third-party addon's settings.
@@ -1148,43 +1161,109 @@ def wastream_debrid_service(provider: str) -> str:
     return _WASTREAM_DEBRID_NAMES.get(name, "")
 
 
-def apply_central_debrid(config: ExtensionConfig) -> ExtensionConfig:
-    """Return the runtime view where the shared debrid key fills empty slots.
+def _wastream_url_has_user(url: str) -> bool:
+    """Whether a WAStream URL contains its per-user prefix."""
+    try:
+        segments = [part for part in urlsplit(url or "").path.split("/") if part]
+    except ValueError:
+        return False
+    if segments and segments[-1] == "manifest.json":
+        segments.pop()
+    return len(segments) >= 2
 
-    Only empty fields are filled: an engine with its own key keeps it, so the
-    central account is a default, not a silent override.  The returned config
-    lives in memory; the saved file keeps the single central key.
+
+def apply_central_credentials(config: ExtensionConfig) -> ExtensionConfig:
+    """Return the runtime view completed from the central credentials.
+
+    The configuration page no longer exposes engine fields: a debrid account
+    fills the Source Manager and WAStream, while the TMDB key fills the engines
+    that need metadata.  Only empty fields are completed, so a key explicitly
+    stored by an engine always wins.  The returned configuration lives in
+    memory; the saved file keeps one copy of each central key.
     """
-    debrid = config.debrid
-    if not debrid.enabled or not debrid.api_key:
-        return config
-
     sources = config.sources
-    source_field = _SOURCES_DEBRID_FIELDS.get(debrid.provider)
-    if source_field:
-        # The Source Manager debrides through one selected provider.  When that
-        # provider has no key, the central account becomes the selected one:
-        # filling a token the manager never reads would change nothing.
-        current_field = _SOURCES_DEBRID_FIELDS.get(sources.provider)
-        if not current_field or not getattr(sources, current_field):
-            sources = replace(sources, provider=debrid.provider)
-        if sources.provider == debrid.provider and not getattr(sources, source_field):
-            sources = replace(sources, **{source_field: debrid.api_key})
-
     engines = config.engines
-    wastream = engines.wastream
-    wastream_service = wastream_debrid_service(debrid.provider)
-    if wastream_service and not wastream.debrid_api_key:
-        wastream = replace(
-            wastream,
-            debrid_service=wastream_service,
-            debrid_api_key=debrid.api_key,
+    central_debrid_applied = False
+    central_tmdb_applied = False
+
+    debrid = config.debrid
+    if debrid.enabled and debrid.api_key:
+        source_field = _SOURCES_DEBRID_FIELDS.get(debrid.provider)
+        if source_field:
+            # The Source Manager debrides through one selected provider.  When
+            # that provider has no key, the central account becomes the
+            # selected one: filling a token the manager never reads would
+            # change nothing.  A central account also makes the manager usable
+            # without the removed engine panel's activation checkbox.
+            current_field = _SOURCES_DEBRID_FIELDS.get(sources.provider)
+            if not current_field or not getattr(sources, current_field):
+                sources = replace(sources, provider=debrid.provider)
+            if sources.provider == debrid.provider:
+                changes: dict[str, object] = {}
+                if not getattr(sources, source_field):
+                    changes[source_field] = debrid.api_key
+                if not sources.enabled:
+                    changes["enabled"] = True
+                if changes:
+                    sources = replace(sources, **changes)
+
+        wastream = engines.wastream
+        wastream_service = wastream_debrid_service(debrid.provider)
+        if wastream_service and not wastream.debrid_api_key:
+            wastream = replace(
+                wastream,
+                debrid_service=wastream_service,
+                debrid_api_key=debrid.api_key,
+            )
+            engines = replace(engines, wastream=wastream)
+            central_debrid_applied = True
+
+    # TMDB is configured once under Integrations.  LooStream and WAStream used
+    # to require the same token again in their own collapsed panels; the
+    # automatic view keeps those engines working after the panels are gone.
+    # The integration switch still decides whether the stored key may be used.
+    tmdb_key = str(config.integrations.tmdb_api_key or "").strip()
+    if config.integrations.tmdb_enabled and tmdb_key:
+        if not engines.loostream.tmdb_api_key:
+            engines = replace(
+                engines,
+                loostream=replace(engines.loostream, tmdb_api_key=tmdb_key),
+            )
+        if not engines.wastream.tmdb_api_key:
+            engines = replace(
+                engines,
+                wastream=replace(engines.wastream, tmdb_api_key=tmdb_key),
+            )
+        central_tmdb_applied = True
+
+    # The engine panels are gone, so a central credential that completes an
+    # engine must also make that engine usable.  LooStream works with its
+    # default local URL; WAStream is only enabled when its URL already carries
+    # a per-user prefix (creating that account still needs its password).
+    loostream = engines.loostream
+    if central_tmdb_applied and loostream.url and not loostream.enabled:
+        engines = replace(
+            engines, loostream=replace(loostream, enabled=True)
         )
-        engines = replace(engines, wastream=wastream)
+    wastream = engines.wastream
+    if (
+        central_debrid_applied
+        and wastream.url
+        and wastream.debrid_api_key
+        and wastream.tmdb_api_key
+        and _wastream_url_has_user(wastream.url)
+        and not wastream.enabled
+    ):
+        engines = replace(engines, wastream=replace(wastream, enabled=True))
 
     if sources is config.sources and engines is config.engines:
         return config
     return replace(config, sources=sources, engines=engines)
+
+
+def apply_central_debrid(config: ExtensionConfig) -> ExtensionConfig:
+    """Backward-compatible name for :func:`apply_central_credentials`."""
+    return apply_central_credentials(config)
 
 
 def _migrate_legacy_config(raw: dict[str, Any]) -> dict[str, Any]:

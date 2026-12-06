@@ -88,9 +88,7 @@ class DebridJobRunner:
         return self.manager.config
 
     def token(self, provider: str) -> str:
-        return str(
-            getattr(self.config, f"{(provider or '').strip().lower()}_token", "") or ""
-        )
+        return self.manager.provider_token(provider)
 
     def current(self, source_id: int, provider: str = "") -> dict[str, Any] | None:
         if provider:

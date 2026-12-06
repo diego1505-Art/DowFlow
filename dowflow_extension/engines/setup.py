@@ -22,7 +22,7 @@ import os
 import secrets
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -276,6 +276,66 @@ def build_loostream_url(base_url: str, config: dict[str, Any]) -> str:
     payload = json.dumps(config, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     token = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
     return f"{_strip_manifest(base_url or 'http://127.0.0.1:7002')}/{token}"
+
+
+def loostream_base_url(url: str) -> str:
+    """Return the caller-safe base of a LooStream URL (no encoded token)."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.netloc:
+        return ""
+    path = parts.path.rstrip("/")
+    if path.endswith("/manifest.json"):
+        path = path[: -len("/manifest.json")]
+    segments = [segment for segment in path.split("/") if segment]
+    # Drop only the encoded token; keep a reverse-proxy prefix such as
+    # ``/loostream`` when the URL is not served at the origin root.
+    base_path = "/" + "/".join(segments[:-1]) if len(segments) > 1 else ""
+    return urlunsplit((parts.scheme, parts.netloc, base_path, "", ""))
+
+
+def strip_loostream_secrets(url: str) -> str:
+    """Rebuild a LooStream URL without its embedded TMDB/MediaFlow secrets."""
+    decoded = decode_loostream_url(url)
+    if not decoded:
+        # An unparseable path can still be a user secret.  Dropping it is safer
+        # than keeping the original URL under a "clear secrets" action.
+        return loostream_base_url(url) or url
+    config = dict(decoded)
+    config.pop("tmdbKey", None)
+    config.pop("mfPass", None)
+    base = loostream_base_url(url)
+    return build_loostream_url(base or url, config) if base else url
+
+
+def update_loostream_url(url: str, tmdb_api_key: str) -> str:
+    """Rebuild a LooStream URL with the central TMDB key.
+
+    LooStream keeps its whole configuration in the URL path.  Filling an
+    ``EngineConfig.tmdb_api_key`` field alone therefore changed nothing.  Keep
+    every decoded setting, replace only the TMDB token, and start from the
+    documented default configuration when the URL was still bare.
+    """
+    key = str(tmdb_api_key or "").strip()
+    if not key:
+        return url
+    decoded = decode_loostream_url(url)
+    if not decoded:
+        return build_loostream_url(
+            url,
+            build_loostream_config(pseudo="DowFlow", tmdb_api_key=key),
+        )
+    if decoded.get("mfPass") == "***":
+        # The decoded view masks the MediaFlow password.  Rebuilding here would
+        # store the mask as a password; keep the working URL untouched.
+        return url
+    config = dict(decoded)
+    config.pop("tmdbKey", None)
+    config["tmdbKey"] = key
+    base = loostream_base_url(url)
+    return build_loostream_url(base or url, config)
 
 
 def decode_loostream_url(url: str) -> dict[str, Any]:

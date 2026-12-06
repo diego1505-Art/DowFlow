@@ -260,16 +260,19 @@
             // Native DowFlow window: Liner attaches to this menu's running
             // central server, so the menu stays open and keeps its other
             // submenus available while Music opens in its own window.
+            // The native bridge is the normal path in the DowFlow window, but
+            // a stale or failed bridge must not swallow the click: the local
+            // server can always launch Music, so fall back to it.
             const nativeOpenMusic = window.pywebview?.api?.open_music;
+            let launchError = null;
             if (typeof nativeOpenMusic === "function") {
                 try {
                     const result = await nativeOpenMusic();
                     if (result?.success) return;
-                    window.alert(result?.error || "DowFlow Music is not installed.");
+                    launchError = result?.error || "DowFlow Music is not installed.";
                 } catch (error) {
-                    window.alert(error instanceof Error ? error.message : "Unable to open DowFlow Music.");
+                    launchError = error instanceof Error ? error.message : "Unable to open DowFlow Music.";
                 }
-                return;
             }
             // A plain browser tab cannot close this window, but the local
             // DowFlow server can still launch Music and hand the session over.
@@ -277,9 +280,9 @@
                 const response = await fetch("/api/music/open", { method: "POST" });
                 const result = await response.json().catch(() => ({}));
                 if (response.ok && result?.success) return;
-                window.alert(result?.error || "DowFlow Music is not installed.");
+                window.alert(result?.error || launchError || "DowFlow Music is not installed.");
             } catch (error) {
-                window.alert(error instanceof Error ? error.message : "Unable to open DowFlow Music.");
+                window.alert(launchError || (error instanceof Error ? error.message : "Unable to open DowFlow Music."));
             }
         });
 

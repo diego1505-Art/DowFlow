@@ -244,6 +244,18 @@ def score_stream(
     if features.direct:
         score += 5.0
 
+    # A confirmed BEP-3 index opens the right file inside the torrent. A
+    # guessed index can play the wrong episode or fail immediately, so sort it
+    # below an otherwise equal stream without removing it (the source stays
+    # available when it is the only answer).
+    hints = stream.get("behaviorHints")
+    if isinstance(hints, Mapping):
+        confirmed = hints.get("dowflowFileIdxConfirmed")
+        if confirmed is True:
+            score += 2.0
+        elif confirmed is False:
+            score -= 6.0
+
     # The engine that produced a result is not a quality signal.  Only the
     # measured reliability and response time influence the score; priority is
     # kept for deterministic diagnostics/tie-breaking.

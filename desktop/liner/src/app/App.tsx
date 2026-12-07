@@ -20,7 +20,6 @@ import DeeplinkHandler from "./DeeplinkHandler";
 import EnvironmentWarning from "./EnvironmentWarning";
 import LocalServerStatus from "./LocalServerStatus";
 import { ConnectionIssueModal } from "@/features/connectivity";
-import { useIsDowflowPage } from "@/features/dowflow";
 import { useThemeCustomizationSync } from "@/features/settings";
 import "./globals.css";
 
@@ -49,14 +48,6 @@ function DiscordSync() {
   return null;
 }
 
-function ShellLocalServerStatus() {
-  // The embedded DowFlow app reports its own server state and owns the whole
-  // canvas; Liner's floating status pill would be one more bar around it.
-  const isDowflowPage = useIsDowflowPage();
-  if (isDowflowPage) return null;
-  return <LocalServerStatus />;
-}
-
 export default function App() {
   useWindowDrag();
 
@@ -82,7 +73,7 @@ export default function App() {
                 <WindowAnimationContainer>
                   <DeeplinkHandler />
                   <EnvironmentWarning />
-                  <ShellLocalServerStatus />
+                  <LocalServerStatus />
                   <ConnectionIssueModal />
                   <AuthLock>
                     <AppRoutes />

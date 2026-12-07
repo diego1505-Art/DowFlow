@@ -41,7 +41,7 @@ def test_video_scope_keeps_its_pages_and_jobs() -> None:
 
 
 def test_central_music_backend_serves_the_dowflow_pages() -> None:
-    """Liner embeds the existing pages; its central backend must expose them."""
+    """The central backend keeps serving the menu's Video/Film pages."""
     app_module.app.config["DOWFLOW_CENTRAL_MODE"] = True
     try:
         with patch.object(app_module, "IS_FROZEN", True), patch.object(
@@ -53,7 +53,7 @@ def test_central_music_backend_serves_the_dowflow_pages() -> None:
             assert b'<a class="card available" href="#" data-menu-id="music">' in menu.data
             assert b'data-menu-id="video"' in menu.data
             assert b'data-menu-id="film"' in menu.data
-            assert b"dowflow:open-liner" in menu.data
+            assert b"dowflow:open-liner" not in menu.data
             # The standalone window opens Music through the native API and
             # keeps the menu; the browser fallback uses the same launch path.
             assert b"open_music" in menu.data

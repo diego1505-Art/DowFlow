@@ -250,13 +250,6 @@
         const musicEntry = document.querySelector('[data-menu-id="music"]');
         musicEntry?.addEventListener("click", async (event) => {
             event.preventDefault();
-            // This menu is embedded in Liner: the Music app is already the
-            // window around us, so go back to it instead of opening a second
-            // instance (the standalone menu keeps the desktop launch below).
-            if (window.parent !== window) {
-                window.parent.postMessage({ type: "dowflow:open-liner" }, "*");
-                return;
-            }
             // Native DowFlow window: Liner attaches to this menu's running
             // central server, so the menu stays open and keeps its other
             // submenus available while Music opens in its own window.

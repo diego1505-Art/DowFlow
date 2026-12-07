@@ -1,11 +1,10 @@
 import { forwardRef, memo } from "react";
 import { motion } from "framer-motion";
-import { useLocation } from "react-router-dom";
 import WindowControls, {
   WINDOW_CONTROLS_LAYOUT_ID,
   WINDOW_CONTROLS_MORPH,
 } from "@/features/navigation/ui/WindowControls";
-import { BackToMenuButton, useIsDowflowPage } from "@/features/dowflow";
+import { QuitMusicButton } from "@/features/navigation/ui/QuitMusicButton";
 import { cn } from "@/shared/lib";
 import { HEADER_HEIGHT } from "@/shared/lib/layout";
 import { HistoryNavIsland } from "./HistoryNavIsland";
@@ -20,8 +19,6 @@ export const Header = forwardRef<HTMLElement, HeaderProps>(function Header(
   { className },
   ref,
 ) {
-  const { pathname } = useLocation();
-  const isDowflowPage = useIsDowflowPage();
   return (
     <header
       ref={ref}
@@ -37,10 +34,10 @@ export const Header = forwardRef<HTMLElement, HeaderProps>(function Header(
         data-no-window-drag
         className="flex items-center gap-[8px] ml-[6px] mr-auto shrink-0"
       >
-        {!isDowflowPage && pathname !== "/" && <BackToMenuButton />}
+        <QuitMusicButton />
       </div>
       <div className="flex items-center gap-[8px] mr-[6px] shrink-0">
-        {!isDowflowPage && <HistoryNavIsland />}
+        <HistoryNavIsland />
         <motion.div
           layoutId={WINDOW_CONTROLS_LAYOUT_ID}
           transition={WINDOW_CONTROLS_MORPH}

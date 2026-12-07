@@ -73,7 +73,6 @@ import { UpdateModal, UpdateToastBridge } from "@/features/updater";
 import { YoutubeSignInNotice } from "@/features/youtube-auth";
 import { HumanCheckNotice } from "@/features/human-check";
 import { useOfflineModeStore } from "@/features/connectivity";
-import { useIsDowflowPage } from "@/features/dowflow";
 
 interface AppFrameProps {
   children: React.ReactNode;
@@ -252,17 +251,13 @@ export default function AppFrame({ children }: AppFrameProps) {
   const hasSearchQuery = searchQuery.trim().length > 0;
   const isFullscreenRoute = pathname === "/player";
   const isFullscreenPlayer = isFullscreenRoute || fullscreenPlayerOpen;
-  // DowFlow is already a complete application inside the local server. Keep
-  // the Liner window controls, but leave the embedded app its full canvas:
-  // no Liner sidebar, history island, mini player or queue panel around it.
-  const isDowflowPage = useIsDowflowPage();
-  const showMiniPlayer = shouldShowMiniPlayer && !isDowflowPage;
+  const showMiniPlayer = shouldShowMiniPlayer;
   const shellChildrenRef = useRef<React.ReactNode>(null);
   if (!isFullscreenRoute) {
     shellChildrenRef.current = children;
   }
   const isRightDrawerOpen =
-    !isDowflowPage && queuePopupOpen && !searchOpen && !isFullscreenPlayer;
+    queuePopupOpen && !searchOpen && !isFullscreenPlayer;
 
   const openFullscreenPlayer = useCallback(() => {
     setFullscreenPlayerOpen(true);
@@ -755,10 +750,7 @@ export default function AppFrame({ children }: AppFrameProps) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.22, ease: "easeOut" }}
-            className={cn(
-              "absolute right-1.5 top-1.5 z-[45]",
-              isDowflowPage ? "left-1.5" : "left-[64px]",
-            )}
+            className="absolute right-1.5 top-1.5 left-[64px] z-[45]"
           >
             <Header
               searchOpen={searchOpen}
@@ -774,18 +766,16 @@ export default function AppFrame({ children }: AppFrameProps) {
           fullscreenPlayerOpen && fullscreenEffectsReady && "invisible",
         )}
       >
-        {!isDowflowPage && (
-          <aside
-            ref={sidebarRef}
-            data-testid="liner-sidebar"
-            className="w-[52px] shrink-0 z-[45] relative flex flex-col"
-          >
-            <Sidebar
-              searchOpen={searchOpen}
-              onSearchToggle={handleSearchToggle}
-            />
-          </aside>
-        )}
+        <aside
+          ref={sidebarRef}
+          data-testid="liner-sidebar"
+          className="w-[52px] shrink-0 z-[45] relative flex flex-col"
+        >
+          <Sidebar
+            searchOpen={searchOpen}
+            onSearchToggle={handleSearchToggle}
+          />
+        </aside>
 
         <div className="flex-1 flex flex-col min-w-0 h-full relative gap-1.5 overflow-hidden">
           <main

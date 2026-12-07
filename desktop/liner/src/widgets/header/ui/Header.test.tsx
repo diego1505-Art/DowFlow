@@ -19,7 +19,10 @@ describe("Header", () => {
   let mounted: ReturnType<typeof renderHeader>;
 
   beforeEach(() => {
-    mounted = renderHeader("/dowflow");
+    mounted = renderHeader("/library");
+    (window as { linerElectron?: unknown }).linerElectron = {
+      close: vi.fn().mockResolvedValue(undefined),
+    };
   });
 
   afterEach(async () => {
@@ -27,10 +30,11 @@ describe("Header", () => {
       mounted.root.unmount();
     });
     mounted.container.remove();
+    delete (window as { linerElectron?: unknown }).linerElectron;
     vi.restoreAllMocks();
   });
 
-  it("leaves history navigation out of the DowFlow menu", async () => {
+  it("keeps history navigation on the Music pages", async () => {
     await act(async () => {
       mounted.root.render(
         <MemoryRouter initialEntries={[mounted.path]}>
@@ -41,20 +45,20 @@ describe("Header", () => {
 
     expect(
       mounted.container.querySelector('[data-testid="history-nav-island"]'),
-    ).toBeNull();
+    ).not.toBeNull();
   });
 
-  it("keeps history navigation on the Music pages", async () => {
+  it("always exposes the way back to the DowFlow menu", async () => {
     await act(async () => {
       mounted.root.render(
-        <MemoryRouter initialEntries={["/library"]}>
+        <MemoryRouter initialEntries={["/"]}>
           <Header />
         </MemoryRouter>,
       );
     });
 
     expect(
-      mounted.container.querySelector('[data-testid="history-nav-island"]'),
+      mounted.container.querySelector('[data-testid="quit-music"]'),
     ).not.toBeNull();
   });
 });

@@ -25,9 +25,9 @@ from typing import Any
 
 _MIN_CONCURRENCY = 1
 _MAX_CONCURRENCY = 8
-_DEFAULT_GRACE = 1.25
-_MIN_GRACE = 0.75
-_MAX_GRACE = 3.0
+_DEFAULT_GRACE = 1.75
+_MIN_GRACE = 1.0
+_MAX_GRACE = 4.0
 _DEFAULT_HISTORY_SIZE = 128
 _TIMEOUT_KINDS = frozenset({"timeout", "overall_timeout"})
 _TRANSIENT_KINDS = frozenset({"network", "http_transient"})
@@ -128,8 +128,9 @@ class AdaptivePerformance:
         """Effective wait after the first result, in seconds.
 
         ``complete`` waits for every engine, ``fast`` keeps its historical
-        0.75 s ceiling, and ``balanced`` follows the observed latency.  The
-        bounds prevent both an impatient cancel and an unbounded partial wait.
+        0.75 s ceiling, and ``balanced`` follows the observed latency.  Its
+        bounds are deliberately wide enough to let a slower indexer add its
+        sources to the first answer instead of being cancelled at once.
         """
         if profile == "complete":
             return 0.0

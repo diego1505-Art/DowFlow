@@ -31,6 +31,7 @@ vi.mock("@/features/library", () => ({
   LocalDropZone: () => null,
   useModalStore: (selector: (state: typeof modalState) => unknown) =>
     selector(modalState),
+  usePlaylistsList: () => ({ data: { playlists: [] } }),
 }));
 
 vi.mock("@/features/settings", () => ({
@@ -109,6 +110,24 @@ vi.mock("@/features/player", () => ({
     subscribe: () => () => {},
     getSnapshot: () => playerSnapshot,
   },
+  usePlayerState: () => ({
+    status: "playing",
+    queue: [],
+    currentIndex: -1,
+    currentTrack: playerSnapshot.currentTrack,
+    positionMs: 0,
+    durationMs: 0,
+    volume: 1,
+    repeat: "off",
+    shuffle: false,
+    error: null,
+    playbackContext: null,
+    playbackContextCover: null,
+    playbackRate: 1,
+    pitchSemitones: 0,
+    isEqEnabled: false,
+    eqGains: [],
+  }),
   usePlayerStore: (
     selector: (state: {
       fullscreen: boolean;
@@ -152,7 +171,16 @@ vi.mock("next-themes", () => ({
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe("AppFrame embedded DowFlow shell", () => {
+vi.stubGlobal(
+  "ResizeObserver",
+  class ResizeObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
+
+describe("AppFrame Music shell", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -170,12 +198,12 @@ describe("AppFrame embedded DowFlow shell", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows only the embedded menu, without Liner chrome around it", async () => {
+  it("keeps the Music sidebar, player and history around a page", async () => {
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={["/dowflow"]}>
+        <MemoryRouter initialEntries={["/library"]}>
           <AppFrame>
-            <div data-testid="dowflow-content" />
+            <div data-testid="music-content" />
           </AppFrame>
         </MemoryRouter>,
       );
@@ -186,20 +214,22 @@ describe("AppFrame embedded DowFlow shell", () => {
     });
 
     expect(
-      container.querySelector('[data-testid="dowflow-content"]'),
+      container.querySelector('[data-testid="music-content"]'),
     ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="liner-header"]'),
     ).not.toBeNull();
-    expect(container.querySelector('[data-testid="liner-sidebar"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="liner-sidebar"]'),
+    ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="liner-mini-player"]'),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="liner-queue-drawer"]'),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="history-nav-island"]'),
-    ).toBeNull();
+    ).not.toBeNull();
   });
 });

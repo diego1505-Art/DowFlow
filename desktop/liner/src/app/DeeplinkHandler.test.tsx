@@ -54,7 +54,7 @@ describe("DeeplinkHandler", () => {
 
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={["/dowflow"]}>
+        <MemoryRouter initialEntries={["/library"]}>
           <DeeplinkHandler />
           <LocationProbe />
         </MemoryRouter>,
@@ -64,7 +64,7 @@ describe("DeeplinkHandler", () => {
     expect(listeners).toHaveLength(1);
     expect(
       container.querySelector('[data-testid="location"]')?.textContent,
-    ).toBe("/dowflow");
+    ).toBe("/library");
 
     await act(async () => {
       listeners[0]?.({ type: "home" });

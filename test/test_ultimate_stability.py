@@ -123,7 +123,7 @@ def test_ultimate_preferences_round_trip(tmp_path: Path) -> None:
     automatic = unified_status.json()["performance"]
     assert automatic["adaptive_timeouts"] is True
     assert 1 <= automatic["max_concurrent_searches"] <= 8
-    assert 0.75 <= automatic["first_result_grace"] <= 3.0
+    assert 1.0 <= automatic["first_result_grace"] <= 4.0
     assert client.get("/system/status").status_code == 200
 
 
@@ -146,6 +146,34 @@ def test_ranking_is_independent_of_engine_origin() -> None:
         latency_ms={"comet": 0, "loostream": 0},
     )
     assert ranked[0]["behaviorHints"]["dowflowScore"] == ranked[1]["behaviorHints"]["dowflowScore"]
+
+
+def test_confirmed_file_index_outranks_a_guessed_one() -> None:
+    base = {
+        "name": "Movie 1080p",
+        "url": "https://cdn.example/movie.mp4",
+        "behaviorHints": {"filename": "Movie.1080p.mkv", "dowflowEngine": "comet"},
+    }
+    confirmed = {
+        **base,
+        "behaviorHints": {
+            **base["behaviorHints"],
+            "dowflowFileIdxConfirmed": True,
+        },
+    }
+    guessed = {
+        **base,
+        "url": "https://cdn.example/movie-guessed.mp4",
+        "behaviorHints": {
+            **base["behaviorHints"],
+            "dowflowFileIdxConfirmed": False,
+        },
+    }
+
+    ranked = rank_streams([guessed, confirmed], PreferencesConfig())
+
+    assert ranked[0]["behaviorHints"]["dowflowFileIdxConfirmed"] is True
+    assert ranked[0]["behaviorHints"]["dowflowScore"] > ranked[1]["behaviorHints"]["dowflowScore"]
 
 
 def test_filters_apply_only_when_metadata_is_known() -> None:
@@ -284,7 +312,7 @@ def test_automatic_performance_is_bounded_and_learns(monkeypatch) -> None:
     assert 1 <= performance.concurrency(64) <= 8
 
     initial_grace = performance.first_result_grace("balanced")
-    assert 0.75 <= initial_grace <= 3.0
+    assert 1.0 <= initial_grace <= 4.0
     performance.record({"first_result_ms": 2500, "engines": {}, "errors": []})
     assert performance.first_result_grace("balanced") > initial_grace
     assert performance.first_result_grace("fast") == 0.75

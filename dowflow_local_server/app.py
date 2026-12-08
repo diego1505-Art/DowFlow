@@ -429,7 +429,16 @@ def create_local_server(
             await registry.control("streaming_server", "start")
         except Exception as exc:
             LOGGER.warning("Streaming Server start failed: %s", exc)
-        # The engines block for seconds: they must never delay the first page.
+
+    async def ensure_stremio() -> None:
+        """Only the Stremio page needs the addon's engines.
+
+        The player dispatcher also takes an ``ensure`` callback and calls it on
+        every segment request; starting the torrent engine there made playback
+        wait on a stack it does not use.
+        """
+        await ensure_streaming()
+        # The engines block for seconds: they must never delay the page.
         await asyncio.to_thread(_start_film_engines)
 
     # A Starlette mount does not match its bare prefix: "/stremio" falls
@@ -447,7 +456,7 @@ def create_local_server(
 
     server.mount(
         STREMIO_PREFIX,
-        create_stremio_app(stremio_build_dir, ensure=ensure_streaming),
+        create_stremio_app(stremio_build_dir, ensure=ensure_stremio),
     )
 
     # ── engines ──────────────────────────────────────────────────────────

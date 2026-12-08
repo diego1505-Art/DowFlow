@@ -1,15 +1,18 @@
-"""DowFlow Music must open from its sources when the package is missing.
+"""DowFlow Music must open the current code, in one click.
 
 The menu used to run ``release-build/win-unpacked/dowflow-music.exe`` without
 checking that the file existed.  A failed package build left only its
-``app.asar``, so every click on the Music card started nothing at all.
+``app.asar``, so every click started nothing.  A stale package had the opposite
+fault: it existed and hid every fix made after the build.  The rule is now one
+decision, made in ``liner_launcher_spec``: the package only while it is newer
+than its sources, the sources through Electron otherwise.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
-import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +23,12 @@ import launcher
 ELECTRON = "electron.exe" if os.name == "nt" else "electron"
 
 
-def _liner_tree(root: Path, *, packaged: bool) -> Path:
+def _liner_tree(
+    root: Path,
+    *,
+    packaged: bool = False,
+    package_age: float = 0.0,
+) -> Path:
     app = root / "desktop" / "liner"
     (app / "dist").mkdir(parents=True)
     (app / "dist-electron").mkdir(parents=True)
@@ -33,36 +41,25 @@ def _liner_tree(root: Path, *, packaged: bool) -> Path:
         executable = app / "release-build" / "win-unpacked" / "dowflow-music.exe"
         executable.parent.mkdir(parents=True)
         executable.write_text("", encoding="utf-8")
+        now = time.time()
+        for path in (executable, app / "package.json"):
+            stamp = now - package_age if path == executable else now
+            os.utime(path, (stamp, stamp))
     return app
 
 
-def test_launch_command_uses_the_sources_when_the_package_is_missing(tmp_path: Path) -> None:
-    app = _liner_tree(tmp_path, packaged=False)
-
-    command = launcher.liner_launch_command(tmp_path, attach_to_menu=True)
-
-    assert Path(command[0]).is_file()
-    assert Path(command[0]).name == ELECTRON
-    assert str(app) in command
-    assert launcher.LINER_ATTACH_MENU_FLAG in command
-
-
-def test_launch_command_prefers_the_packaged_app(tmp_path: Path) -> None:
-    _liner_tree(tmp_path, packaged=True)
-
-    command = launcher.liner_launch_command(tmp_path)
-
-    assert Path(command[0]).name == "dowflow-music.exe"
+def _process() -> MagicMock:
+    process = MagicMock()
+    process.wait.side_effect = subprocess.TimeoutExpired("dowflow-music", 1)
+    return process
 
 
 def test_launch_music_opens_the_sources_without_packaging_them(tmp_path: Path) -> None:
-    """A click must open Music; electron-builder takes minutes."""
-    _liner_tree(tmp_path, packaged=False)
-    process = MagicMock()
-    process.wait.side_effect = subprocess.TimeoutExpired("dowflow-music", 1)
+    """Electron Builder takes minutes; a click must open the window now."""
+    _liner_tree(tmp_path)
+    process = _process()
 
     with (
-        patch.object(launcher, "liner_build_is_current", return_value=False),
         patch("build_export.build_liner_app") as builder,
         patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
     ):
@@ -71,8 +68,31 @@ def test_launch_music_opens_the_sources_without_packaging_them(tmp_path: Path) -
     assert code == 0
     builder.assert_not_called()
     started = popen.call_args.args[0]
-    assert Path(started[0]).is_file()
     assert Path(started[0]).name == ELECTRON
+    assert Path(started[0]).is_file()
+
+
+def test_launch_music_does_not_run_a_stale_package(tmp_path: Path) -> None:
+    """An old exe must not hide the fixes made after it was built."""
+    _liner_tree(tmp_path, packaged=True, package_age=600)
+    process = _process()
+
+    with patch.object(launcher.subprocess, "Popen", return_value=process) as popen:
+        code = launcher.launch_music(tmp_path)
+
+    assert code == 0
+    assert Path(popen.call_args.args[0][0]).name == ELECTRON
+
+
+def test_launch_music_uses_a_current_package(tmp_path: Path) -> None:
+    _liner_tree(tmp_path, packaged=True, package_age=0)
+    process = _process()
+
+    with patch.object(launcher.subprocess, "Popen", return_value=process) as popen:
+        code = launcher.launch_music(tmp_path)
+
+    assert code == 0
+    assert Path(popen.call_args.args[0][0]).name == "dowflow-music.exe"
 
 
 def test_launch_music_reports_a_missing_build(tmp_path: Path) -> None:
@@ -88,7 +108,3 @@ def test_launch_music_reports_a_missing_build(tmp_path: Path) -> None:
 
     assert code == 1
     popen.assert_not_called()
-
-
-if __name__ == "__main__":
-    sys.exit(0)

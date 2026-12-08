@@ -139,19 +139,9 @@ class MusicLaunchEndpointTests(unittest.TestCase):
             )
             self.assertTrue((source / "music-profile").is_dir())
 
-    def test_source_launch_returns_to_music_without_attaching_normally(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            command = launcher.liner_launch_command(Path(folder))
-            menu_command = launcher.liner_launch_command(
-                Path(folder), attach_to_menu=True
-            )
-
-        self.assertIn("liner://home", command)
-        self.assertNotIn("--attach-dowflow-menu", command)
-        self.assertIn("--attach-dowflow-menu", menu_command)
 
 class MusicBuildFreshnessTests(unittest.TestCase):
-    """start.bat music must rebuild the packaged app when sources changed."""
+    """The packaged app only runs while it is newer than its sources."""
 
     def _tree(self, folder: str, source_age: float, build_age: float) -> Path:
         root = Path(folder)

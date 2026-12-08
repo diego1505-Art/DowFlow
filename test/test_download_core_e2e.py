@@ -113,7 +113,7 @@ class DownloadCoreEndToEndTests(unittest.TestCase):
         self.assertTrue(stored.read_bytes().startswith(PAYLOAD[:16]))
 
     @unittest.skipUnless(YT_DLP_AVAILABLE, "yt-dlp is not installed")
-    def test_two_urls_run_in_parallel_and_both_finish(self) -> None:
+    def test_two_queued_urls_are_both_downloaded(self) -> None:
         (self.source / "second.mp4").write_bytes(PAYLOAD + b"second")
         output = self.root / "downloads"
         output.mkdir()

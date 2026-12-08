@@ -1375,7 +1375,8 @@ def _run_application_window(
 # ── DowFlow Music (Liner) ────────────────────────────────────────────────────
 # ``start.bat music`` used to launch any ``release\win-unpacked`` it found,
 # however old, so a fixed app was never the one being tested. The packaged app
-# lives in ``release-build`` now and is rebuilt whenever its sources changed.
+# lives in ``release-build`` now and only runs while it is newer than the
+# sources it was built from; otherwise the sources run through Electron.
 LINER_SOURCE_DIRS = ("src", "electron")
 LINER_BUILD_DIR = Path("release-build") / "win-unpacked"
 LINER_PROFILE_DIR = "music-profile"
@@ -1410,42 +1411,6 @@ LINER_HOME_DEEPLINK = "liner://home"
 LINER_ATTACH_MENU_FLAG = "--attach-dowflow-menu"
 
 
-def liner_launch_command(
-    root: Path, *, attach_to_menu: bool = False
-) -> list[str]:
-    """Command that opens the locally built DowFlow Music on its own profile.
-
-    The home deeplink makes an already running Music window leave the embedded
-    DowFlow menu and show Music, instead of the launch merely focusing it on
-    whatever route it had last.  Only a launch from the menu passes
-    ``attach_to_menu``: a normal Music launch must keep rejecting a backend it
-    does not own.
-
-    The packaged executable is used when it exists.  A source checkout whose
-    package build failed or was deleted has no ``dowflow-music.exe``, and the
-    old command still pointed at that missing file: Windows then refused to
-    start anything and the menu reported a failure with no window.  The
-    Electron binary from the same sources is a working fallback.
-    """
-    spec = liner_launcher_spec(
-        frozen=False,
-        executable=Path(sys.executable).resolve(),
-        source_dir=root,
-        attach_to_menu=attach_to_menu,
-    )
-    if spec is not None:
-        return spec[0]
-    executable = liner_executable(root)
-    command = [
-        str(executable),
-        f"--user-data-dir={liner_profile_directory(root)}",
-        LINER_HOME_DEEPLINK,
-    ]
-    if attach_to_menu:
-        command.append(LINER_ATTACH_MENU_FLAG)
-    return command
-
-
 def liner_launcher_spec(
     *,
     frozen: bool,
@@ -1475,38 +1440,49 @@ def liner_launcher_spec(
     app_dir = source_dir / "desktop" / "liner"
     if not (app_dir / "package.json").is_file():
         return None
-    # start.bat music packages the current sources into release-build. That
-    # local build keeps its own Electron profile, like start.bat music itself,
-    # so the installed edition can never wipe its playlists or library.
+    # The local build keeps its own Electron profile, so the installed edition
+    # can never wipe its playlists or library.  An old package is not run: it
+    # says nothing about the sources next to it, and launching it hid every fix
+    # made after the build.  The freshness rule lives here, so the launch path
+    # has one owner for the decision.
     packaged = app_dir / "release-build" / "win-unpacked" / "dowflow-music.exe"
-    if packaged.is_file():
+    if packaged.is_file() and liner_build_is_current(source_dir):
         profile = liner_profile_directory(source_dir)
         return [
             str(packaged),
             f"--user-data-dir={profile}",
             *tail,
         ], app_dir
-    if not (app_dir / "dist-electron" / "main.js").is_file():
-        return None
-    if not (app_dir / "dist" / "index.html").is_file():
-        return None
     electron_name = "electron.exe" if os.name == "nt" else "electron"
     electron_binary = app_dir / "node_modules" / "electron" / "dist" / electron_name
-    if not electron_binary.is_file():
-        return None
-    profile = liner_profile_directory(source_dir)
-    return [
-        str(electron_binary),
-        str(app_dir),
-        f"--user-data-dir={profile}",
-        *tail,
-    ], app_dir
+    if (
+        (app_dir / "dist-electron" / "main.js").is_file()
+        and (app_dir / "dist" / "index.html").is_file()
+        and electron_binary.is_file()
+    ):
+        profile = liner_profile_directory(source_dir)
+        return [
+            str(electron_binary),
+            str(app_dir),
+            f"--user-data-dir={profile}",
+            *tail,
+        ], app_dir
+    if packaged.is_file():
+        # Stale, but the only runnable build: better than refusing to open.
+        profile = liner_profile_directory(source_dir)
+        return [
+            str(packaged),
+            f"--user-data-dir={profile}",
+            *tail,
+        ], app_dir
+    return None
 
 
 # A Music launch used to rebuild the packaged app on every click when the
 # build kept coming out older than its sources: the field log showed twenty
 # "[MUSIC] Rebuilding" lines in two minutes, each one an Electron build.  A
-# failed or ineffective rebuild is now retried at most once per cooldown.
+# rebuild now only happens when no runnable build exists, and a failure is
+# retried at most once per cooldown.
 _LINER_BUILD_LOCK = threading.Lock()
 _LINER_BUILD_LAST_ATTEMPT = 0.0
 _LINER_BUILD_COOLDOWN_SECONDS = 600.0
@@ -1551,9 +1527,10 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
     fallback endpoint and ``--music``.  Only the menu passes
     ``attach_to_menu``, because it is the only launcher allowed to reuse the
     menu's already-running central server across builds.  A source checkout
-    rebuilds a stale Liner package first, while a frozen install uses the
-    installed edition.  The short liveness probe catches a binary that
-    crashes at startup instead of reporting success with no Music window.
+    opens its current sources at once and never packages them during a click;
+    a frozen install uses the installed edition.  The short liveness probe
+    catches a binary that crashes at startup instead of reporting success with
+    no Music window.
     """
     if getattr(sys, "frozen", False):
         spec = liner_launcher_spec(

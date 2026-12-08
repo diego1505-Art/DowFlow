@@ -1420,7 +1420,21 @@ def liner_launch_command(
     whatever route it had last.  Only a launch from the menu passes
     ``attach_to_menu``: a normal Music launch must keep rejecting a backend it
     does not own.
+
+    The packaged executable is used when it exists.  A source checkout whose
+    package build failed or was deleted has no ``dowflow-music.exe``, and the
+    old command still pointed at that missing file: Windows then refused to
+    start anything and the menu reported a failure with no window.  The
+    Electron binary from the same sources is a working fallback.
     """
+    spec = liner_launcher_spec(
+        frozen=False,
+        executable=Path(sys.executable).resolve(),
+        source_dir=root,
+        attach_to_menu=attach_to_menu,
+    )
+    if spec is not None:
+        return spec[0]
     executable = liner_executable(root)
     command = [
         str(executable),
@@ -1557,25 +1571,40 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
         if not (liner / "package.json").is_file():
             _log(f"[ERROR] DowFlow Music is missing from {liner}.")
             return 1
-        if not liner_build_is_current(root):
-            if not _liner_build_attempt_allowed():
-                _log(
-                    "[MUSIC] Using the existing build: the last rebuild did not refresh "
-                    "it (retried at most once every 10 minutes)."
-                )
-            else:
-                _log("[MUSIC] Rebuilding DowFlow Music (its sources changed)...")
-                from build_export import build_liner_app
+        # A menu click must open Music, not build it.  Packaging with
+        # electron-builder takes minutes and left the window absent for that
+        # whole time, which felt like "Music does not open".  A current
+        # package is used as is; otherwise the sources run directly, and only
+        # a checkout with no runnable build at all is packaged first.
+        spec = liner_launcher_spec(
+            frozen=False,
+            executable=Path(sys.executable).resolve(),
+            source_dir=root,
+            attach_to_menu=attach_to_menu,
+        )
+        if spec is None and _liner_build_attempt_allowed():
+            _log("[MUSIC] No runnable Music build yet: packaging the sources once...")
+            from build_export import build_liner_app
 
-                try:
-                    build_liner_app(root)
-                except RuntimeError as error:
-                    _log(f"[ERROR] DowFlow Music could not be built: {error}")
-                    _log("[ERROR] Close DowFlow Music if it is running, then retry.")
-                    return 1
-        executable = liner_executable(root)
-        command = liner_launch_command(root, attach_to_menu=attach_to_menu)
-        working_dir = executable.parent
+            try:
+                build_liner_app(root)
+            except RuntimeError as error:
+                _log(f"[ERROR] DowFlow Music could not be built: {error}")
+            spec = liner_launcher_spec(
+                frozen=False,
+                executable=Path(sys.executable).resolve(),
+                source_dir=root,
+                attach_to_menu=attach_to_menu,
+            )
+        if spec is None:
+            _log(f"[ERROR] DowFlow Music is not built in {liner_directory(root)}.")
+            return 1
+        command, working_dir = spec
+        if not Path(command[0]).is_file():
+            _log(f"[ERROR] DowFlow Music is missing: {command[0]}")
+            return 1
+        if Path(command[0]).name != "dowflow-music.exe":
+            _log("[MUSIC] Starting the current sources (no current package).")
     _log(f"[MUSIC] Opening {command[0]}")
     try:
         process = subprocess.Popen(

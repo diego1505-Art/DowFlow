@@ -313,7 +313,7 @@ def format_size(size: int | None) -> str:
     return f"{value:.1f} To"
 
 
-def _movie_preview(item: LocalItem) -> dict:
+def _movie_preview(item: LocalItem, poster: str = "") -> dict:
     preview = {
         "id": f"dowflow:local:{item.download_id}",
         "type": "movie",
@@ -322,10 +322,15 @@ def _movie_preview(item: LocalItem) -> dict:
     }
     if item.year:
         preview["releaseInfo"] = str(item.year)
+    # Stremio requires a poster on a catalog preview.  A meta without one makes
+    # the whole catalog answer unusable, which showed up as an empty
+    # "Téléchargements DowFlow" row on the board.
+    if poster:
+        preview["poster"] = poster
     return preview
 
 
-def _series_preview(group: SeriesGroup) -> dict:
+def _series_preview(group: SeriesGroup, poster: str = "") -> dict:
     preview = {
         "id": group.series_id,
         "type": "series",
@@ -334,6 +339,8 @@ def _series_preview(group: SeriesGroup) -> dict:
     }
     if group.year:
         preview["releaseInfo"] = str(group.year)
+    if poster:
+        preview["poster"] = poster
     return preview
 
 
@@ -341,6 +348,7 @@ def catalog_metas(
     items: list[LocalItem],
     media_type: str,
     search: str | None = None,
+    poster: str = "",
 ) -> list[dict]:
     query = (search or "").strip().casefold()
     if media_type == "movie":
@@ -351,7 +359,7 @@ def catalog_metas(
                 for item in selected
                 if query in item.title.casefold() or query in item.filename.casefold()
             ]
-        return [_movie_preview(item) for item in selected]
+        return [_movie_preview(item, poster) for item in selected]
 
     if media_type == "series":
         groups = series_groups(items)
@@ -362,12 +370,17 @@ def catalog_metas(
                 if query in group.title.casefold()
                 or any(query in item.filename.casefold() for item in group.items)
             ]
-        return [_series_preview(group) for group in groups]
+        return [_series_preview(group, poster) for group in groups]
 
     return []
 
 
-def meta_payload(items: list[LocalItem], media_type: str, item_id: str) -> dict | None:
+def meta_payload(
+    items: list[LocalItem],
+    media_type: str,
+    item_id: str,
+    poster: str = "",
+) -> dict | None:
     if media_type == "movie":
         prefix = "dowflow:local:"
         if not item_id.startswith(prefix):
@@ -382,13 +395,13 @@ def meta_payload(items: list[LocalItem], media_type: str, item_id: str) -> dict 
         )
         if item is None:
             return None
-        return {"meta": _movie_preview(item)}
+        return {"meta": _movie_preview(item, poster)}
 
     if media_type == "series":
         group = next((candidate for candidate in series_groups(items) if candidate.series_id == item_id), None)
         if group is None:
             return None
-        meta = _series_preview(group)
+        meta = _series_preview(group, poster)
         meta["videos"] = [
             {
                 "id": f"dowflow:local:episode:{item.download_id}",

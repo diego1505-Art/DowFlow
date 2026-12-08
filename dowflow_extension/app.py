@@ -983,6 +983,17 @@ def _stremio_addons_url(settings: Settings) -> str:
     return f"{base.rstrip('/')}/?{query}#/addons"
 
 
+def _poster_url(settings: Settings) -> str:
+    """Image Stremio shows for a downloaded item in the catalog.
+
+    The local library has no artwork of its own, and Stremio rejects a catalog
+    preview without a poster: the DowFlow row stayed empty on the board even
+    though every file was there.  The addon icon is a valid, always served
+    image, so the row at least lists the real files.
+    """
+    return f"{settings.base_url}/icon.png"
+
+
 def _manifest(settings: Settings) -> dict:
     return {
         "id": ADDON_ID,
@@ -1632,7 +1643,7 @@ def create_app(
         if media_type not in expected or catalog_id != expected[media_type]:
             raise HTTPException(status_code=404, detail="catalog not found")
         items = load_items(settings.db_path)
-        metas = catalog_metas(items, media_type, search=search)
+        metas = catalog_metas(items, media_type, search=search, poster=_poster_url(settings))
         return JSONResponse(
             {"metas": metas},
             headers={"Cache-Control": "no-store"},
@@ -1660,7 +1671,9 @@ def create_app(
         cached = app.state.metadata_cache.get(cache_key)
         if cached is not None:
             return JSONResponse(cached, headers={"Cache-Control": "no-store"})
-        payload = meta_payload(load_items(settings.db_path), media_type, item_id)
+        payload = meta_payload(
+            load_items(settings.db_path), media_type, item_id, poster=_poster_url(settings)
+        )
         if payload is None:
             raise HTTPException(status_code=404, detail="meta not found")
         app.state.metadata_cache.set(cache_key, payload)

@@ -147,6 +147,13 @@ def test_local_range_delivery(tmp_path: Path) -> None:
     catalog = client.get("/catalog/movie/dowflow-local-movies.json")
     assert catalog.status_code == 200
     metas = catalog.json()["metas"]
+    # Stremio rejects a catalog preview without a poster: the whole answer is
+    # dropped and the row stays empty on the board.
+    assert metas
+    assert all(meta.get("poster", "").endswith("/icon.png") for meta in metas)
+    detail = client.get(f"/meta/movie/{metas[0]['id']}.json")
+    assert detail.status_code == 200
+    assert detail.json()["meta"].get("poster", "").endswith("/icon.png")
     assert len(metas) == 1
 
     item_id = metas[0]["id"]

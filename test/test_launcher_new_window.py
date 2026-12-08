@@ -41,18 +41,22 @@ def test_without_a_music_callback_the_card_reports_an_error() -> None:
 
 
 def _source_launch_patches(liner: Path):
+    executable = liner / "music.exe"
+    executable.write_bytes(b"")
     return (
         patch.object(launcher, "liner_directory", return_value=liner),
-        patch.object(launcher, "liner_executable", return_value=liner / "music.exe"),
+        patch.object(launcher, "liner_executable", return_value=executable),
         patch.object(
             launcher,
-            "liner_launch_command",
-            return_value=[str(liner / "music.exe"), "liner://home"],
+            "liner_launcher_spec",
+            return_value=([str(executable), "liner://home"], liner),
         ),
     )
 
 
-def test_launch_music_rebuilds_a_stale_source_build_first(tmp_path: Path) -> None:
+def test_launch_music_opens_a_stale_source_build_without_packaging_it(
+    tmp_path: Path,
+) -> None:
     liner = tmp_path / "desktop" / "liner"
     liner.mkdir(parents=True)
     (liner / "package.json").write_text("{}", encoding="utf-8")
@@ -70,7 +74,8 @@ def test_launch_music_rebuilds_a_stale_source_build_first(tmp_path: Path) -> Non
     ):
         assert launcher.launch_music(tmp_path) == 0
 
-    build.assert_called_once_with(tmp_path)
+    # Electron Builder takes minutes: a click must open the current sources.
+    build.assert_not_called()
     popen.assert_called_once()
 
 

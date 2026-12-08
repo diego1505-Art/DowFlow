@@ -18,8 +18,10 @@ class MusicDownloadApiTests(unittest.TestCase):
         job_id = "music-job-123"
 
         with patch.object(app_module, "_download_folder", return_value=expected_folder) as folder_mock, patch.object(
-            app_module, "start_download_job", return_value=job_id
-        ) as start_job_mock:
+            app_module, "create_job", return_value=job_id
+        ) as create_job_mock, patch.object(
+            app_module.download_core, "enqueue", return_value={"id": "core-job"}
+        ) as enqueue_mock:
             response = self.client.post(
                 "/api/music/download",
                 json={
@@ -37,15 +39,17 @@ class MusicDownloadApiTests(unittest.TestCase):
             {"success": True, "async": True, "job_id": job_id},
         )
         folder_mock.assert_called_once_with()
-        start_job_mock.assert_called_once_with(
-            app_module.music.download_music_track,
-            stable_url,
-            output_path=str(expected_folder),
-            audio_format="flac",
-            with_cover=True,
-            title="A track",
-            artist="An artist",
-        )
+        create_job_mock.assert_called_once()
+        options = enqueue_mock.call_args.kwargs["options"]
+        self.assertEqual(options["output_path"], str(expected_folder))
+        self.assertEqual(options["audio_format"], "flac")
+        self.assertEqual(options["title"], "A track")
+        self.assertEqual(options["artist"], "An artist")
+        self.assertTrue(options["with_cover"])
+        self.assertEqual(options["type"], "audio")
+        self.assertEqual(enqueue_mock.call_args.kwargs["kind"], "music")
+        self.assertEqual(enqueue_mock.call_args.kwargs["bridge_job_id"], job_id)
+        self.assertEqual(enqueue_mock.call_args.args[0], [stable_url])
 
     def test_job_status_is_available_in_frozen_music_scope(self):
         job_id = "music-job-456"

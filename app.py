@@ -22,6 +22,7 @@ from flask import (
     send_from_directory,
 )
 
+import download_core
 import download_manager
 from config import (
     APP_SCOPE,
@@ -40,7 +41,7 @@ from config import (
 )
 from database import download_stats
 from folder_picker import select_cookie_file, select_download_folder
-from jobs import get_job, list_jobs, start_download_job
+from jobs import create_job, get_job, list_jobs, start_download_job, update_job
 from logger import get_logger
 from playlist import download_media
 from utils import has_ffmpeg, is_http_url
@@ -214,7 +215,8 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         return path in {
             "/video", "/jobs", "/download", "/download-async",
             "/url-options", "/expand-url", "/api/local-videos", "/stats",
-        } or path.startswith("/jobs/")
+            "/api/download-queue",
+        } or path.startswith(("/jobs/", "/api/download-queue/"))
     if scope == "music":
         # The Music edition ships the DowFlow Music (Liner) app, so a scoped
         # backend only needs to expose its API.
@@ -499,6 +501,9 @@ def films_start():
 
 # ─────────────────────────────  Music API  ────────────────────────────────────
 
+
+
+
 @app.route("/api/music/download", methods=["POST"])
 def music_download():
     data = request.get_json(silent=True) or {}
@@ -547,15 +552,36 @@ def music_download():
                     {"success": True, "async": True, "job_id": running[0]}
                 )
 
-    job_id = start_download_job(
-        music.download_music_track,
-        url,
-        output_path=str(output_folder),
-        audio_format=audio_format,
-        with_cover=bool(data.get("with_cover", True)),
-        title=data.get("title"),
-        artist=data.get("artist"),
-    )
+    # The core persists the job and keeps downloading if the window closes;
+    # the Music app keeps polling the same /jobs/<id> protocol as before.
+    job_id = create_job(url, meta={"kind": "music"})
+    try:
+        download_core.enqueue(
+            [url],
+            kind="music",
+            label=str(data.get("title") or ""),
+            origin="music",
+            bridge_job_id=job_id,
+            runner=download_core.music_runner,
+            options={
+                "output_path": str(output_folder),
+                "type": "audio",
+                "audio_format": audio_format,
+                "with_cover": bool(data.get("with_cover", True)),
+                "title": data.get("title"),
+                "artist": data.get("artist"),
+            },
+        )
+    except Exception as error:
+        log.warning("[music] unable to queue the track: %s", error)
+        update_job(
+            job_id,
+            status="failed",
+            message=str(error),
+            error=str(error),
+            finished_at=time.time(),
+        )
+        return jsonify({"success": False, "error": str(error)}), 500
     with _MUSIC_DOWNLOAD_LOCK:
         _MUSIC_DOWNLOAD_JOBS[url] = (job_id, now)
         if title_key:
@@ -839,6 +865,131 @@ def download_async():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+# ─────────────────────  Unified download queue  ──────────────────────────────
+# One queue serves Video and Music; Movies / Series keeps its own Stremio
+# torrent engine.  The page may be closed at any time: the job lives in SQLite
+# and keeps running on the server.
+
+_QUEUE_OPTION_KEYS = (
+    "type",
+    "quality",
+    "video_format",
+    "audio_format",
+    "language",
+    "write_subtitles",
+    "adaptive_quality",
+    "parallel",
+    "retries",
+    "ratelimit",
+    "start_paused",
+)
+
+
+def _queue_options(payload: dict) -> dict:
+    """Keep only the options the core understands, with sane types."""
+    options: dict = {key: payload[key] for key in _QUEUE_OPTION_KEYS if key in payload}
+    options["output_path"] = str(_download_folder())
+    for flag in ("write_subtitles", "adaptive_quality", "start_paused"):
+        if flag in options:
+            options[flag] = bool(options[flag])
+    limit = options.get("ratelimit")
+    if limit in (None, "", 0, "0"):
+        options.pop("ratelimit", None)
+    else:
+        try:
+            value = max(0, int(float(limit)))
+        except (TypeError, ValueError):
+            value = 0
+        if value:
+            options["ratelimit"] = value
+        else:
+            options.pop("ratelimit", None)
+    return options
+
+
+@app.post("/api/download-queue")
+def download_queue_enqueue():
+    """Queue one URL or a whole list, and return the job immediately."""
+    try:
+        payload = request.get_json(silent=True) or {}
+        urls = payload.get("urls")
+        if not urls:
+            single = str(payload.get("url") or "").strip()
+            urls = [single] if single else []
+        if isinstance(urls, str):
+            urls = [urls]
+        options = _queue_options(payload)
+        start_paused = bool(options.pop("start_paused", False))
+        job = download_core.enqueue(
+            urls,
+            kind=str(payload.get("kind") or "video"),
+            options=options,
+            label=str(payload.get("label") or ""),
+            origin=str(payload.get("origin") or "video"),
+            start_paused=start_paused,
+        )
+        log.info(
+            "[queue] job=%s items=%s parallel=%s origin=%s",
+            job.get("id"),
+            (job.get("counts") or {}).get("total"),
+            job.get("parallel"),
+            job.get("origin"),
+        )
+        return jsonify({"success": True, "job": job})
+    except DownloadPathNotConfigured:
+        return jsonify({"success": False, "error": "Choose a download folder first."}), 409
+    except ValueError as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except Exception as error:
+        log.error("[queue] enqueue failed: %s", error, exc_info=True)
+        return jsonify({"success": False, "error": str(error)}), 500
+
+
+@app.get("/api/download-queue")
+def download_queue_index():
+    """List recent jobs (summaries), newest first."""
+    try:
+        limit = int(request.args.get("limit", "20"))
+    except ValueError:
+        limit = 20
+    active_only = str(request.args.get("active", "0")).lower() in {"1", "true", "yes"}
+    jobs = download_core.list_jobs(limit=limit, active_only=active_only)
+    return jsonify(
+        {
+            "success": True,
+            "jobs": jobs,
+            "parallel": download_core.parallel_limit(),
+        }
+    )
+
+
+@app.get("/api/download-queue/<job_id>")
+def download_queue_job(job_id: str):
+    job = download_core.job_detail(job_id)
+    if job is None:
+        return jsonify({"success": False, "error": "Job not found."}), 404
+    return jsonify({"success": True, "job": job})
+
+
+@app.post("/api/download-queue/<job_id>/<action>")
+def download_queue_action(job_id: str, action: str):
+    """Pause, resume, cancel or retry a queued job."""
+    if action == "pause":
+        changed = download_core.pause_job(job_id)
+    elif action == "resume":
+        changed = download_core.resume_job(job_id)
+    elif action == "cancel":
+        changed = download_core.cancel_job(job_id)
+    elif action == "retry":
+        changed = download_core.retry_failed(job_id) > 0
+    else:
+        return jsonify({"success": False, "error": "Unknown action."}), 400
+    job = download_core.job_detail(job_id)
+    if job is None:
+        return jsonify({"success": False, "error": "Job not found."}), 404
+    return jsonify({"success": True, "changed": bool(changed), "job": job})
+
+
 @app.route("/media/<path:filename>")
 def serve_media(filename: str):
     try:
@@ -1102,6 +1253,10 @@ def _start_parent_watchdog() -> None:
 
 
 def run_server() -> None:
+    # Resume the persistent download queue before anything serves requests: a
+    # list left running when the window was closed picks up where it stopped.
+    download_core.start()
+
     # The frozen backend may be started directly in either mode.  Verify the
     # bundled native tools before serving a page that needs them; the setup
     # thread publishes its progress through /api/dependencies/progress.

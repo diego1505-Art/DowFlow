@@ -112,9 +112,25 @@ def _is_youtube_url(url: str) -> bool:
 
 
 def _is_youtube_live_url(url: str) -> bool:
-    """True for YouTube's /live/ pages, whose formats are HLS (not aria2c)."""
-    path = urlparse(url).path.lower()
-    return _is_youtube_url(url) and (path == "/live" or path.startswith("/live/"))
+    """True for YouTube livestream URLs, whose formats are HLS (not aria2c).
+
+    A live stream is served as ``m3u8_native``, which yt-dlp never hands to an
+    external downloader.  Detecting it from the URL is free; the previous
+    implementation paid for a full extra extraction instead (see
+    ``_ydlp_download``).
+    """
+    if not _is_youtube_url(url):
+        return False
+    parsed = urlparse(url)
+    path = parsed.path.lower()
+    if path == "/live" or path.startswith("/live/"):
+        return True
+    query = parse_qs(parsed.query)
+    return any(
+        str(value).strip().lower() in {"1", "true", "yes"}
+        for key in ("live", "stream")
+        for value in query.get(key, [])
+    )
 
 
 def _resolve_cookie_file(url: str | None = None) -> str | None:
@@ -739,6 +755,7 @@ def download_media(
     write_subtitles: bool = False,
     progress_hook=None,
     adaptive_quality: bool = True,
+    ratelimit: int | str | None = None,
 ) -> dict[str, Any]:
     """
         Single entry point:
@@ -854,6 +871,7 @@ def download_media(
                 progress_hook=progress_hook,
                 adaptive_quality=adaptive_quality,
                 download_id=dl_id,
+                ratelimit=ratelimit,
             )
         except Exception as e:
             try:
@@ -1080,8 +1098,13 @@ def _ydlp_download(
     progress_hook=None,
     adaptive_quality: bool = True,
     download_id: int | None = None,
+    ratelimit: int | str | None = None,
 ) -> dict[str, Any]:
-    """Internal yt-dlp download implementation (extended version)."""
+    """Internal yt-dlp download implementation (extended version).
+
+    ``ratelimit`` is a yt-dlp rate limit in bytes per second (``1024`` or
+    ``"500K"``); the download core passes the job's speed limit through it.
+    """
     os.makedirs(output_path, exist_ok=True)
 
     ffmpeg_dir = _resolve_ffmpeg_dir()
@@ -1173,6 +1196,8 @@ def _ydlp_download(
             opts["proxy"] = proxy_url
         if format_sort:
             opts["format_sort"] = format_sort
+        if ratelimit:
+            opts["ratelimit"] = ratelimit
         # Fetch subtitles in the same pass as the video.
         if subtitle_lang_opts:
             opts.update(subtitle_lang_opts)
@@ -1210,21 +1235,17 @@ def _ydlp_download(
 
         return opts
 
-    # A live/premiere YouTube URL uses HLS, which aria2c cannot download; check
-    # the extractor's live status before claiming turbo, for both fixed quality
-    # and the slow-link Auto max path.
-    if use_turbo and is_youtube:
-        try:
-            preview_info = _extract_info_with_cookie_retry(
-                url, build_ydl_opts(start_quality), download=False
-            )
-        except Exception as error:
-            log.warning("[turbo] live check skipped (%s); using fast mode", error)
-        else:
-            if preview_info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
-                use_turbo = False
-                log.info("[turbo] live stream detected; keeping the native downloader")
-
+    # A live/premiere YouTube URL uses HLS, which aria2c cannot download.  This
+    # used to be detected with a full extra extraction (``download=False``),
+    # which cost around 85 seconds and solved the YouTube challenge twice before
+    # the transfer even started.  yt-dlp already refuses an external downloader
+    # for manifests (``Aria2cFD`` has no ``m3u8_native`` in its supported
+    # protocols) and ``_is_aria2c_failure`` retries natively, so the URL markers
+    # are enough: live pages and explicit live links stay native, everything
+    # else starts downloading immediately.
+    if use_turbo and is_youtube_live:
+        use_turbo = False
+        log.info("[turbo] live URL detected; keeping the native downloader")
     # aria2c gives no byte progress, so the adaptive hook cannot watch it.  On
     # the slow-link 720p start, make that explicit instead of implying that the
     # transfer can step down again.

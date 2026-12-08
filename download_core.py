@@ -1,0 +1,1071 @@
+"""DowFlow — unified, persistent download core.
+
+Video and Music download through this module, so both share a single queue, a
+single concurrency budget, one retry policy and one history.  Films keep their
+own engine: Movies / Series is served by the Stremio torrent stack in
+``films/stremio-service``, which never goes through yt-dlp.  Callers only
+describe *what* to download; the core owns *when*.
+
+Why it exists
+-------------
+The previous video batch ran its URLs one after another from the browser: a
+50-link list meant 50 sequential extractions, and closing the page lost the
+list.  Music started its own thread per click, so a Music download and a video
+batch fought for the same line without knowing about each other.  This core:
+
+* stores jobs and their items in SQLite (a restart resumes instead of losing),
+* runs several items at once, bounded by one global semaphore,
+* retries an item with backoff instead of failing the whole list,
+* keeps finished items visible and ordered before the pending ones,
+* survives the UI closing: the queue belongs to the server, not the page.
+
+The queue is intentionally free of yt-dlp imports at module level: the runner
+imports ``playlist`` lazily, so importing this module never pulls the whole
+extractor stack (tests and the Music-only edition stay light).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator
+from urllib.parse import parse_qs, urlparse
+
+from database import _conn
+from logger import get_logger
+
+log = get_logger("download-core")
+
+MAX_ITEMS_PER_JOB = 500
+_RETRY_BASE_SECONDS = 1.5
+_RETRY_MAX_SECONDS = 20.0
+_PROGRESS_WRITE_INTERVAL = 0.4
+_DISPATCH_INTERVAL = 0.35
+
+_LOCK = threading.RLock()
+_READY = False
+_DISPATCHER: threading.Thread | None = None
+_STOP = threading.Event()
+_WAKE = threading.Event()
+_ITEM_THREADS: dict[str, threading.Thread] = {}
+_LAST_PROGRESS_WRITE: dict[str, float] = {}
+# yt-dlp colours its errors; the UI shows plain text.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_SEMAPHORE: threading.BoundedSemaphore | None = None
+_SEMAPHORE_LIMIT = 0
+_RECOVERED = False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Schema
+# ─────────────────────────────────────────────────────────────────────────────
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS download_jobs (
+    id            TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL DEFAULT 'video',
+    label         TEXT,
+    state         TEXT NOT NULL,
+    options_json  TEXT NOT NULL DEFAULT '{}',
+    parallel      INTEGER NOT NULL DEFAULT 2,
+    retries       INTEGER NOT NULL DEFAULT 2,
+    interrupted   INTEGER NOT NULL DEFAULT 0,
+    bridge_job_id TEXT,
+    origin        TEXT,
+    created_at    REAL NOT NULL,
+    started_at    REAL,
+    finished_at   REAL
+);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_state   ON download_jobs(state);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_created ON download_jobs(created_at);
+
+CREATE TABLE IF NOT EXISTS download_items (
+    id            TEXT PRIMARY KEY,
+    job_id        TEXT NOT NULL,
+    position      INTEGER NOT NULL,
+    url           TEXT NOT NULL,
+    title         TEXT,
+    thumbnail     TEXT,
+    duration      REAL,
+    state         TEXT NOT NULL DEFAULT 'queued',
+    progress      REAL NOT NULL DEFAULT 0,
+    speed         REAL,
+    eta           REAL,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    quality_used  TEXT,
+    error         TEXT,
+    file_path     TEXT,
+    relative_path TEXT,
+    next_try_at   REAL NOT NULL DEFAULT 0,
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_download_items_job    ON download_items(job_id, position);
+CREATE INDEX IF NOT EXISTS idx_download_items_state  ON download_items(state);
+"""
+
+
+def _ensure_schema() -> None:
+    global _READY
+    if _READY:
+        return
+    with _LOCK:
+        if _READY:
+            return
+        with _conn() as connection:
+            connection.executescript(_SCHEMA)
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(download_jobs)").fetchall()
+            }
+            if "bridge_job_id" not in columns:
+                connection.execute("ALTER TABLE download_jobs ADD COLUMN bridge_job_id TEXT")
+        _READY = True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Concurrency budget
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _measured_speed_mbps() -> float:
+    """Return the startup speed measurement, or 0 when it is unavailable."""
+    try:
+        from playlist import get_measured_speed_mbps
+
+        return float(get_measured_speed_mbps() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def parallel_limit() -> int:
+    """Return how many items may transfer at the same time.
+
+    A slow line gains nothing from more sockets: on the 3.1 Mbps connection
+    measured in the field, eight aria2c connections were slower than two and
+    tripped YouTube's throttling.  Speed decides the budget; cores only cap it.
+    """
+    configured = os.environ.get("DOWFLOW_DOWNLOAD_PARALLEL", "").strip()
+    if configured.isdigit() and int(configured) > 0:
+        return min(8, int(configured))
+    speed = _measured_speed_mbps()
+    cores = os.cpu_count() or 2
+    if speed <= 0:
+        # Unknown link: two transfers at most, so a slow line is never
+        # saturated by a queue that cannot know its capacity yet.
+        wanted = 2
+    elif speed < 5:
+        wanted = 2
+    elif speed < 25:
+        wanted = 2
+    elif speed < 80:
+        wanted = 3
+    else:
+        wanted = 4
+    return max(1, min(cores, wanted))
+
+
+def _semaphore() -> threading.BoundedSemaphore:
+    global _SEMAPHORE, _SEMAPHORE_LIMIT
+    limit = parallel_limit()
+    with _LOCK:
+        if _SEMAPHORE is None or limit != _SEMAPHORE_LIMIT:
+            _SEMAPHORE = threading.BoundedSemaphore(limit)
+            _SEMAPHORE_LIMIT = limit
+        return _SEMAPHORE
+
+
+@contextmanager
+def slot(kind: str = "video", timeout: float | None = None) -> Iterator[bool]:
+    """Reserve one transfer slot from the shared budget.
+
+    Used by the core's own workers and by ``jobs.start_download_job`` so a
+    Music click and a video batch never exceed the same total.  Yields False
+    when the budget could not be reserved inside ``timeout`` so a caller can
+    fall back instead of blocking forever.
+    """
+    semaphore = _semaphore()
+    acquired = semaphore.acquire(timeout=timeout) if timeout is not None else semaphore.acquire()
+    if not acquired:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        try:
+            semaphore.release()
+        except ValueError:  # pragma: no cover - defensive: unbalanced release
+            log.debug("[core] slot for %s released twice", kind)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  URL helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _clean_url(url: str) -> str:
+    return (url or "").strip().replace("\n", "").replace("\r", "")
+
+
+def _is_supported_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _youtube_id(url: str) -> str | None:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    host = (parsed.netloc or "").lower().removeprefix("www.")
+    if host == "youtu.be":
+        candidate = parsed.path.strip("/").split("/")[0]
+        return candidate or None
+    if host.endswith("youtube.com"):
+        if parsed.path.startswith("/watch"):
+            values = parse_qs(parsed.query).get("v")
+            return values[0] if values else None
+        for marker in ("/shorts/", "/embed/", "/live/", "/v/"):
+            if marker in parsed.path:
+                return parsed.path.split(marker, 1)[1].split("/")[0] or None
+    return None
+
+
+def item_title_hint(url: str) -> str:
+    """Return a readable placeholder title before the extractor knows better."""
+    youtube_id = _youtube_id(url)
+    if youtube_id:
+        return f"YouTube · {youtube_id}"
+    parsed = urlparse(url)
+    host = (parsed.netloc or "").replace("www.", "")
+    tail = parsed.path.rstrip("/").split("/")[-1]
+    tail = tail.replace("-", " ").replace("_", " ").strip()
+    if tail:
+        return f"{host} · {tail[:90]}"
+    return host or url[:90]
+
+
+def item_thumbnail(url: str) -> str | None:
+    youtube_id = _youtube_id(url)
+    if youtube_id:
+        return f"https://i.ytimg.com/vi/{youtube_id}/mqdefault.jpg"
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Jobs
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def enqueue(
+    urls: list[str] | str,
+    *,
+    kind: str = "video",
+    options: dict[str, Any] | None = None,
+    label: str | None = None,
+    origin: str = "video",
+    start_paused: bool = False,
+    runner: Callable[..., dict[str, Any]] | None = None,
+    bridge_job_id: str | None = None,
+) -> dict[str, Any]:
+    """Store a job and its items, then let the dispatcher pick them up.
+
+    ``urls`` accepts one URL or a list.  Invalid and duplicate URLs are
+    dropped rather than failing the whole job: a pasted list is almost never
+    perfectly clean.  Returns a short summary of the stored job.
+    """
+    _ensure_schema()
+    candidates = [urls] if isinstance(urls, str) else list(urls or [])
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        url = _clean_url(str(candidate))
+        if not url or not _is_supported_url(url) or url in seen:
+            continue
+        seen.add(url)
+        cleaned.append(url)
+    if not cleaned:
+        raise ValueError("No valid http(s) URL to download.")
+    if len(cleaned) > MAX_ITEMS_PER_JOB:
+        cleaned = cleaned[:MAX_ITEMS_PER_JOB]
+
+    payload = dict(options or {})
+    parallel = payload.get("parallel")
+    try:
+        parallel = int(parallel) if parallel is not None else 2
+    except (TypeError, ValueError):
+        parallel = 2
+    parallel = max(1, min(6, parallel))
+    retries = payload.get("retries")
+    try:
+        retries = int(retries) if retries is not None else 2
+    except (TypeError, ValueError):
+        retries = 2
+    retries = max(0, min(5, retries))
+
+    # ``start_paused`` may arrive as a keyword or inside the options payload
+    # (the HTTP layer accepts both spellings).
+    start_paused = bool(start_paused or payload.get("start_paused"))
+
+    job_id = _new_id()
+    now = time.time()
+    state = "paused" if start_paused else "queued"
+    with _conn() as connection:
+        connection.execute(
+            """INSERT INTO download_jobs
+               (id, kind, label, state, options_json, parallel, retries,
+                interrupted, bridge_job_id, origin, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
+            (
+                job_id,
+                kind,
+                label or "",
+                state,
+                _dump(payload),
+                parallel,
+                retries,
+                bridge_job_id,
+                origin,
+                now,
+            ),
+        )
+        for position, url in enumerate(cleaned, start=1):
+            connection.execute(
+                """INSERT INTO download_items
+                   (id, job_id, position, url, title, thumbnail, state,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
+                (
+                    f"{job_id}-{position:04d}",
+                    job_id,
+                    position,
+                    url,
+                    item_title_hint(url),
+                    item_thumbnail(url),
+                    now,
+                    now,
+                ),
+            )
+    log.info(
+        "[core] queued job=%s kind=%s items=%d parallel=%d%s",
+        job_id,
+        kind,
+        len(cleaned),
+        parallel,
+        " (paused)" if start_paused else "",
+    )
+    if runner is not None:
+        with _LOCK:
+            _RUNNERS[job_id] = runner
+    if not start_paused:
+        start()
+    return job_summary(job_id) or {"id": job_id, "items": len(cleaned), "state": state}
+
+
+_RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {}
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _load(value: str | None) -> dict[str, Any]:
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _counts(connection, job_id: str) -> dict[str, int]:
+    rows = connection.execute(
+        "SELECT state, COUNT(*) AS total FROM download_items WHERE job_id=? GROUP BY state",
+        (job_id,),
+    ).fetchall()
+    counts = {
+        "total": 0,
+        "queued": 0,
+        "running": 0,
+        "done": 0,
+        "failed": 0,
+        "skipped": 0,
+        "canceled": 0,
+    }
+    for row in rows:
+        counts[str(row["state"])] = int(row["total"])
+        counts["total"] += int(row["total"])
+    counts["pending"] = counts["queued"] + counts["running"]
+    return counts
+
+
+def job_summary(job_id: str) -> dict[str, Any] | None:
+    """Return a job without its items (cheap enough to poll every second)."""
+    _ensure_schema()
+    with _conn() as connection:
+        row = connection.execute(
+            "SELECT * FROM download_jobs WHERE id=?", (job_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        counts = _counts(connection, job_id)
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "label": row["label"] or "",
+        "state": row["state"],
+        "parallel": int(row["parallel"]),
+        "retries": int(row["retries"]),
+        "interrupted": bool(row["interrupted"]),
+        "origin": row["origin"] or "",
+        "created_at": row["created_at"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "counts": counts,
+        "progress": _overall_progress(counts),
+        "done_first": True,
+    }
+
+
+def _overall_progress(counts: dict[str, int]) -> float:
+    total = counts.get("total") or 0
+    if not total:
+        return 0.0
+    finished = counts.get("done", 0) + counts.get("skipped", 0)
+    return round(min(100.0, finished / total * 100.0), 1)
+
+
+def job_detail(job_id: str) -> dict[str, Any] | None:
+    """Return a job and its items, finished first, then by original position."""
+    summary = job_summary(job_id)
+    if summary is None:
+        return None
+    with _conn() as connection:
+        rows = connection.execute(
+            """SELECT * FROM download_items WHERE job_id=?
+               ORDER BY CASE state WHEN 'done' THEN 0 WHEN 'skipped' THEN 1 ELSE 2 END,
+                        position ASC""",
+            (job_id,),
+        ).fetchall()
+    items = []
+    for row in rows:
+        relative = row["relative_path"] or ""
+        items.append(
+            {
+                "id": row["id"],
+                "position": int(row["position"]),
+                "url": row["url"],
+                "title": row["title"] or item_title_hint(row["url"]),
+                "thumbnail": row["thumbnail"],
+                "duration": row["duration"],
+                "state": row["state"],
+                "progress": round(float(row["progress"] or 0.0), 1),
+                "speed": row["speed"],
+                "eta": row["eta"],
+                "attempts": int(row["attempts"] or 0),
+                "quality_used": row["quality_used"],
+                "error": row["error"],
+                "relative_path": relative,
+                "media_url": f"/media/{relative}" if relative else None,
+            }
+        )
+    summary["items"] = items
+    return summary
+
+
+def list_jobs(limit: int = 20, *, kind: str | None = None, active_only: bool = False) -> list[dict[str, Any]]:
+    """List recent jobs, newest first (summaries only)."""
+    _ensure_schema()
+    query = "SELECT id FROM download_jobs"
+    clauses: list[str] = []
+    params: list[Any] = []
+    if kind:
+        clauses.append("kind=?")
+        params.append(kind)
+    if active_only:
+        clauses.append("state IN ('queued','running','paused')")
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY created_at DESC LIMIT ?"
+    params.append(max(1, min(100, limit)))
+    with _conn() as connection:
+        ids = [row["id"] for row in connection.execute(query, params).fetchall()]
+    return [summary for summary in (job_summary(job_id) for job_id in ids) if summary]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Control
+# ─────────────────────────────────────────────────────────────────────────────
+
+def pause_job(job_id: str) -> bool:
+    """Stop picking new items.  The transfer already running finishes."""
+    _ensure_schema()
+    with _conn() as connection:
+        cursor = connection.execute(
+            "UPDATE download_jobs SET state='paused' WHERE id=? AND state IN ('queued','running')",
+            (job_id,),
+        )
+        return cursor.rowcount > 0
+
+
+def resume_job(job_id: str) -> bool:
+    """Put a paused or interrupted job back in the queue."""
+    _ensure_schema()
+    now = time.time()
+    with _conn() as connection:
+        row = connection.execute(
+            "SELECT state FROM download_jobs WHERE id=?", (job_id,)
+        ).fetchone()
+        if row is None or row["state"] not in {"paused", "queued", "running", "partial", "failed"}:
+            return False
+        connection.execute(
+            """UPDATE download_jobs
+                  SET state='queued', interrupted=0, finished_at=NULL
+                WHERE id=?""",
+            (job_id,),
+        )
+        connection.execute(
+            """UPDATE download_items
+                  SET state='queued', next_try_at=0, error=NULL, updated_at=?
+                WHERE job_id=? AND state='failed'""",
+            (now, job_id),
+        )
+    # Nothing left to run: settle now instead of waiting for the next pass.
+    _settle_job(job_id)
+    start()
+    _WAKE.set()
+    return True
+
+
+def cancel_job(job_id: str) -> bool:
+    """Cancel everything that has not finished yet."""
+    _ensure_schema()
+    now = time.time()
+    with _conn() as connection:
+        cursor = connection.execute(
+            """UPDATE download_jobs SET state='canceled', finished_at=?
+                WHERE id=? AND state NOT IN ('done','canceled')""",
+            (now, job_id),
+        )
+        connection.execute(
+            """UPDATE download_items SET state='canceled', updated_at=?
+                WHERE job_id=? AND state IN ('queued','running')""",
+            (now, job_id),
+        )
+        return cursor.rowcount > 0
+
+
+def retry_failed(job_id: str) -> int:
+    """Queue the failed items of a job again and return how many were reset."""
+    _ensure_schema()
+    now = time.time()
+    with _conn() as connection:
+        cursor = connection.execute(
+            """UPDATE download_items
+                  SET state='queued', next_try_at=0, error=NULL, attempts=0, updated_at=?
+                WHERE job_id=? AND state='failed'""",
+            (now, job_id),
+        )
+        if cursor.rowcount:
+            connection.execute(
+                """UPDATE download_jobs SET state='queued', finished_at=NULL
+                    WHERE id=? AND state IN ('failed','partial','done')""",
+                (job_id,),
+            )
+    if cursor.rowcount:
+        start()
+        _WAKE.set()
+    return cursor.rowcount
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Dispatcher
+# ─────────────────────────────────────────────────────────────────────────────
+
+def start() -> None:
+    """Start the dispatcher once per process."""
+    global _DISPATCHER
+    _ensure_schema()
+    with _LOCK:
+        if _DISPATCHER is not None and _DISPATCHER.is_alive():
+            return
+        _STOP.clear()
+        _DISPATCHER = threading.Thread(
+            target=_dispatch_loop, name="dowflow-download-core", daemon=True
+        )
+        _DISPATCHER.start()
+    _recover_interrupted()
+    _WAKE.set()
+
+
+def _recover_interrupted() -> None:
+    """Put items left running by a killed process back in the queue."""
+    global _RECOVERED
+    with _LOCK:
+        if _RECOVERED:
+            return
+        _RECOVERED = True
+    now = time.time()
+    try:
+        with _conn() as connection:
+            interrupted = connection.execute(
+                "SELECT COUNT(*) AS total FROM download_items WHERE state='running'"
+            ).fetchone()
+            if not interrupted or not int(interrupted["total"]):
+                return
+            connection.execute(
+                "UPDATE download_items SET state='queued', speed=NULL, updated_at=? WHERE state='running'",
+                (now,),
+            )
+            connection.execute(
+                """UPDATE download_jobs SET state='queued', interrupted=1
+                    WHERE id IN (SELECT DISTINCT job_id FROM download_items WHERE state='queued')
+                      AND state='running'"""
+            )
+        log.info("[core] recovered %s interrupted item(s)", int(interrupted["total"]))
+    except Exception as error:  # pragma: no cover - defensive
+        log.warning("[core] recovery skipped: %s", error)
+
+
+def _next_item() -> dict[str, Any] | None:
+    """Claim one queued item, honouring the per-job and global budgets."""
+    now = time.time()
+    with _conn() as connection:
+        rows = connection.execute(
+            """SELECT i.id, i.job_id, i.url, i.position, j.parallel, j.retries,
+                      j.options_json, j.kind, j.bridge_job_id
+                 FROM download_items i
+                 JOIN download_jobs j ON j.id = i.job_id
+                WHERE i.state = 'queued'
+                  AND i.next_try_at <= ?
+                  AND j.state IN ('queued', 'running')
+                ORDER BY j.created_at ASC, i.position ASC
+                LIMIT 40""",
+            (now,),
+        ).fetchall()
+        if not rows:
+            return None
+        running_per_job: dict[str, int] = {}
+        for row in connection.execute(
+            "SELECT job_id, COUNT(*) AS total FROM download_items WHERE state='running' GROUP BY job_id"
+        ).fetchall():
+            running_per_job[str(row["job_id"])] = int(row["total"])
+        claimed = None
+        for row in rows:
+            job_id = str(row["job_id"])
+            if running_per_job.get(job_id, 0) >= int(row["parallel"] or 1):
+                continue
+            cursor = connection.execute(
+                "UPDATE download_items SET state='running', updated_at=? WHERE id=? AND state='queued'",
+                (time.time(), row["id"]),
+            )
+            if cursor.rowcount != 1:
+                continue
+            claimed = dict(row)
+            claimed["options"] = _load(row["options_json"])
+            connection.execute(
+                "UPDATE download_jobs SET state='running', started_at=COALESCE(started_at, ?) WHERE id=?",
+                (time.time(), job_id),
+            )
+            _mirror(row["bridge_job_id"], status="running", message="Starting...")
+            break
+    return claimed
+
+
+def _mirror(bridge_job_id: str | None, **fields: Any) -> None:
+    """Forward a core job's state to an in-memory ``jobs`` job, if any.
+
+    Music keeps its existing ``/jobs/<id>`` protocol; mirroring lets it benefit
+    from the persistent queue without changing the Music window.
+    """
+    if not bridge_job_id:
+        return
+    try:
+        from jobs import update_job
+
+        update_job(bridge_job_id, **fields)
+    except Exception:  # pragma: no cover - the bridge is best-effort
+        pass
+
+
+def _dispatch_loop() -> None:
+    while not _STOP.is_set():
+        try:
+            if not _dispatch_once():
+                _WAKE.wait(_DISPATCH_INTERVAL)
+                _WAKE.clear()
+        except Exception as error:  # pragma: no cover - dispatcher must survive
+            log.error("[core] dispatcher error: %s", error, exc_info=True)
+            time.sleep(1.0)
+
+
+def _settle_idle_jobs() -> None:
+    """Settle every job whose items are all terminal.
+
+    Settlement must be an invariant of the dispatcher, not a side effect of a
+    finishing item: a job paused while its last transfer ran, or resumed after
+    all its items were already done, otherwise stayed ``queued``/``paused``
+    forever and the page polled a job that could never move again.
+    """
+    try:
+        with _conn() as connection:
+            idle = [
+                row["id"]
+                for row in connection.execute(
+                    """SELECT j.id FROM download_jobs j
+                        WHERE j.state IN ('queued', 'running', 'paused')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM download_items i
+                               WHERE i.job_id = j.id
+                                 AND i.state IN ('queued', 'running')
+                          )"""
+                ).fetchall()
+            ]
+    except Exception as error:  # pragma: no cover - defensive
+        log.debug("[core] idle scan skipped: %s", error)
+        return
+    for job_id in idle:
+        _settle_job(job_id)
+
+
+def _dispatch_once() -> bool:
+    """Start as many items as the budget allows; return True when one ran."""
+    _settle_idle_jobs()
+    started = False
+    while True:
+        semaphore = _semaphore()
+        if not semaphore.acquire(blocking=False):
+            return started
+        item = _next_item()
+        if item is None:
+            semaphore.release()
+            return started
+        worker = threading.Thread(
+            target=_run_item,
+            args=(item, semaphore),
+            name=f"dl-item-{item['id']}",
+            daemon=True,
+        )
+        with _LOCK:
+            _ITEM_THREADS[str(item["id"])] = worker
+        worker.start()
+        started = True
+
+
+def _progress_callback(
+    item_id: str, bridge_job_id: str | None = None
+) -> Callable[[dict[str, Any]], None]:
+    def hook(data: dict[str, Any]) -> None:
+        status = data.get("status")
+        if status == "downloading":
+            total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+            done = data.get("downloaded_bytes") or 0
+            percent = 0.0
+            if total:
+                percent = min(99.0, done / total * 100.0)
+            else:
+                raw = str(data.get("_percent_str") or "").replace("%", "").strip()
+                try:
+                    percent = min(99.0, float(raw))
+                except ValueError:
+                    percent = 0.0
+            _write_progress(item_id, percent, data.get("speed"), data.get("eta"))
+            _mirror(
+                bridge_job_id,
+                status="running",
+                progress=percent,
+                speed=data.get("speed"),
+                eta=data.get("eta"),
+                message=f"Downloading {percent:.0f}%",
+            )
+        elif status == "finished":
+            _write_progress(item_id, 99.0, None, 0.0)
+            _mirror(bridge_job_id, progress=99.0, message="Finalizing / merging...")
+
+    return hook
+
+
+def _write_progress(item_id: str, percent: float, speed: Any, eta: Any) -> None:
+    now = time.monotonic()
+    with _LOCK:
+        last = _LAST_PROGRESS_WRITE.get(item_id, 0.0)
+        if percent < 99.0 and now - last < _PROGRESS_WRITE_INTERVAL:
+            return
+        _LAST_PROGRESS_WRITE[item_id] = now
+    try:
+        with _conn() as connection:
+            connection.execute(
+                "UPDATE download_items SET progress=?, speed=?, eta=?, updated_at=? WHERE id=?",
+                (
+                    max(0.0, min(99.0, float(percent))),
+                    float(speed) if isinstance(speed, (int, float)) else None,
+                    float(eta) if isinstance(eta, (int, float)) else None,
+                    time.time(),
+                    item_id,
+                ),
+            )
+    except Exception as error:  # pragma: no cover - progress must never kill a transfer
+        log.debug("[core] progress write skipped: %s", error)
+
+
+def _run_item(item: dict[str, Any], semaphore: threading.BoundedSemaphore) -> None:
+    item_id = str(item["id"])
+    bridge = item.get("bridge_job_id")
+    options = dict(item.get("options") or {})
+    runner = _runner_for(item)
+    attempts = 0
+    try:
+        with _conn() as connection:
+            row = connection.execute(
+                "SELECT attempts FROM download_items WHERE id=?", (item_id,)
+            ).fetchone()
+            attempts = int(row["attempts"] or 0) if row else 0
+        result = runner(item["url"], options, _progress_callback(item_id, bridge))
+        filepath = str(result.get("filepath") or "")
+        relative = str(result.get("relative_path") or "")
+        if not filepath and not result.get("skipped"):
+            raise RuntimeError(result.get("error") or "The download produced no file.")
+        final_state = "skipped" if result.get("skipped") else "done"
+        title = str(result.get("title") or "").strip()
+        filename = str(result.get("filename") or "") or (relative.split("/")[-1] if relative else "")
+        _finish_item(
+            item_id,
+            state=final_state,
+            title=title or filename or None,
+            quality=result.get("quality_used") or result.get("quality"),
+            file_path=filepath or None,
+            relative=relative or None,
+        )
+        _mirror(
+            bridge,
+            status="success" if final_state == "done" else "skipped",
+            progress=100.0,
+            message=filename or "Done",
+            result={
+                "success": True,
+                "skipped": final_state == "skipped",
+                "filename": filename,
+                "relative_path": relative,
+                "title": title,
+                "quality_used": result.get("quality_used"),
+                "filepath": filepath,
+            },
+            finished_at=time.time(),
+        )
+    except Exception as error:
+        message = _ANSI_ESCAPE.sub("", str(error)).strip() or type(error).__name__
+        if attempts < int(item.get("retries") or 0):
+            delay = min(_RETRY_MAX_SECONDS, _RETRY_BASE_SECONDS * (2 ** attempts))
+            log.warning(
+                "[core] item %s failed (%s); retry %d in %.1fs",
+                item_id,
+                message[:120],
+                attempts + 1,
+                delay,
+            )
+            with _conn() as connection:
+                connection.execute(
+                    """UPDATE download_items
+                          SET state='queued', attempts=attempts+1, next_try_at=?,
+                              error=?, updated_at=?
+                        WHERE id=?""",
+                    (time.time() + delay, message, time.time(), item_id),
+                )
+        else:
+            log.error("[core] item %s failed permanently: %s", item_id, message[:200])
+            _finish_item(item_id, state="failed", error=message)
+            _mirror(
+                bridge,
+                status="failed",
+                progress=100.0,
+                message=message,
+                error=message,
+                finished_at=time.time(),
+            )
+    finally:
+        with _LOCK:
+            _ITEM_THREADS.pop(item_id, None)
+            _LAST_PROGRESS_WRITE.pop(item_id, None)
+        try:
+            semaphore.release()
+        except ValueError:  # pragma: no cover - defensive
+            pass
+        # Settlement belongs to the dispatcher (_settle_idle_jobs): calling it
+        # here too logged every finished job twice.
+        _WAKE.set()
+
+
+def _finish_item(
+    item_id: str,
+    *,
+    state: str,
+    error: str | None = None,
+    quality: Any = None,
+    title: str | None = None,
+    file_path: str | None = None,
+    relative: str | None = None,
+) -> None:
+    """Record an item's final state, unless the user canceled it meanwhile."""
+    now = time.time()
+    try:
+        with _conn() as connection:
+            connection.execute(
+                """UPDATE download_items
+                      SET state=?, progress=?, speed=NULL, eta=0, error=?,
+                          quality_used=?, title=COALESCE(?, title),
+                          file_path=?, relative_path=?, updated_at=?
+                    WHERE id=? AND state <> 'canceled'""",
+                (
+                    state,
+                    100.0 if state in {"done", "skipped"} else 0.0,
+                    error,
+                    str(quality) if quality else None,
+                    title,
+                    file_path,
+                    relative,
+                    now,
+                    item_id,
+                ),
+            )
+    except Exception as write_error:  # pragma: no cover - defensive
+        log.warning("[core] unable to finish item %s: %s", item_id, write_error)
+
+
+def _settle_job(job_id: str) -> None:
+    """Close a job once nothing is left to do."""
+    try:
+        with _conn() as connection:
+            row = connection.execute(
+                "SELECT state FROM download_jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            if row is None or row["state"] == "canceled":
+                return
+            counts = _counts(connection, job_id)
+            if counts["pending"]:
+                # A paused job keeps its items; it only settles once the
+                # transfers already running have finished.
+                return
+            if counts["done"] and counts["failed"]:
+                state = "partial"
+            elif counts["done"] or counts["skipped"]:
+                state = "done"
+            elif counts["canceled"]:
+                state = "canceled"
+            else:
+                state = "failed"
+            connection.execute(
+                "UPDATE download_jobs SET state=?, finished_at=? WHERE id=?",
+                (state, time.time(), job_id),
+            )
+        log.info(
+            "[core] job %s finished (%s): %d done, %d failed, %d skipped",
+            job_id,
+            state,
+            counts["done"],
+            counts["failed"],
+            counts["skipped"],
+        )
+    except Exception as error:  # pragma: no cover - defensive
+        log.debug("[core] settle skipped: %s", error)
+        return
+    # A finished job no longer needs its in-process runner; a retry falls back
+    # to the kind-aware runner, which is what a restarted process uses too.
+    with _LOCK:
+        _RUNNERS.pop(job_id, None)
+
+
+def _runner_for(item: dict[str, Any]) -> Callable[..., dict[str, Any]]:
+    """Pick the runner for an item, including after a restart.
+
+    ``_RUNNERS`` only lives in memory, so a job resumed by a new process has no
+    registered runner.  Choosing it from the job kind keeps Music's artwork and
+    metadata on resume instead of silently falling back to plain audio.
+    """
+    runner = _RUNNERS.get(str(item["job_id"]))
+    if runner is not None:
+        return runner
+    if str(item.get("kind") or "") == "music":
+        return music_runner
+    return _default_runner
+
+
+def music_runner(url: str, options: dict[str, Any], progress) -> dict[str, Any]:
+    """Run one item through the Music entry point (audio, artwork, index)."""
+    from music import download_music_track
+
+    return download_music_track(
+        url,
+        output_path=options.get("output_path"),
+        audio_format=options.get("audio_format", "mp3"),
+        with_cover=bool(options.get("with_cover", True)),
+        title=options.get("title"),
+        artist=options.get("artist"),
+        progress_hook=progress,
+    )
+
+
+def _default_runner(url: str, options: dict[str, Any], progress) -> dict[str, Any]:
+    """Run one item through the existing yt-dlp entry point."""
+    from playlist import download_media
+
+    return download_media(
+        url,
+        output_path=options.get("output_path") or None,
+        download_type=options.get("type", "video"),
+        quality=options.get("quality", "best"),
+        video_format=options.get("video_format", "mp4"),
+        audio_format=options.get("audio_format", "mp3"),
+        language=options.get("language") or None,
+        write_subtitles=bool(options.get("write_subtitles")),
+        adaptive_quality=bool(options.get("adaptive_quality", True)),
+        ratelimit=options.get("ratelimit") or None,
+        progress_hook=progress,
+    )
+
+
+def shutdown() -> None:
+    """Stop the dispatcher and wait for it (tests and clean shutdowns)."""
+    global _DISPATCHER
+    _STOP.set()
+    _WAKE.set()
+    thread = _DISPATCHER
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+        thread.join(timeout=2.0)
+    with _LOCK:
+        if _DISPATCHER is thread:
+            _DISPATCHER = None
+        workers = list(_ITEM_THREADS.values())
+    current = threading.current_thread()
+    for worker in workers:
+        if worker.is_alive() and worker is not current:
+            worker.join(timeout=2.0)
+
+
+__all__ = [
+    "MAX_ITEMS_PER_JOB",
+    "cancel_job",
+    "enqueue",
+    "item_thumbnail",
+    "item_title_hint",
+    "job_detail",
+    "job_summary",
+    "list_jobs",
+    "music_runner",
+    "parallel_limit",
+    "pause_job",
+    "resume_job",
+    "retry_failed",
+    "shutdown",
+    "slot",
+    "start",
+]

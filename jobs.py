@@ -3,6 +3,7 @@ DowFlow — Download job queue and real-time progress.
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -95,7 +96,19 @@ def _new_job(url: str, meta: dict[str, Any] | None = None) -> str:
     return job_id
 
 
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(value: str) -> str:
+    """Remove terminal colour codes from an error copied from yt-dlp."""
+    return _ANSI_ESCAPE.sub("", value)
+
+
 def update_job(job_id: str, **fields: Any) -> None:
+    for key in ("message", "error"):
+        value = fields.get(key)
+        if isinstance(value, str):
+            fields[key] = _strip_ansi(value)
     with _LOCK:
         job = _JOBS.get(job_id)
         if not job:
@@ -113,6 +126,15 @@ def _public_job(job: dict[str, Any]) -> dict[str, Any]:
     public = dict(job)
     public.pop("meta", None)
     return public
+
+
+def create_job(url: str, meta: dict[str, Any] | None = None) -> str:
+    """Register a job without starting a thread.
+
+    The download core owns the transfer (and its persistence); this entry is
+    the face shown to callers that still poll ``/jobs/<id>``, such as Music.
+    """
+    return _new_job(url, meta)
 
 
 def get_job(job_id: str) -> dict[str, Any] | None:
@@ -172,57 +194,69 @@ def make_progress_hook(job_id: str) -> Callable[[dict[str, Any]], None]:
     return hook
 
 
-def start_download_job(download_fn: Callable[..., dict[str, Any]], url: str, **kwargs: Any) -> str:
-    """Run download_fn in a thread and return the job ID immediately."""
+def start_download_job(
+    download_fn: Callable[..., dict[str, Any]],
+    url: str,
+    **kwargs: Any,
+) -> str:
+    """Run download_fn in a thread and return the job ID immediately.
+
+    The transfer waits for the shared download-core budget, so a single-URL
+    download queues behind a running list instead of competing with it.
+    """
     job_id = _new_job(url, meta={k: v for k, v in kwargs.items() if k != "progress_hook"})
     update_job(job_id, status="running", message="Starting...")
 
     def runner() -> None:
-        try:
-            kwargs_with_hook = dict(kwargs)
-            kwargs_with_hook["progress_hook"] = make_progress_hook(job_id)
-            result = download_fn(url, **kwargs_with_hook)
-            result_dict = result if isinstance(result, dict) else {}
-            safe = sanitize_job_result(result_dict or None)
-            filepath = (safe or {}).get("filepath") or result_dict.get("filepath")
-            if result_dict.get("skipped"):
-                update_job(
-                    job_id,
-                    status="skipped",
-                    progress=100.0,
-                    message=(safe or {}).get("reason") or "Skipped",
-                    result=safe,
-                    finished_at=time.time(),
-                )
-            elif filepath:
-                update_job(
-                    job_id,
-                    status="success",
-                    progress=100.0,
-                    message=(safe or {}).get("filename") or "OK",
-                    result=safe,
-                    finished_at=time.time(),
-                )
-            else:
+        from download_core import slot
+
+        with slot("video"):
+            update_job(job_id, message="Starting...")
+            try:
+                kwargs_with_hook = dict(kwargs)
+                kwargs_with_hook["progress_hook"] = make_progress_hook(job_id)
+                result = download_fn(url, **kwargs_with_hook)
+                result_dict = result if isinstance(result, dict) else {}
+                safe = sanitize_job_result(result_dict or None)
+                filepath = (safe or {}).get("filepath") or result_dict.get("filepath")
+                if result_dict.get("skipped"):
+                    update_job(
+                        job_id,
+                        status="skipped",
+                        progress=100.0,
+                        message=(safe or {}).get("reason") or "Skipped",
+                        result=safe,
+                        finished_at=time.time(),
+                    )
+                elif filepath:
+                    update_job(
+                        job_id,
+                        status="success",
+                        progress=100.0,
+                        message=(safe or {}).get("filename") or "OK",
+                        result=safe,
+                        finished_at=time.time(),
+                    )
+                else:
+                    update_job(
+                        job_id,
+                        status="failed",
+                        progress=100.0,
+                        message=(safe or {}).get("error") or "Failed",
+                        error=(safe or {}).get("error"),
+                        result=safe,
+                        finished_at=time.time(),
+                    )
+            except Exception as e:
+                log.error("Job %s failed: %s", job_id, e, exc_info=True)
                 update_job(
                     job_id,
                     status="failed",
                     progress=100.0,
-                    message=(safe or {}).get("error") or "Failed",
-                    error=(safe or {}).get("error"),
-                    result=safe,
+                    message=str(e),
+                    error=str(e),
                     finished_at=time.time(),
                 )
-        except Exception as e:
-            log.error("Job %s failed: %s", job_id, e, exc_info=True)
-            update_job(
-                job_id,
-                status="failed",
-                progress=100.0,
-                message=str(e),
-                error=str(e),
-                finished_at=time.time(),
-            )
 
     threading.Thread(target=runner, name=f"dl-{job_id}", daemon=True).start()
     return job_id

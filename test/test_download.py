@@ -425,35 +425,46 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertEqual(result["quality_used"], "720p")
         self.assertNotIn("Fast mode", result.get("adaptive_note") or "")
 
-    def test_youtube_live_watch_keeps_native_downloader(self):
-        class LiveWatchYoutubeDL(FakeYoutubeDL):
-            def extract_info(self, url, download=True):
-                if not download:
-                    return {"title": "live", "live_status": "is_live"}
-                return super().extract_info(url, download)
+    def test_youtube_live_watch_does_not_pay_for_a_preflight(self):
+        """A watch URL is downloaded in one pass, even when it could be live.
+
+        The old code ran a full ``download=False`` extraction first to read
+        ``live_status``.  On the reported 3.1 Mbps link that took ~85 seconds
+        and solved the YouTube challenge twice before the transfer started.
+        Live HLS is safe without it: aria2c does not support ``m3u8_native``,
+        so yt-dlp keeps the native downloader, and an explicit live marker in
+        the URL still disables Fast mode up front.
+        """
+        from yt_dlp.downloader.external import Aria2cFD
+
+        self.assertNotIn("m3u8_native", Aria2cFD.SUPPORTED_PROTOCOLS)
+        self.assertTrue(
+            playlist._is_youtube_live_url("https://www.youtube.com/watch?v=abc&live=1")
+        )
+        self.assertTrue(
+            playlist._is_youtube_live_url("https://www.youtube.com/live/12345678901")
+        )
+        self.assertFalse(
+            playlist._is_youtube_live_url("https://www.youtube.com/watch?v=8UVNT4wvIGY")
+        )
 
         with patch.object(
             playlist.shutil,
             "which",
             side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
-        ), patch.object(playlist.yt_dlp, "YoutubeDL", LiveWatchYoutubeDL), patch.object(
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), patch.object(
             playlist, "get_connection_tier", return_value=16
         ), patch.object(
             playlist, "get_measured_speed_mbps", return_value=3.5
         ), tempfile.TemporaryDirectory() as output:
-            result = playlist._ydlp_download(
+            playlist._ydlp_download(
                 "https://www.youtube.com/watch?v=live123",
                 output_path=output,
                 quality="best",
             )
 
-        options = LiveWatchYoutubeDL.instances[-1].options
-        self.assertNotIn("external_downloader", options)
-        self.assertEqual(result["quality_used"], "720p")
-        self.assertNotIn("Fast mode", result.get("adaptive_note") or "")
-        # One preview (download=False) to detect the live status, then the
-        # native download itself.
-        self.assertEqual(len(LiveWatchYoutubeDL.instances), 2)
+        # One extraction, no preview pass.
+        self.assertEqual(len(FakeYoutubeDL.instances), 1)
 
     def test_audio_download_keeps_native_progress(self):
         events = []
@@ -661,19 +672,16 @@ class DownloadStabilityTests(unittest.TestCase):
                     )
                     self.assertTrue(Path(result["filepath"]).is_file())
 
-        # The live preflight and the download each retry without cookies, then
-        # with the exported cookie file.
-        self.assertEqual(len(BotCheckYoutubeDL.instances), 4)
+        # Only the download retries now: the extra live preflight was removed
+        # because it cost ~85 s per YouTube download (it solved the challenge
+        # twice) and yt-dlp already refuses aria2c for HLS manifests.
+        self.assertEqual(len(BotCheckYoutubeDL.instances), 2)
         first_options = BotCheckYoutubeDL.instances[0].options
         self.assertNotIn("cookiesfrombrowser", first_options)
         self.assertNotIn("cookiefile", first_options)
         retry_options = BotCheckYoutubeDL.instances[1].options
         self.assertEqual(retry_options["cookiefile"], str(cookie_file))
         self.assertNotIn("cookiesfrombrowser", retry_options)
-        self.assertNotIn("cookiefile", BotCheckYoutubeDL.instances[2].options)
-        self.assertEqual(
-            BotCheckYoutubeDL.instances[3].options["cookiefile"], str(cookie_file)
-        )
 
     def test_resolve_cookie_file_selects_site_specific_exports(self):
         with tempfile.TemporaryDirectory() as output:
@@ -757,20 +765,16 @@ class DownloadStabilityTests(unittest.TestCase):
                                 quality="240p",
                             )
 
-        # The live preflight and the download each try no cookies, then Chrome.
-        self.assertEqual(len(BotCheckLockedChromeYoutubeDL.instances), 4)
-        for index in (0, 2):
-            self.assertNotIn(
-                "cookiesfrombrowser",
-                BotCheckLockedChromeYoutubeDL.instances[index].options,
-            )
-        for index in (1, 3):
-            self.assertEqual(
-                BotCheckLockedChromeYoutubeDL.instances[index].options[
-                    "cookiesfrombrowser"
-                ],
-                ("chrome",),
-            )
+        # One download, one cookie retry: the separate preflight is gone.
+        self.assertEqual(len(BotCheckLockedChromeYoutubeDL.instances), 2)
+        self.assertNotIn(
+            "cookiesfrombrowser",
+            BotCheckLockedChromeYoutubeDL.instances[0].options,
+        )
+        self.assertEqual(
+            BotCheckLockedChromeYoutubeDL.instances[1].options["cookiesfrombrowser"],
+            ("chrome",),
+        )
 
     def test_instagram_access_denied_retries_with_cookies(self):
         class InstagramAccessDeniedDL(FakeYoutubeDL):

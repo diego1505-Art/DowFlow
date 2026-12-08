@@ -95,39 +95,48 @@ def find_chrome_binary() -> Path | None:
     return None
 
 
-# ── Parallel connection tiers (8 → 128) ──────────────────────────────────────
-# Use available system capacity without overloading it: logical CPU cores cap
-# the tier, while measured network speed limits it to what the connection can use.
-_CONNECTION_TIERS = (8, 16, 32, 64, 128)
+# ── Parallel connection tiers ────────────────────────────────────────────────
+# Connections are useful only while the line still has room: splitting a file
+# across eight sockets on a 3 Mbps link made downloads slower and tripped
+# YouTube's per-IP throttling.  The tier now follows the measured bandwidth and
+# uses the CPU only as an upper bound.
+_CONNECTION_TIERS = (2, 4, 6, 8, 12, 16)
 
 
 def pick_connection_tier(cores: int, speed_mbps: float) -> int:
-    """Choose a connection tier (8/16/32/64/128) based on CPU and network speed."""
+    """Choose how many parallel connections one transfer may open.
+
+    The value is bounded by the measured link (about one connection per
+    2-4 Mbps) and by the number of logical cores, so a fast machine on a slow
+    line no longer opens 8-128 sockets that queue behind each other.
+    """
     if cores <= 2:
-        cpu_tier = 8
+        cpu_cap = 2
     elif cores <= 4:
-        cpu_tier = 16
+        cpu_cap = 4
     elif cores <= 8:
-        cpu_tier = 32
+        cpu_cap = 8
     elif cores <= 16:
-        cpu_tier = 64
+        cpu_cap = 12
     else:
-        cpu_tier = 128
+        cpu_cap = 16
 
     if speed_mbps <= 0:
-        # Unknown speed: avoid risking network saturation.
-        return min(cpu_tier, 16)
-    if speed_mbps < 10:
-        net_tier = 8
+        # Unknown speed: stay conservative instead of saturating the line.
+        return min(cpu_cap, 8)
+    if speed_mbps < 5:
+        net_connections = 2
+    elif speed_mbps < 12:
+        net_connections = 4
     elif speed_mbps < 30:
-        net_tier = 16
+        net_connections = 6
     elif speed_mbps < 80:
-        net_tier = 32
+        net_connections = 8
     elif speed_mbps < 200:
-        net_tier = 64
+        net_connections = 12
     else:
-        net_tier = 128
-    return min(cpu_tier, net_tier)
+        net_connections = 16
+    return max(1, min(cpu_cap, net_connections))
 
 
 # ── Proxy pool (free, validated on demand) ───────────────────────────────────

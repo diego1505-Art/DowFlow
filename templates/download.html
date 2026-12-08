@@ -845,6 +845,288 @@
             color: #ff8a8a;
         }
 
+        /* ── Download queue / playlist ─────────────────────────────────── */
+        .queue-head {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 2px 2px 0;
+        }
+
+        .queue-head[hidden],
+        .queue-playlist[hidden],
+        .queue-banner[hidden] {
+            display: none;
+        }
+
+        .queue-summary {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            color: rgba(255, 255, 255, 0.86);
+            font-size: 0.88rem;
+        }
+
+        .queue-summary strong {
+            color: #fff;
+            font-size: 0.95rem;
+        }
+
+        .queue-head-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .queue-head-actions .btn {
+            min-height: 36px;
+            padding: 0 12px;
+            font-size: 0.84rem;
+        }
+
+        /* The page sets `.btn { display: inline-flex }`, which beats the
+           browser's default [hidden] rule; hide the retry button explicitly. */
+        .queue-head-actions .btn[hidden],
+        .queue-head-actions .btn[hidden]:hover {
+            display: none;
+        }
+
+        .queue-playlist {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-height: 320px;
+            overflow: auto;
+            padding: 4px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 18px;
+            background: rgba(0, 0, 0, 0.32);
+        }
+
+        .queue-row {
+            display: grid;
+            grid-template-columns: 92px minmax(0, 1fr) auto;
+            gap: 12px;
+            align-items: center;
+            padding: 8px;
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid transparent;
+            transition: background 160ms ease, border-color 160ms ease;
+        }
+
+        .queue-row.done {
+            background: rgba(117, 216, 158, 0.08);
+            border-color: rgba(117, 216, 158, 0.22);
+            cursor: pointer;
+        }
+
+        .queue-row.done:hover {
+            background: rgba(117, 216, 158, 0.14);
+        }
+
+        .queue-row.running {
+            border-color: rgba(255, 107, 107, 0.35);
+        }
+
+        .queue-row.failed {
+            border-color: rgba(255, 90, 90, 0.35);
+        }
+
+        .queue-cover {
+            position: relative;
+            width: 92px;
+            aspect-ratio: 16 / 9;
+            border-radius: 10px;
+            overflow: hidden;
+            background: linear-gradient(135deg, rgba(255, 60, 60, 0.25), rgba(0, 0, 0, 0.6));
+            display: grid;
+            place-items: center;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        .queue-cover img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        .queue-cover .queue-index {
+            position: absolute;
+            left: 6px;
+            bottom: 5px;
+            padding: 1px 6px;
+            border-radius: 999px;
+            background: rgba(0, 0, 0, 0.72);
+            color: #fff;
+            font-size: 0.68rem;
+            font-weight: 700;
+        }
+
+        .queue-meta {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .queue-title {
+            color: #fff;
+            font-size: 0.9rem;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .queue-sub {
+            color: rgba(255, 255, 255, 0.55);
+            font-size: 0.76rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .queue-bar {
+            height: 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.12);
+            overflow: hidden;
+        }
+
+        .queue-bar i {
+            display: block;
+            height: 100%;
+            width: 0%;
+            border-radius: 999px;
+            background: linear-gradient(135deg, #ff0000, #ff8a8a);
+            transition: width 260ms ease;
+        }
+
+        .queue-state {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 4px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            white-space: nowrap;
+        }
+
+        .queue-state.queued { color: rgba(255, 255, 255, 0.45); }
+        .queue-state.running { color: #ff8a8a; }
+        .queue-state.done,
+        .queue-state.skipped { color: #75d89e; }
+        .queue-state.failed { color: #ff6b6b; }
+        .queue-state.canceled { color: rgba(255, 255, 255, 0.4); }
+
+        .queue-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            width: 100%;
+            margin: 0 0 14px;
+            padding: 12px 16px;
+            border-radius: 16px;
+            border: 1px solid rgba(255, 107, 107, 0.4);
+            background: linear-gradient(135deg, rgba(255, 60, 60, 0.16), rgba(0, 0, 0, 0.4));
+            color: #fff;
+            text-align: left;
+            cursor: pointer;
+            font: inherit;
+        }
+
+        .queue-banner:hover {
+            border-color: rgba(255, 140, 140, 0.7);
+        }
+
+        .queue-banner-text {
+            flex: 1 1 220px;
+            min-width: 0;
+            color: rgba(255, 255, 255, 0.72);
+            font-size: 0.84rem;
+        }
+
+        .queue-banner-bar {
+            flex: 0 0 160px;
+            height: 5px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.16);
+            overflow: hidden;
+        }
+
+        .queue-banner-bar i {
+            display: block;
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(135deg, #ff0000, #ff9a9a);
+            transition: width 300ms ease;
+        }
+
+        .queue-banner em {
+            font-style: normal;
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #ffd7c2;
+        }
+
+        .engine-block {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 12px;
+            border-radius: 16px;
+            border: 1px dashed rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        .engine-block-title {
+            color: #fff;
+            font-size: 0.86rem;
+            font-weight: 800;
+            letter-spacing: 0.02em;
+        }
+
+        .engine-field {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            color: rgba(255, 255, 255, 0.72);
+            font-size: 0.82rem;
+        }
+
+        .engine-field input[type="number"] {
+            width: 78px;
+            padding: 6px 8px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            background: rgba(0, 0, 0, 0.35);
+            color: #fff;
+            font: inherit;
+            text-align: right;
+        }
+
+        .engine-field input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            accent-color: #ff2b2b;
+        }
+
+        .engine-hint {
+            color: rgba(255, 255, 255, 0.45);
+            font-size: 0.76rem;
+            line-height: 1.4;
+        }
+
         .progress-bar-fill {
             height: 100%;
             background: linear-gradient(135deg, #ff0000 0%, #ff6b6b 100%);
@@ -1209,6 +1491,13 @@
                 </div>
             </header>
 
+            <button class="queue-banner" type="button" id="queueBanner" hidden>
+                <strong id="queueBannerTitle">Download list</strong>
+                <span class="queue-banner-text" id="queueBannerText">Running…</span>
+                <span class="queue-banner-bar"><i id="queueBannerFill"></i></span>
+                <em>Open</em>
+            </button>
+
             <section class="hero">
                 <div class="hero-copy">
                     <div class="eyebrow">Universal Media Downloader · 1000+ supported sites</div>
@@ -1468,7 +1757,7 @@ https://example.com/video..."
                         <div class="batch-toolbar-group">
                             <button class="btn btn-secondary" type="button" id="importBatchFileBtn">Import .txt</button>
                             <input id="batchFileInput" type="file" accept=".txt,.list,.csv" hidden>
-                            <button class="btn btn-secondary" type="button" id="urlOptionsBtn" title="Options for the first URL's site">Site options</button>
+                            <button class="btn btn-secondary" type="button" id="urlOptionsBtn" title="Download engine and site options">Options</button>
                             <button class="btn btn-secondary btn-find" type="button" id="fetchEpisodesBtn">Find episodes</button>
                             <button class="btn btn-secondary" type="button" id="clearBatchBtn">Clear</button>
                         </div>
@@ -1476,6 +1765,20 @@ https://example.com/video..."
                             <button class="btn btn-primary" type="button" id="startBatchBtn">Download list</button>
                         </div>
                     </div>
+
+                    <div class="queue-head" id="queueHead" hidden>
+                        <span class="queue-summary">
+                            <strong id="queueTitle">Download list</strong>
+                            <span id="queueSummary">Waiting for the first item…</span>
+                        </span>
+                        <div class="queue-head-actions">
+                            <button class="btn btn-secondary" type="button" id="queuePauseBtn" title="The transfer in progress finishes; no new item starts.">Pause</button>
+                            <button class="btn btn-secondary" type="button" id="queueRetryBtn">Retry failed</button>
+                            <button class="btn btn-secondary" type="button" id="queueLeaveBtn">Continue in background</button>
+                        </div>
+                    </div>
+
+                    <div class="queue-playlist" id="queuePlaylist" aria-live="polite" hidden></div>
 
                     <div class="batch-results" id="batchResults" aria-live="polite"></div>
                 </div>
@@ -1490,6 +1793,30 @@ https://example.com/video..."
                             <button class="btn btn-secondary btn-find" type="button" id="applyUrlOptionsBtn">Search</button>
                         </div>
                     </div>
+                    <div class="engine-block">
+                        <span class="engine-block-title">Download engine</span>
+                        <label class="engine-field">
+                            Simultaneous downloads
+                            <input type="number" id="engineParallel" min="1" max="6" step="1" value="2">
+                        </label>
+                        <label class="engine-field">
+                            Retries per item
+                            <input type="number" id="engineRetries" min="0" max="5" step="1" value="2">
+                        </label>
+                        <label class="engine-field">
+                            Speed limit (KB/s, 0 = none)
+                            <input type="number" id="engineRateLimit" min="0" max="1000000" step="100" value="0">
+                        </label>
+                        <label class="engine-field">
+                            Start paused
+                            <input type="checkbox" id="engineStartPaused">
+                        </label>
+                        <span class="engine-hint">
+                            Shared by Video, Music and Films. The list keeps downloading
+                            on the server after you close this window.
+                        </span>
+                    </div>
+
                     <div class="batch-options-grid" id="urlOptionsGrid"></div>
                 </aside>
             </div>
@@ -1554,6 +1881,22 @@ https://example.com/video..."
         const adaptiveQualityToggle = document.getElementById("adaptiveQualityToggle");
         const adaptiveBanner = document.getElementById("adaptiveBanner");
         const subtitleToggle = document.getElementById("subtitleToggle");
+        const queueBanner = document.getElementById("queueBanner");
+        const queueBannerTitle = document.getElementById("queueBannerTitle");
+        const queueBannerText = document.getElementById("queueBannerText");
+        const queueBannerFill = document.getElementById("queueBannerFill");
+        const queueHead = document.getElementById("queueHead");
+        const queueTitle = document.getElementById("queueTitle");
+        const queueSummary = document.getElementById("queueSummary");
+        const queuePlaylist = document.getElementById("queuePlaylist");
+        const queuePauseBtn = document.getElementById("queuePauseBtn");
+        const queueRetryBtn = document.getElementById("queueRetryBtn");
+        const queueLeaveBtn = document.getElementById("queueLeaveBtn");
+        const engineParallel = document.getElementById("engineParallel");
+        const engineRetries = document.getElementById("engineRetries");
+        const engineRateLimit = document.getElementById("engineRateLimit");
+        const engineStartPaused = document.getElementById("engineStartPaused");
+        const PREVIEWABLE_EXTENSIONS = new Set(["mp4", "webm", "ogv", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"]);
 
         let currentType = "video";
         let currentQuality = "best";
@@ -1821,6 +2164,9 @@ https://example.com/video..."
             batchModal.setAttribute("aria-hidden", visible ? "false" : "true");
             if (visible) {
                 batchUrls.focus();
+                queueBanner.hidden = true;
+            } else if (queueState.job) {
+                updateQueueBanner(queueState.detail || queueState.job);
             }
         }
 
@@ -1972,8 +2318,15 @@ https://example.com/video..."
         async function loadUrlOptionsPanel(forceReload) {
             const firstUrl = getFirstBatchUrl();
             if (!firstUrl) {
-                addBatchResult("Paste a URL on the first line.", "fail");
-                return false;
+                // The engine settings apply to any list: show them even before
+                // a URL is pasted instead of refusing to open the panel.
+                currentUrlOptionsProfile = null;
+                urlOptionsLoadedFor = "";
+                urlOptionsSite.textContent = "Download engine";
+                urlOptionsHelp.textContent = "Paste a URL to load its site-specific options.";
+                urlOptionsGrid.innerHTML = "";
+                setUrlOptionsPanelVisible(true);
+                return true;
             }
 
             if (!forceReload && urlOptionsLoadedFor === firstUrl && currentUrlOptionsProfile) {
@@ -2074,10 +2427,318 @@ https://example.com/video..."
             }
         }
 
+        // ── Download queue: playlist view, background run, resume ────────
+        const queueState = { job: null, detail: null, timer: null, busy: false, failures: 0 };
+        const ENGINE_STORAGE_KEY = "dowflow.downloadEngine";
+
+        function readEngineOptions() {
+            const defaults = { parallel: 2, retries: 2, ratelimit: 0, start_paused: false };
+            try {
+                const saved = JSON.parse(localStorage.getItem(ENGINE_STORAGE_KEY) || "{}");
+                if (saved && typeof saved === "object") {
+                    Object.assign(defaults, saved);
+                }
+            } catch (error) {
+                // A corrupt entry must never block a download.
+            }
+            return defaults;
+        }
+
+        function engineOptionsFromInputs() {
+            const options = {
+                parallel: Math.max(1, Math.min(6, Number(engineParallel.value) || 2)),
+                retries: Math.max(0, Math.min(5, Number(engineRetries.value) || 0)),
+                ratelimit: Math.max(0, Number(engineRateLimit.value) || 0),
+                start_paused: Boolean(engineStartPaused.checked)
+            };
+            try {
+                localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(options));
+            } catch (error) {
+                // Private mode: keep the values for this session only.
+            }
+            return options;
+        }
+
+        function syncEngineInputs() {
+            const options = readEngineOptions();
+            engineParallel.value = options.parallel;
+            engineRetries.value = options.retries;
+            engineRateLimit.value = options.ratelimit;
+            engineStartPaused.checked = Boolean(options.start_paused);
+        }
+
+        function queueStateLabel(item) {
+            if (item.state === "running") {
+                const percent = Math.round(item.progress || 0);
+                return percent ? `${percent}%` : "STARTING";
+            }
+            return String(item.state || "queued").toUpperCase();
+        }
+
+        function queueStateDetail(item) {
+            if (item.state === "done") {
+                return item.quality_used ? `Downloaded · ${item.quality_used}` : "Downloaded";
+            }
+            if (item.state === "skipped") {
+                return item.error || "Already downloaded";
+            }
+            if (item.state === "failed") {
+                return item.error || "Failed";
+            }
+            if (item.state === "running") {
+                const speed = formatSpeed(item.speed);
+                const eta = Number(item.eta) > 0 ? ` · ${Math.round(item.eta)}s left` : "";
+                return `Downloading${speed}${eta}`;
+            }
+            if (item.state === "canceled") {
+                return "Canceled";
+            }
+            return item.attempts ? `Queued · retry ${item.attempts}` : "Queued";
+        }
+
+        function buildQueueRow(item) {
+            const row = document.createElement("div");
+            row.dataset.itemId = item.id;
+
+            const cover = document.createElement("div");
+            cover.className = "queue-cover";
+            const index = document.createElement("span");
+            index.className = "queue-index";
+            cover.appendChild(index);
+            row.appendChild(cover);
+
+            const meta = document.createElement("div");
+            meta.className = "queue-meta";
+            const title = document.createElement("span");
+            title.className = "queue-title";
+            meta.appendChild(title);
+            const sub = document.createElement("span");
+            sub.className = "queue-sub";
+            meta.appendChild(sub);
+            const bar = document.createElement("div");
+            bar.className = "queue-bar";
+            bar.appendChild(document.createElement("i"));
+            meta.appendChild(bar);
+            row.appendChild(meta);
+
+            const badge = document.createElement("span");
+            badge.className = "queue-state queued";
+            row.appendChild(badge);
+            return row;
+        }
+
+        function updateQueueRow(row, item) {
+            row.className = `queue-row ${item.state || "queued"}`;
+            row.title = item.state === "done" && item.media_url ? "Play this file" : "";
+            row.onclick = item.state === "done" && item.media_url
+                ? () => playQueuedItem(item)
+                : null;
+
+            const cover = row.querySelector(".queue-cover");
+            const wanted = item.thumbnail || "";
+            const image = cover.querySelector("img");
+            if (wanted && (!image || image.dataset.src !== wanted)) {
+                const next = document.createElement("img");
+                next.src = wanted;
+                next.alt = "";
+                next.loading = "lazy";
+                next.dataset.src = wanted;
+                next.addEventListener("error", () => next.remove());
+                if (image) {
+                    image.replaceWith(next);
+                } else {
+                    cover.prepend(next);
+                }
+            } else if (!wanted && image) {
+                image.remove();
+            }
+            cover.querySelector(".queue-index").textContent = String(item.position);
+
+            row.querySelector(".queue-title").textContent = item.title || item.url;
+            row.querySelector(".queue-sub").textContent = queueStateDetail(item);
+            const percent = item.state === "done" || item.state === "skipped"
+                ? 100
+                : Math.max(0, Math.min(99, item.progress || 0));
+            row.querySelector(".queue-bar i").style.width = `${percent}%`;
+
+            const badge = row.querySelector(".queue-state");
+            badge.className = `queue-state ${item.state || "queued"}`;
+            badge.textContent = queueStateLabel(item);
+            return row;
+        }
+
+        function playQueuedItem(item) {
+            const extension = (item.relative_path || "").split(".").pop().toLowerCase();
+            if (!PREVIEWABLE_EXTENSIONS.has(extension)) {
+                updateStatus(`${item.relative_path || item.title} is saved but cannot play in the browser.`, "info");
+                return;
+            }
+            setBatchModalVisible(false);
+            loadVideo(item.media_url, item.title, "URL", item.url);
+        }
+
+        function renderQueue(job) {
+            if (!job) {
+                return;
+            }
+            queueHead.hidden = false;
+            queuePlaylist.hidden = false;
+            const counts = job.counts || {};
+            queueTitle.textContent = job.label || "Download list";
+            const parts = [
+                `${counts.done || 0}/${counts.total || 0} downloaded`,
+                `${counts.running || 0} running`,
+                `${counts.queued || 0} queued`
+            ];
+            if (counts.failed) {
+                parts.push(`${counts.failed} failed`);
+            }
+            if (job.state === "paused" || job.state === "canceled") {
+                parts.push(job.state);
+            }
+            queueSummary.textContent = parts.join(" · ");
+
+            // Reuse the existing rows: rebuilding the list every poll reset its
+            // scroll position and hover, which made a 50-item playlist unusable.
+            const existing = new Map(
+                Array.from(queuePlaylist.children).map((row) => [row.dataset.itemId, row])
+            );
+            const scrollTop = queuePlaylist.scrollTop;
+            const fragment = document.createDocumentFragment();
+            (job.items || []).forEach((item) => {
+                const row = existing.get(item.id) || buildQueueRow(item);
+                fragment.appendChild(updateQueueRow(row, item));
+            });
+            queuePlaylist.replaceChildren(fragment);
+            queuePlaylist.scrollTop = scrollTop;
+
+            queuePauseBtn.textContent = job.state === "paused" ? "Resume" : "Pause";
+            queuePauseBtn.title = job.state === "paused"
+                ? "Continue the queued items."
+                : "The transfer in progress finishes; no new item starts.";
+            queueRetryBtn.hidden = !Number(counts.failed || 0);
+            setProgress(job.progress || 0, job.state === "queued");
+            if (batchModal.classList.contains("visible")) {
+                queueBanner.hidden = true;
+            } else {
+                updateQueueBanner(job);
+            }
+        }
+
+        function updateQueueBanner(job) {
+            if (!job) {
+                queueBanner.hidden = true;
+                return;
+            }
+            const counts = job.counts || {};
+            queueBanner.hidden = false;
+            queueBannerTitle.textContent = job.label || "Download list";
+            queueBannerText.textContent = `${counts.done || 0}/${counts.total || 0} downloaded · ${counts.running || 0} running${counts.failed ? ` · ${counts.failed} failed` : ""}`;
+            queueBannerFill.style.width = `${job.progress || 0}%`;
+        }
+
+        function stopQueuePolling() {
+            if (queueState.timer) {
+                clearInterval(queueState.timer);
+                queueState.timer = null;
+            }
+        }
+
+        function startQueuePolling() {
+            stopQueuePolling();
+            queueState.timer = setInterval(refreshQueue, 1200);
+            void refreshQueue();
+        }
+
+        async function refreshQueue() {
+            if (!queueState.job || queueState.busy) {
+                return;
+            }
+            queueState.busy = true;
+            try {
+                const response = await fetch(`/api/download-queue/${queueState.job.id}`);
+                const data = await response.json();
+                if (response.status === 404) {
+                    stopQueuePolling();
+                    queueState.job = null;
+                    queueBanner.hidden = true;
+                    return;
+                }
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to read the download queue.");
+                }
+                queueState.failures = 0;
+                queueState.detail = data.job;
+                renderQueue(data.job);
+                if (["done", "failed", "partial", "canceled"].includes(data.job.state)) {
+                    stopQueuePolling();
+                    finishQueue(data.job);
+                }
+            } catch (error) {
+                // A single failed poll (server restart, sleep) must not drop the
+                // list: keep retrying, and only give up if it stays unreachable.
+                queueState.failures += 1;
+                if (queueState.failures >= 10) {
+                    stopQueuePolling();
+                    updateStatus(`Queue error: ${error.message}`, "error");
+                }
+            } finally {
+                queueState.busy = false;
+            }
+        }
+
+        function finishQueue(job) {
+            const counts = job.counts || {};
+            startBatchBtn.disabled = false;
+            clearBatchBtn.disabled = false;
+            downloadBtn.disabled = false;
+            resetProgressUI();
+            const failed = counts.failed || 0;
+            updateStatus(
+                `List finished: ${counts.done || 0} downloaded, ${counts.skipped || 0} skipped, ${failed} failed`,
+                failed ? "error" : "success"
+            );
+            if (job.state === "canceled") {
+                updateStatus(`List stopped: ${counts.done || 0} file(s) kept.`, "info");
+            }
+            // Never take the player over while the playlist is in front of the
+            // user, and never after a cancel: a finished row is clickable.
+            const firstDone = (job.items || []).find((item) => item.state === "done" && item.media_url);
+            const modalVisible = batchModal.classList.contains("visible");
+            if (firstDone && !modalVisible && job.state !== "canceled" && dataPlayable(firstDone)) {
+                loadVideo(firstDone.media_url, firstDone.title, "URL", firstDone.url);
+            }
+        }
+
+        function dataPlayable(item) {
+            const extension = (item.relative_path || "").split(".").pop().toLowerCase();
+            return PREVIEWABLE_EXTENSIONS.has(extension);
+        }
+
+        async function queueAction(action) {
+            if (!queueState.job) {
+                return;
+            }
+            try {
+                const response = await fetch(`/api/download-queue/${queueState.job.id}/${action}`, { method: "POST" });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to update the download.");
+                }
+                queueState.detail = data.job;
+                renderQueue(data.job);
+                if (["pause", "resume", "retry"].includes(action)) {
+                    startQueuePolling();
+                }
+            } catch (error) {
+                updateStatus(`Queue error: ${error.message}`, "error");
+            }
+        }
+
         async function runBatchDownload() {
             const urls = parseBatchUrls(batchUrls.value);
             if (urls.length === 0) {
-                    addBatchResult("No valid URL in the list.", "fail");
+                addBatchResult("No valid URL in the list.", "fail");
                 return;
             }
 
@@ -2085,59 +2746,101 @@ https://example.com/video..."
             clearBatchBtn.disabled = true;
             downloadBtn.disabled = true;
             batchResults.innerHTML = "";
-            batchResults.classList.add("visible");
+            batchResults.classList.remove("visible");
+            queuePlaylist.hidden = true;
+            queueHead.hidden = true;
             showProgress();
             setProgress(0);
+            updateStatus(`Queuing ${urls.length} URL(s)…`, "loading");
 
-            let successCount = 0;
-            let failCount = 0;
-            let skippedCount = 0;
-            updateStatus(`Batch download: 0/${urls.length}`, "loading");
-
-            for (let index = 0; index < urls.length; index += 1) {
-                const url = urls[index];
-                const position = index + 1;
-                setProgress(Math.round((index / urls.length) * 100));
-                updateStatus(`Batch download: ${position}/${urls.length}`, "loading");
-                addBatchResult(`[${position}/${urls.length}] In progress: ${url}`, "");
-
-                try {
-                    const data = await downloadOneUrl(url);
-                    
-                    if (data.skipped) {
-                        skippedCount += 1;
-                        const skipState = data.reason === "already_exists" ? "ok" : "fail";
-                        addBatchResult(`SKIPPED: ${url} (${data.message || "Player not captured or unavailable"})`, skipState);
-                        continue;
-                    }
-
-                    successCount += 1;
-                    addBatchResult(`OK: ${data.filename || url}`, "ok");
-
-                    if (data.file_url && data.previewable !== false) {
-                        loadVideo(
-                            data.file_url,
-                            data.filename,
-                            data.source_type === "local" ? "LOCAL" : "URL",
-                            data.source_label,
-                            data.subtitles
-                        );
-                    }
-                } catch (error) {
-                    failCount += 1;
-                    addBatchResult(`Error: ${url} - ${error.message}`, "fail");
+            const engine = engineOptionsFromInputs();
+            try {
+                const response = await fetch("/api/download-queue", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        urls: urls,
+                        kind: "video",
+                        origin: "video",
+                        label: `${urls.length} URL(s)`,
+                        type: currentType,
+                        quality: currentQuality,
+                        video_format: currentVideoFormat,
+                        audio_format: currentAudioFormat,
+                        language: currentLanguage,
+                        write_subtitles: writeSubtitlesToggle.checked,
+                        adaptive_quality: adaptiveQualityToggle.checked,
+                        parallel: engine.parallel,
+                        retries: engine.retries,
+                        ratelimit: engine.ratelimit * 1024,
+                        start_paused: engine.start_paused
+                    })
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to queue the list.");
                 }
+                queueState.job = data.job;
+                queueState.detail = null;
+                renderQueue(data.job);
+                startQueuePolling();
+                updateStatus(
+                    data.job.state === "paused"
+                        ? `List queued (${urls.length}) — press Resume to start.`
+                        : `List queued (${urls.length}) — downloading in the background.`,
+                    "loading"
+                );
+            } catch (error) {
+                updateStatus(`Error: ${error.message}`, "error");
+                startBatchBtn.disabled = false;
+                clearBatchBtn.disabled = false;
+                downloadBtn.disabled = false;
+                resetProgressUI();
             }
-
-            setProgress(100);
-            startBatchBtn.disabled = false;
-            clearBatchBtn.disabled = false;
-            downloadBtn.disabled = false;
-            resetProgressUI();
-
-            const finalState = failCount ? "error" : "success";
-            updateStatus(`Batch complete: ${successCount} succeeded, ${skippedCount} skipped, ${failCount} failed`, finalState);
         }
+
+        async function restoreQueue() {
+            try {
+                const response = await fetch("/api/download-queue?active=1&limit=1");
+                const data = await response.json();
+                const job = (data.jobs || [])[0];
+                if (!job) {
+                    return;
+                }
+                queueState.job = job;
+                updateQueueBanner(job);
+                startQueuePolling();
+                updateStatus("A download list is still running in the background.", "loading");
+            } catch (error) {
+                // No saved queue: nothing to restore.
+            }
+        }
+
+        function openQueueFromBanner() {
+            setBatchModalVisible(true);
+            if (queueState.detail) {
+                renderQueue(queueState.detail);
+            } else if (queueState.job) {
+                renderQueue(queueState.job);
+            }
+            startQueuePolling();
+        }
+
+        queueBanner.addEventListener("click", openQueueFromBanner);
+        queuePauseBtn.addEventListener("click", () => {
+            const state = queueState.detail ? queueState.detail.state : queueState.job ? queueState.job.state : "";
+            queueAction(state === "paused" ? "resume" : "pause");
+        });
+        queueRetryBtn.addEventListener("click", () => queueAction("retry"));
+        queueLeaveBtn.addEventListener("click", () => {
+            setBatchModalVisible(false);
+            if (queueState.job) {
+                updateQueueBanner(queueState.detail || queueState.job);
+                updateStatus("Downloading in the background — this window can be closed.", "loading");
+            }
+        });
+        syncEngineInputs();
+        void restoreQueue();
 
         // Progress bar
         function setProgress(percent, indeterminate = false) {

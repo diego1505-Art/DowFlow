@@ -1489,6 +1489,26 @@ def liner_launcher_spec(
     ], app_dir
 
 
+# A Music launch used to rebuild the packaged app on every click when the
+# build kept coming out older than its sources: the field log showed twenty
+# "[MUSIC] Rebuilding" lines in two minutes, each one an Electron build.  A
+# failed or ineffective rebuild is now retried at most once per cooldown.
+_LINER_BUILD_LOCK = threading.Lock()
+_LINER_BUILD_LAST_ATTEMPT = 0.0
+_LINER_BUILD_COOLDOWN_SECONDS = 600.0
+
+
+def _liner_build_attempt_allowed() -> bool:
+    """True when a rebuild may run now, and remember the attempt."""
+    global _LINER_BUILD_LAST_ATTEMPT
+    with _LINER_BUILD_LOCK:
+        now = time.monotonic()
+        if _LINER_BUILD_LAST_ATTEMPT and now - _LINER_BUILD_LAST_ATTEMPT < _LINER_BUILD_COOLDOWN_SECONDS:
+            return False
+        _LINER_BUILD_LAST_ATTEMPT = now
+        return True
+
+
 def liner_build_is_current(root: Path) -> bool:
     """True when the packaged Music app is at least as new as its sources.
 
@@ -1538,15 +1558,21 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
             _log(f"[ERROR] DowFlow Music is missing from {liner}.")
             return 1
         if not liner_build_is_current(root):
-            _log("[MUSIC] Rebuilding DowFlow Music (its sources changed)...")
-            from build_export import build_liner_app
+            if not _liner_build_attempt_allowed():
+                _log(
+                    "[MUSIC] Using the existing build: the last rebuild did not refresh "
+                    "it (retried at most once every 10 minutes)."
+                )
+            else:
+                _log("[MUSIC] Rebuilding DowFlow Music (its sources changed)...")
+                from build_export import build_liner_app
 
-            try:
-                build_liner_app(root)
-            except RuntimeError as error:
-                _log(f"[ERROR] DowFlow Music could not be built: {error}")
-                _log("[ERROR] Close DowFlow Music if it is running, then retry.")
-                return 1
+                try:
+                    build_liner_app(root)
+                except RuntimeError as error:
+                    _log(f"[ERROR] DowFlow Music could not be built: {error}")
+                    _log("[ERROR] Close DowFlow Music if it is running, then retry.")
+                    return 1
         executable = liner_executable(root)
         command = liner_launch_command(root, attach_to_menu=attach_to_menu)
         working_dir = executable.parent

@@ -322,9 +322,8 @@ def _movie_preview(item: LocalItem, poster: str = "") -> dict:
     }
     if item.year:
         preview["releaseInfo"] = str(item.year)
-    # Stremio requires a poster on a catalog preview.  A meta without one makes
-    # the whole catalog answer unusable, which showed up as an empty
-    # "Téléchargements DowFlow" row on the board.
+    # Stremio declares a poster on every catalog preview; without it the
+    # preview is not a valid answer for the addon protocol.
     if poster:
         preview["poster"] = poster
     return preview

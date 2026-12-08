@@ -84,6 +84,21 @@ def test_launch_music_does_not_run_a_stale_package(tmp_path: Path) -> None:
     assert Path(popen.call_args.args[0][0]).name == ELECTRON
 
 
+def test_launch_music_treats_a_newer_bundle_as_a_stale_package(tmp_path: Path) -> None:
+    """Rebuilding dist/ by hand must not leave the old exe in charge."""
+    app = _liner_tree(tmp_path, packaged=True, package_age=5)
+    bundle = app / "dist" / "index.html"
+    now = time.time()
+    os.utime(bundle, (now, now))
+    process = _process()
+
+    with patch.object(launcher.subprocess, "Popen", return_value=process) as popen:
+        code = launcher.launch_music(tmp_path)
+
+    assert code == 0
+    assert Path(popen.call_args.args[0][0]).name == ELECTRON
+
+
 def test_launch_music_uses_a_current_package(tmp_path: Path) -> None:
     _liner_tree(tmp_path, packaged=True, package_age=0)
     process = _process()

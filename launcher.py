@@ -1377,7 +1377,7 @@ def _run_application_window(
 # however old, so a fixed app was never the one being tested. The packaged app
 # lives in ``release-build`` now and only runs while it is newer than the
 # sources it was built from; otherwise the sources run through Electron.
-LINER_SOURCE_DIRS = ("src", "electron")
+LINER_SOURCE_DIRS = ("src", "electron", "dist", "dist-electron")
 LINER_BUILD_DIR = Path("release-build") / "win-unpacked"
 LINER_PROFILE_DIR = "music-profile"
 
@@ -1553,12 +1553,15 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
         # whole time, which felt like "Music does not open".  A current
         # package is used as is; otherwise the sources run directly, and only
         # a checkout with no runnable build at all is packaged first.
-        spec = liner_launcher_spec(
-            frozen=False,
-            executable=Path(sys.executable).resolve(),
-            source_dir=root,
-            attach_to_menu=attach_to_menu,
-        )
+        def resolve() -> tuple[list[str], Path] | None:
+            return liner_launcher_spec(
+                frozen=False,
+                executable=Path(sys.executable).resolve(),
+                source_dir=root,
+                attach_to_menu=attach_to_menu,
+            )
+
+        spec = resolve()
         if spec is None and _liner_build_attempt_allowed():
             _log("[MUSIC] No runnable Music build yet: packaging the sources once...")
             from build_export import build_liner_app
@@ -1567,12 +1570,7 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
                 build_liner_app(root)
             except RuntimeError as error:
                 _log(f"[ERROR] DowFlow Music could not be built: {error}")
-            spec = liner_launcher_spec(
-                frozen=False,
-                executable=Path(sys.executable).resolve(),
-                source_dir=root,
-                attach_to_menu=attach_to_menu,
-            )
+            spec = resolve()
         if spec is None:
             _log(f"[ERROR] DowFlow Music is not built in {liner_directory(root)}.")
             return 1

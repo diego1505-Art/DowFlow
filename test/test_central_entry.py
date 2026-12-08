@@ -93,6 +93,57 @@ def test_stremio_url_without_trailing_slash_reaches_the_player(
     assert "stremio" in player.text
 
 
+def test_the_server_warms_the_engine_stack_at_startup(monkeypatch) -> None:
+    from dowflow_local_server.__main__ import _warm_film_engines
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        film_service, "ensure_stack", lambda: calls.append("stack") or []
+    )
+    _warm_film_engines()
+    assert calls == ["stack"]
+
+    def broken() -> list[str]:
+        raise RuntimeError("no checkout")
+
+    monkeypatch.setattr(film_service, "ensure_stack", broken)
+    _warm_film_engines()  # a missing checkout must never stop the server
+
+
+def test_opening_stremio_starts_the_film_engines(tmp_path: Path, monkeypatch) -> None:
+    """Without an engine the addon answers no streams and its group vanishes."""
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    from dowflow_local_server.app import create_local_server
+
+    monkeypatch.delenv("DOWFLOW_DESKTOP_TOKEN", raising=False)
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "index.html").write_text("<html>stremio</html>", encoding="utf-8")
+    calls: list[str] = []
+    monkeypatch.setattr(
+        film_service, "ensure_stack", lambda: calls.append("stack") or []
+    )
+    extension = Starlette(routes=[Route("/", lambda request: PlainTextResponse("addon"))])
+
+    def flask_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"flask"]
+
+    server = create_local_server(
+        flask_app=flask_app,
+        extension_app=extension,
+        stremio_build_dir=build,
+        allowed_hosts={"testserver"},
+    )
+    client = TestClient(server)
+
+    assert client.get("/stremio/").status_code == 200
+    assert calls == ["stack"]
+
+
 def test_addon_close_button_uses_central_stremio(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv(
         "DOWFLOW_STREMIO_PUBLIC_URL", "http://127.0.0.1:8765/stremio"

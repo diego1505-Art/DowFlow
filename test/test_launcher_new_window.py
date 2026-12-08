@@ -68,7 +68,6 @@ def test_launch_music_opens_a_stale_source_build_without_packaging_it(
         directory,
         executable,
         command,
-        patch.object(launcher, "liner_build_is_current", return_value=False),
         patch("build_export.build_liner_app") as build,
         patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
     ):
@@ -91,7 +90,6 @@ def test_launch_music_reuses_a_current_source_build(tmp_path: Path) -> None:
         directory,
         executable,
         command,
-        patch.object(launcher, "liner_build_is_current", return_value=True),
         patch("build_export.build_liner_app") as build,
         patch.object(launcher.subprocess, "Popen", return_value=process),
     ):

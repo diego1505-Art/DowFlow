@@ -169,6 +169,31 @@ def _default_flask_app():
     return importlib.import_module("app").app
 
 
+def _start_film_engines() -> None:
+    """Start the torrent engine the DowFlow addon needs, once.
+
+    Stremio asks the addon for streams as soon as a film page opens.  Without
+    an engine the addon correctly answers ``{"streams": []}``, and the
+    DowFlow group then disappears as if the addon were not installed.  Opening
+    ``/stremio`` is the moment the stack is needed, whether or not the Films
+    page was visited first, so the central entry starts it there.  Central
+    mode starts only the Streaming Server and Comet: the addon and the Stremio
+    bundle are served by this same server.
+    """
+    try:
+        import film_service
+    except Exception as exc:  # the film stack is optional for the local server
+        LOGGER.warning("Film stack unavailable: %s", exc)
+        return
+    try:
+        errors = film_service.ensure_stack()
+    except Exception as exc:
+        LOGGER.warning("Film stack could not start: %s", exc)
+        return
+    if errors:
+        LOGGER.warning("Film stack reported: %s", "; ".join(errors))
+
+
 def _default_extension_app(port: int):
     from dataclasses import replace
 
@@ -404,6 +429,8 @@ def create_local_server(
             await registry.control("streaming_server", "start")
         except Exception as exc:
             LOGGER.warning("Streaming Server start failed: %s", exc)
+        # The engines block for seconds: they must never delay the first page.
+        await asyncio.to_thread(_start_film_engines)
 
     # A Starlette mount does not match its bare prefix: "/stremio" falls
     # through to the Flask mount and answers 404, while the page hands the

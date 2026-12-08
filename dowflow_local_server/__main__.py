@@ -64,6 +64,26 @@ def _ensure_wsgi_bridge() -> None:
         raise ImportError("a2wsgi is still missing after installation")
 
 
+def _warm_film_engines() -> None:
+    """Start the Movies / Series stack with the server, not with a page.
+
+    Comet answers tens of seconds after it starts, while Stremio asks the
+    addon for streams the moment a film page opens.  A cold engine makes the
+    addon answer ``{"streams": []}`` and the DowFlow group silently
+    disappears.  Warming the stack in the background gives the first film page
+    a ready engine, and a failure is only logged.
+    """
+    try:
+        import film_service
+
+        errors = film_service.ensure_stack()
+    except Exception as exc:
+        LOGGER.warning("Film engines could not warm up: %s", exc)
+        return
+    if errors:
+        LOGGER.warning("Film engines reported: %s", "; ".join(errors))
+
+
 def _watch_parent(registry) -> None:
     """Stop the engines this server owns when the launcher disappears."""
     raw = os.environ.get("DOWFLOW_PARENT_PID", "").strip()
@@ -200,6 +220,9 @@ def run(host: str | None = None, port: int | None = None) -> None:
 
     application = create_local_server(host=host, port=port)
     _watch_parent(application.state.registry)
+    threading.Thread(
+        target=_warm_film_engines, name="film-engine-warmup", daemon=True
+    ).start()
     config = uvicorn.Config(
         application,
         host=host,

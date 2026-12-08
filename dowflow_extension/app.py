@@ -986,10 +986,9 @@ def _stremio_addons_url(settings: Settings) -> str:
 def _poster_url(settings: Settings) -> str:
     """Image Stremio shows for a downloaded item in the catalog.
 
-    The local library has no artwork of its own, and Stremio rejects a catalog
-    preview without a poster: the DowFlow row stayed empty on the board even
-    though every file was there.  The addon icon is a valid, always served
-    image, so the row at least lists the real files.
+    The local library has no artwork of its own.  Stremio's catalog protocol
+    expects a poster on every preview, so the addon icon is used: it is a
+    valid image served by the same addon and it never goes missing.
     """
     return f"{settings.base_url}/icon.png"
 
@@ -1695,7 +1694,12 @@ def create_app(
 
         try:
             result = await request.app.state.unified.search(media_type, item_id)
-            streams = result["streams"]
+            # The pipeline ranks every engine's results, then Stremio parses and
+            # renders them.  Sending hundreds of rows made the answer large and
+            # slow enough for the app to drop the whole addon group, so the
+            # ranked list is cut to the configured number of streams.
+            limit = max(1, int(settings.max_streams))
+            streams = result["streams"][:limit]
         except Exception as exc:
             LOGGER.warning("Unified search failed for %s/%s: %s", media_type, item_id, exc)
             streams = []

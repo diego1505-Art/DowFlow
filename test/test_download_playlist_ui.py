@@ -26,23 +26,6 @@ except Exception:  # pragma: no cover - optional dependency
     sync_playwright = None
 
 
-def _chromium_installed() -> bool:
-    """The Python package is not enough: the browser binary must be there.
-
-    CI installs `playwright` from requirements.txt but never downloads a
-    browser, so `chromium.launch()` raised and failed the whole job.  Asking
-    for the executable path keeps the test useful on a real machine and skips
-    it on a runner that has nothing to launch.
-    """
-    if sync_playwright is None:
-        return False
-    try:
-        with sync_playwright() as playwright:
-            return Path(playwright.chromium.executable_path).is_file()
-    except Exception:  # pragma: no cover - a broken install must skip, not fail
-        return False
-
-
 JOB_ID = "ui-job-1"
 SUMMARY = {
     "id": JOB_ID,
@@ -117,10 +100,28 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         return
 
 
-@unittest.skipUnless(_chromium_installed(), "Playwright Chromium is not installed")
+@unittest.skipUnless(sync_playwright is not None, "Playwright is not installed")
 class DownloadPlaylistUiTests(unittest.TestCase):
+    @staticmethod
+    def _require_chromium() -> None:
+        """The Python package is not enough: the browser binary must be there.
+
+        A bare runner installs `playwright` from requirements.txt but has no
+        browser, and `chromium.launch()` then raised and failed the job.  The
+        binary is checked here, in the class setup, so the test still runs
+        where a browser exists and skips cleanly where it does not.
+        """
+        try:
+            with sync_playwright() as playwright:
+                if Path(playwright.chromium.executable_path).is_file():
+                    return
+        except Exception as error:  # pragma: no cover - a broken install skips
+            raise unittest.SkipTest(f"Playwright is unusable: {error}") from error
+        raise unittest.SkipTest("Playwright Chromium is not installed")
+
     @classmethod
     def setUpClass(cls) -> None:
+        cls._require_chromium()
         cls.temporary = tempfile.TemporaryDirectory()
         directory = Path(cls.temporary.name)
         (directory / "index.html").write_text(_render_page(), encoding="utf-8")

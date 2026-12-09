@@ -21,8 +21,8 @@ import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import launcher
 
 ELECTRON = "electron.exe" if os.name == "nt" else "electron"
-# Sources are older than the package by this margin, unless the test asks for a
-# package older than them.
+# Sources are stamped this many seconds before a fresh package, so the
+# comparison cannot depend on the file-system clock.
 _SOURCE_AGE_SECONDS = 10.0
 
 

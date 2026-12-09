@@ -26,6 +26,23 @@ except Exception:  # pragma: no cover - optional dependency
     sync_playwright = None
 
 
+def _chromium_installed() -> bool:
+    """The Python package is not enough: the browser binary must be there.
+
+    CI installs `playwright` from requirements.txt but never downloads a
+    browser, so `chromium.launch()` raised and failed the whole job.  Asking
+    for the executable path keeps the test useful on a real machine and skips
+    it on a runner that has nothing to launch.
+    """
+    if sync_playwright is None:
+        return False
+    try:
+        with sync_playwright() as playwright:
+            return Path(playwright.chromium.executable_path).is_file()
+    except Exception:  # pragma: no cover - a broken install must skip, not fail
+        return False
+
+
 JOB_ID = "ui-job-1"
 SUMMARY = {
     "id": JOB_ID,
@@ -100,7 +117,7 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         return
 
 
-@unittest.skipUnless(sync_playwright is not None, "Playwright is not installed")
+@unittest.skipUnless(_chromium_installed(), "Playwright Chromium is not installed")
 class DownloadPlaylistUiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

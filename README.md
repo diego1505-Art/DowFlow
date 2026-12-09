@@ -14,7 +14,7 @@ Use DowFlow only for personal purposes and with content you have the right to do
 
 ## What DowFlow does
 
-- Downloads video and audio with `yt-dlp`, including VTT subtitles, adaptive quality and resumable transfers.
+- Downloads video and audio through one persistent queue (`download_core.py`): `yt-dlp` with `aria2c` multi-connection transfers, VTT subtitles, adaptive quality and resumable transfers.
 - Falls back to a Playwright browser extractor for sites that do not expose a direct stream.
 - Keeps a SQLite history and exposes it to Stremio: downloaded movies and episodes appear in a **DowFlow downloads** catalog with direct playback.
 - Opens **Movies / Series** in the native window: the bundled Stremio Web fork, its Streaming Server, Comet and the DowFlow addon are started together.
@@ -23,6 +23,23 @@ Use DowFlow only for personal purposes and with content you have the right to do
 - Delivers streams through Direct, a local HTTP proxy (Range), a local HLS proxy, or an optional MediaFlow adapter.
 - Runs **DowFlow Music** (Liner) from the same menu; the installer is suspended until the Liner distribution permission is granted (see the notice above).
 - Ships a Windows launcher and per-edition installers.
+
+## Download engine (video and music)
+
+The whole application uses one download engine, `download_core.py`. Video and Music describe what to download; the engine decides when, and keeps the work when a window closes.
+
+| Part | What it does |
+|---|---|
+| Queue | Jobs and items are stored in SQLite (`download_jobs`, `download_items`). A restart resumes the pending items instead of losing them. |
+| Speed | `yt-dlp` extracts the media; `aria2c` splits one file across up to 16 connections when the server throttles one. If `aria2c` fails, the item continues with the native `yt-dlp` downloader. |
+| Parallel files | Each job runs several items at once, bounded by one global limit. The option panel sets it from 1 to 6. |
+| Retries | A failed item is retried with a growing wait; the other items of the list keep going. |
+| Playlist view | A list of links appears under the player as a playlist with cover, state and progress. Finished items are listed first, then the running one, then the waiting ones. |
+| Leaving early | The queue lives in the server, not in the page. Closing the page or another menu does not stop the downloads, and every job can be paused, resumed, canceled or retried. |
+| Music | Music sends its tracks to the same queue with `kind="music"`. Its interface and its `/jobs/<id>` protocol did not change. |
+| Films | Movies / Series download through the torrent stack (Streaming Server and Comet), which is the correct engine for a torrent. |
+
+The option panel of the Video page exposes parallel files, retries, speed limit and "start paused". The download engine is covered by `test/test_download_core.py`, `test/test_download_core_e2e.py`, `test/test_download_queue_api.py` and `test/test_download_playlist_ui.py` (the last one renders the page in a real browser).
 
 ## Local stack and ports
 
@@ -233,6 +250,8 @@ Cookie files contain account credentials. They are ignored by Git (`*_cookies.tx
 |---|---|
 | `launcher.py` | Single-console launcher, updates, native window |
 | `app.py` | Flask server, downloads, catalog and Movies page |
+| `download_core.py` | Unified download queue: SQLite jobs, parallel items, retries, pause/resume/cancel |
+| `playlist.py` | One download, from `yt-dlp` extraction to the final file (`aria2c` when it helps) |
 | `film_service.py` | Stremio stack: Streaming Server, Comet, addon, Stremio Web |
 | `dowflow_extension/` | DowFlow Ultimate addon: API, catalog, delivery, engines, configuration |
 | `dowflow_extension/install.py` | Writes the addon into the Stremio profile |

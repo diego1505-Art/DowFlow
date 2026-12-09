@@ -94,6 +94,9 @@ from .sources.streaming import StreamingEngineCache, invalidate_stream_engine
 from .worker.broker import redact
 
 LOGGER = logging.getLogger("dowflow_extension")
+# An empty stream answer is stored by Stremio as a hard error and the addon
+# group disappears from the page, so one short second look is taken first.
+EMPTY_STREAM_RETRY_DELAY = 1.0
 ICON_PATH = Path(__file__).resolve().parent / "static" / "icon.png"
 
 CONFIG_PAGE = Template(
@@ -1692,17 +1695,34 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
 
+        # The pipeline ranks every engine's results, then Stremio parses and
+        # renders them.  Sending hundreds of rows made the answer large and
+        # slow enough for the app to drop the whole addon group, so the ranked
+        # list is cut to the configured number of streams.
+        limit = max(1, int(settings.max_streams))
+        partial = True
         try:
             result = await request.app.state.unified.search(media_type, item_id)
-            # The pipeline ranks every engine's results, then Stremio parses and
-            # renders them.  Sending hundreds of rows made the answer large and
-            # slow enough for the app to drop the whole addon group, so the
-            # ranked list is cut to the configured number of streams.
-            limit = max(1, int(settings.max_streams))
             streams = result["streams"][:limit]
+            partial = bool((result.get("meta") or {}).get("partial"))
         except Exception as exc:
             LOGGER.warning("Unified search failed for %s/%s: %s", media_type, item_id, exc)
             streams = []
+        if not streams and partial:
+            # Stremio stores an empty answer as a hard EmptyContent error and
+            # then hides the addon group for the whole page.  An incomplete
+            # search, typically an engine still starting at launch, deserves a
+            # second look; a clean "no source" answer is returned at once.
+            await asyncio.sleep(EMPTY_STREAM_RETRY_DELAY)
+            try:
+                result = await request.app.state.unified.search(
+                    media_type, item_id, bypass_cache=True
+                )
+                streams = result["streams"][:limit]
+            except Exception as exc:
+                LOGGER.warning(
+                    "Unified search retry failed for %s/%s: %s", media_type, item_id, exc
+                )
         return JSONResponse(
             {"streams": streams},
             headers={"Cache-Control": "no-store"},

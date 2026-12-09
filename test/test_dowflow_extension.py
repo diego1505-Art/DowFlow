@@ -225,3 +225,48 @@ def test_catalog_extra_keeps_the_unknown_catalog_404(tmp_path: Path) -> None:
     client = TestClient(create_app(_settings(db)))
     assert client.get("/catalog/movie/other/search=x.json").status_code == 404
     assert client.get("/catalog/music/dowflow-local-movies/search=x.json").status_code == 404
+
+
+class _FakeSearch:
+    """Records the stream searches the addon route performs."""
+
+    def __init__(self, partial: bool) -> None:
+        self.partial = partial
+        self.calls: list[dict] = []
+
+    async def search(self, media_type: str, item_id: str, *, bypass_cache: bool = False):
+        self.calls.append({"type": media_type, "id": item_id, "bypass": bypass_cache})
+        return {"streams": [], "meta": {"partial": self.partial}}
+
+
+def _client_with_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, partial: bool):
+    monkeypatch.setattr("dowflow_extension.app.EMPTY_STREAM_RETRY_DELAY", 0)
+    db = _db(tmp_path / "dowflow.db", [])
+    client = TestClient(create_app(_settings(db)))
+    fake = _FakeSearch(partial)
+    client.app.state.unified = fake
+    return client, fake
+
+
+def test_stream_retries_once_when_the_search_was_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, fake = _client_with_search(tmp_path, monkeypatch, partial=True)
+
+    response = client.get("/stream/movie/tt1234567.json")
+
+    assert response.status_code == 200
+    assert response.json() == {"streams": []}
+    assert [call["bypass"] for call in fake.calls] == [False, True]
+
+
+def test_stream_answers_at_once_when_no_source_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, fake = _client_with_search(tmp_path, monkeypatch, partial=False)
+
+    response = client.get("/stream/movie/tt1234567.json")
+
+    assert response.status_code == 200
+    assert response.json() == {"streams": []}
+    assert len(fake.calls) == 1

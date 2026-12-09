@@ -21,6 +21,9 @@ import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import launcher
 
 ELECTRON = "electron.exe" if os.name == "nt" else "electron"
+# Sources are older than the package by this margin, unless the test asks for a
+# package older than them.
+_SOURCE_AGE_SECONDS = 10.0
 
 
 def _liner_tree(
@@ -42,9 +45,20 @@ def _liner_tree(
         executable.parent.mkdir(parents=True)
         executable.write_text("", encoding="utf-8")
         now = time.time()
-        for path in (executable, app / "package.json"):
-            stamp = now - package_age if path == executable else now
+        # The file-system clock on Windows is coarse, and a fast disk can give
+        # the freshly written sources the same tick as the package.  The
+        # comparison would then see an equal age and call the package stale.
+        # The sources are stamped well before `now` so the intent is explicit
+        # and the test cannot depend on how fast the disk is.
+        for path in (
+            app / "package.json",
+            app / "dist" / "index.html",
+            app / "dist-electron" / "main.js",
+        ):
+            stamp = now - _SOURCE_AGE_SECONDS
             os.utime(path, (stamp, stamp))
+        stamp = now - package_age
+        os.utime(executable, (stamp, stamp))
     return app
 
 

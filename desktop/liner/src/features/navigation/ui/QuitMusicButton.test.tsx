@@ -64,7 +64,11 @@ describe("QuitMusicButton", () => {
     });
 
     await act(async () => {
-      (container.querySelector('[data-testid="quit-music"]') as HTMLButtonElement).click();
+      (
+        container.querySelector(
+          '[data-testid="quit-music"]',
+        ) as HTMLButtonElement
+      ).click();
     });
 
     expect(close).toHaveBeenCalledTimes(1);

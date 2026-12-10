@@ -59,6 +59,15 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _SEMAPHORE: threading.BoundedSemaphore | None = None
 _SEMAPHORE_LIMIT = 0
 _RECOVERED = False
+# The engine offers up to 6 simultaneous downloads; 8 is a hard ceiling for
+# anything that asks for more later.
+_HARD_MAX_PARALLEL = 8
+# A job paused or canceled while a transfer runs must stop that transfer, not
+# only stop picking new items: a 50-item list looked "paused" while the two
+# transfers in flight kept writing bytes for minutes.
+_STOP_REQUESTS: dict[str, str] = {}
+# (monotonic time, highest parallel requested by an active job).
+_DEMAND_CACHE: tuple[float, int] = (0.0, 0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -169,9 +178,44 @@ def parallel_limit() -> int:
     return max(1, min(cores, wanted))
 
 
+def _requested_parallel() -> int:
+    """Return the highest simultaneous-download count an active job asks for."""
+    global _DEMAND_CACHE
+    now = time.monotonic()
+    cached_at, cached_value = _DEMAND_CACHE
+    if now - cached_at < 0.5:
+        return cached_value
+    value = 0
+    try:
+        with _conn() as connection:
+            row = connection.execute(
+                """SELECT MAX(parallel) AS wanted FROM download_jobs
+                    WHERE state IN ('queued', 'running')"""
+            ).fetchone()
+        value = int((row["wanted"] if row else 0) or 0)
+    except Exception as error:  # pragma: no cover - defensive
+        log.debug("[core] parallel demand unavailable: %s", error)
+    _DEMAND_CACHE = (now, value)
+    return value
+
+
+def effective_parallel() -> int:
+    """Return how many transfers may really run at the same time.
+
+    "Simultaneous downloads" is a request, not a hint: a list that asks for 4
+    runs 4.  The measured line only supplies the default for a job that did
+    not choose a number, so a slow speed sample can no longer silently cap the
+    setting the user picked.
+    """
+    configured = os.environ.get("DOWFLOW_DOWNLOAD_PARALLEL", "").strip()
+    if configured.isdigit() and int(configured) > 0:
+        return min(_HARD_MAX_PARALLEL, int(configured))
+    return max(parallel_limit(), min(_HARD_MAX_PARALLEL, _requested_parallel()))
+
+
 def _semaphore() -> threading.BoundedSemaphore:
     global _SEMAPHORE, _SEMAPHORE_LIMIT
-    limit = parallel_limit()
+    limit = effective_parallel()
     with _LOCK:
         if _SEMAPHORE is None or limit != _SEMAPHORE_LIMIT:
             _SEMAPHORE = threading.BoundedSemaphore(limit)
@@ -507,15 +551,40 @@ def list_jobs(limit: int = 20, *, kind: str | None = None, active_only: bool = F
 #  Control
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _request_stop(job_id: str, reason: str) -> None:
+    """Ask the transfers of a job to stop at their next progress event."""
+    with _LOCK:
+        _STOP_REQUESTS[job_id] = reason
+
+
+def _stop_reason(job_id: str | None) -> str | None:
+    if not job_id:
+        return None
+    return _STOP_REQUESTS.get(job_id)
+
+
+def _clear_stop(job_id: str) -> None:
+    with _LOCK:
+        _STOP_REQUESTS.pop(job_id, None)
+
+
 def pause_job(job_id: str) -> bool:
-    """Stop picking new items.  The transfer already running finishes."""
+    """Stop the job: no new item starts and the running transfers abort.
+
+    Partial files stay on disk, so Resume continues them instead of starting
+    from zero.
+    """
     _ensure_schema()
     with _conn() as connection:
         cursor = connection.execute(
             "UPDATE download_jobs SET state='paused' WHERE id=? AND state IN ('queued','running')",
             (job_id,),
         )
-        return cursor.rowcount > 0
+        changed = cursor.rowcount > 0
+    if changed:
+        _request_stop(job_id, "pause")
+        log.info("[core] job %s paused", job_id)
+    return changed
 
 
 def resume_job(job_id: str) -> bool:
@@ -540,6 +609,7 @@ def resume_job(job_id: str) -> bool:
                 WHERE job_id=? AND state='failed'""",
             (now, job_id),
         )
+    _clear_stop(job_id)
     # Nothing left to run: settle now instead of waiting for the next pass.
     _settle_job(job_id)
     start()
@@ -562,7 +632,10 @@ def cancel_job(job_id: str) -> bool:
                 WHERE job_id=? AND state IN ('queued','running')""",
             (now, job_id),
         )
-        return cursor.rowcount > 0
+        changed = cursor.rowcount > 0
+    if changed:
+        _request_stop(job_id, "cancel")
+    return changed
 
 
 def retry_failed(job_id: str) -> int:
@@ -583,6 +656,7 @@ def retry_failed(job_id: str) -> int:
                 (job_id,),
             )
     if cursor.rowcount:
+        _clear_stop(job_id)
         start()
         _WAKE.set()
     return cursor.rowcount
@@ -615,6 +689,7 @@ def _recover_interrupted() -> None:
         if _RECOVERED:
             return
         _RECOVERED = True
+        _STOP_REQUESTS.clear()
     now = time.time()
     try:
         with _conn() as connection:
@@ -762,23 +837,42 @@ def _dispatch_once() -> bool:
         started = True
 
 
+def _download_cancelled(reason: str) -> BaseException:
+    """Build yt-dlp's own cancel exception, which aborts a transfer at once.
+
+    yt-dlp re-raises ``DownloadCancelled`` from a progress hook instead of
+    retrying it, so Pause stops the bytes that are already moving instead of
+    waiting for a multi-minute transfer to finish.
+    """
+    message = "Paused by the user" if reason == "pause" else "Canceled by the user"
+    try:
+        from yt_dlp.utils import DownloadCancelled
+
+        error: BaseException = DownloadCancelled(message)
+    except Exception:  # pragma: no cover - yt-dlp always ships it
+        error = RuntimeError(message)
+    # The reason travels on the exception: a Resume that clears the job's stop
+    # request before the worker catches it must not turn a pause into a retry.
+    try:
+        setattr(error, "dowflow_stop_reason", reason)
+    except Exception:  # pragma: no cover - built-in exceptions accept it
+        pass
+    return error
+
+
 def _progress_callback(
-    item_id: str, bridge_job_id: str | None = None
+    item_id: str, bridge_job_id: str | None = None, job_id: str | None = None
 ) -> Callable[[dict[str, Any]], None]:
     def hook(data: dict[str, Any]) -> None:
         status = data.get("status")
         if status == "downloading":
-            total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-            done = data.get("downloaded_bytes") or 0
-            percent = 0.0
-            if total:
-                percent = min(99.0, done / total * 100.0)
-            else:
-                raw = str(data.get("_percent_str") or "").replace("%", "").strip()
-                try:
-                    percent = min(99.0, float(raw))
-                except ValueError:
-                    percent = 0.0
+            percent = _progress_percent(data)
+            reason = _stop_reason(job_id)
+            if reason:
+                # Keep where the transfer stopped, so the row shows a real
+                # position instead of falling back to zero.
+                _write_progress(item_id, percent, None, 0.0, force=True)
+                raise _download_cancelled(reason)
             _write_progress(item_id, percent, data.get("speed"), data.get("eta"))
             _mirror(
                 bridge_job_id,
@@ -795,11 +889,26 @@ def _progress_callback(
     return hook
 
 
-def _write_progress(item_id: str, percent: float, speed: Any, eta: Any) -> None:
+def _progress_percent(data: dict[str, Any]) -> float:
+    """Return the percentage carried by one yt-dlp progress event."""
+    total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+    done = data.get("downloaded_bytes") or 0
+    if total:
+        return min(99.0, done / total * 100.0)
+    raw = str(data.get("_percent_str") or "").replace("%", "").strip()
+    try:
+        return min(99.0, float(raw))
+    except ValueError:
+        return 0.0
+
+
+def _write_progress(
+    item_id: str, percent: float, speed: Any, eta: Any, *, force: bool = False
+) -> None:
     now = time.monotonic()
     with _LOCK:
         last = _LAST_PROGRESS_WRITE.get(item_id, 0.0)
-        if percent < 99.0 and now - last < _PROGRESS_WRITE_INTERVAL:
+        if not force and percent < 99.0 and now - last < _PROGRESS_WRITE_INTERVAL:
             return
         _LAST_PROGRESS_WRITE[item_id] = now
     try:
@@ -830,7 +939,9 @@ def _run_item(item: dict[str, Any], semaphore: threading.BoundedSemaphore) -> No
                 "SELECT attempts FROM download_items WHERE id=?", (item_id,)
             ).fetchone()
             attempts = int(row["attempts"] or 0) if row else 0
-        result = runner(item["url"], options, _progress_callback(item_id, bridge))
+        result = runner(
+            item["url"], options, _progress_callback(item_id, bridge, str(item["job_id"]))
+        )
         filepath = str(result.get("filepath") or "")
         relative = str(result.get("relative_path") or "")
         if not filepath and not result.get("skipped"):
@@ -864,7 +975,18 @@ def _run_item(item: dict[str, Any], semaphore: threading.BoundedSemaphore) -> No
         )
     except Exception as error:
         message = _ANSI_ESCAPE.sub("", str(error)).strip() or type(error).__name__
-        if attempts < int(item.get("retries") or 0):
+        reason = getattr(error, "dowflow_stop_reason", None) or _stop_reason(
+            str(item["job_id"])
+        )
+        if reason == "pause":
+            _requeue_paused_item(item_id)
+            log.info("[core] item %s paused; it resumes from its partial file", item_id)
+            _mirror(bridge, status="running", message="Paused")
+        elif reason == "cancel":
+            _finish_item(item_id, state="canceled", error="Canceled by the user")
+            _mirror(bridge, status="failed", message="Canceled by the user")
+            log.info("[core] item %s canceled", item_id)
+        elif attempts < int(item.get("retries") or 0):
             delay = min(_RETRY_MAX_SECONDS, _RETRY_BASE_SECONDS * (2 ** attempts))
             log.warning(
                 "[core] item %s failed (%s); retry %d in %.1fs",
@@ -903,6 +1025,20 @@ def _run_item(item: dict[str, Any], semaphore: threading.BoundedSemaphore) -> No
         # Settlement belongs to the dispatcher (_settle_idle_jobs): calling it
         # here too logged every finished job twice.
         _WAKE.set()
+
+
+def _requeue_paused_item(item_id: str) -> None:
+    """Put a running item back in the queue, keeping its progress and file."""
+    try:
+        with _conn() as connection:
+            connection.execute(
+                """UPDATE download_items
+                      SET state='queued', speed=NULL, eta=0, updated_at=?
+                    WHERE id=? AND state='running'""",
+                (time.time(), item_id),
+            )
+    except Exception as error:  # pragma: no cover - defensive
+        log.warning("[core] unable to requeue item %s: %s", item_id, error)
 
 
 def _finish_item(
@@ -982,6 +1118,7 @@ def _settle_job(job_id: str) -> None:
     # to the kind-aware runner, which is what a restarted process uses too.
     with _LOCK:
         _RUNNERS.pop(job_id, None)
+        _STOP_REQUESTS.pop(job_id, None)
 
 
 def _runner_for(item: dict[str, Any]) -> Callable[..., dict[str, Any]]:
@@ -1029,6 +1166,9 @@ def _default_runner(url: str, options: dict[str, Any], progress) -> dict[str, An
         write_subtitles=bool(options.get("write_subtitles")),
         adaptive_quality=bool(options.get("adaptive_quality", True)),
         ratelimit=options.get("ratelimit") or None,
+        # A queue item must obey Pause: no external downloader, because aria2c
+        # reports no progress and can therefore never be interrupted.
+        interruptible=True,
         progress_hook=progress,
     )
 
@@ -1054,6 +1194,7 @@ def shutdown() -> None:
 __all__ = [
     "MAX_ITEMS_PER_JOB",
     "cancel_job",
+    "effective_parallel",
     "enqueue",
     "item_thumbnail",
     "item_title_hint",

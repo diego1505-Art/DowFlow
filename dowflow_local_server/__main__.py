@@ -180,6 +180,25 @@ def configure_shutdown(application, server) -> None:
     application.state.request_shutdown = request_shutdown
 
 
+def quiet_client_disconnects(loop) -> None:
+    """Stop Windows from printing a traceback when a browser drops a stream.
+
+    Seeking, switching video or closing the page aborts an HTTP body in
+    flight.  asyncio's Proactor loop then reports WinError 10054 as an error,
+    which is a normal client disconnect and not a DowFlow failure.  Any other
+    error keeps the default handler.
+    """
+    previous = loop.get_exception_handler()
+
+    def handler(active_loop, context):
+        error = context.get("exception")
+        if isinstance(error, (ConnectionResetError, ConnectionAbortedError)):
+            return
+        (previous or active_loop.default_exception_handler)(context)
+
+    loop.set_exception_handler(handler)
+
+
 def run(host: str | None = None, port: int | None = None) -> None:
     _ensure_wsgi_bridge()
     # A frozen central server is the process that serves /video and reports
@@ -237,7 +256,14 @@ def run(host: str | None = None, port: int | None = None) -> None:
         # hard bound; the proxy normally closes the upstream reader earlier.
         timeout_graceful_shutdown=max(1, int(SHUTDOWN_TIMEOUT_SECONDS)),
     )
-    server = uvicorn.Server(config)
+    class LocalServer(uvicorn.Server):
+        """uvicorn server with a console free of client-disconnect traces."""
+
+        async def serve(self, sockets=None):
+            quiet_client_disconnects(asyncio.get_running_loop())
+            await super().serve(sockets=sockets)
+
+    server = LocalServer(config)
     # The Electron-owned server is stopped through an authenticated request so
     # uvicorn can run its lifespan shutdown and the ServiceRegistry can stop
     # only the engines it started.

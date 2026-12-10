@@ -85,6 +85,36 @@ DETAIL = {
 }
 
 
+DONE_DETAIL = {
+    **SUMMARY,
+    "state": "done",
+    "counts": {**SUMMARY["counts"], "done": 2, "running": 0, "queued": 0, "pending": 0},
+    "progress": 100.0,
+    "items": [
+        {
+            "id": "d1",
+            "position": 1,
+            "url": "https://example.test/one",
+            "title": "First video",
+            "state": "done",
+            "progress": 100,
+            "relative_path": "one.mp4",
+            "media_url": "/media/one.mp4",
+        },
+        {
+            "id": "d2",
+            "position": 2,
+            "url": "https://example.test/two",
+            "title": "Second video",
+            "state": "done",
+            "progress": 100,
+            "relative_path": "two.mp4",
+            "media_url": "/media/two.mp4",
+        },
+    ],
+}
+
+
 def _render_page() -> str:
     import app as app_module
 
@@ -137,16 +167,19 @@ class DownloadPlaylistUiTests(unittest.TestCase):
         cls.server.server_close()
         cls._temporary_cleanup = cls.temporary.cleanup()
 
-    def _route(self, page) -> None:
+    def _route(self, page, detail=None, jobs=None) -> None:
+        settled = detail or DETAIL
+        listed = jobs if jobs is not None else []
+
         def handler(route):
             request = route.request
             url = request.url
             if "/api/download-queue" in url and request.method == "POST":
                 body = {"success": True, "job": SUMMARY}
             elif "/api/download-queue/" in url:
-                body = {"success": True, "job": DETAIL}
+                body = {"success": True, "job": settled}
             elif "/api/download-queue" in url:
-                body = {"success": True, "jobs": [], "parallel": 2}
+                body = {"success": True, "jobs": listed, "parallel": 2}
             elif "/api/download-folder" in url:
                 body = {"path": "C:/downloads"}
             elif "/check-ffmpeg" in url:
@@ -210,6 +243,78 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 self.assertIn("1/3 downloaded", page.inner_text("#queueSummary"))
                 self.assertEqual(page.inner_text("#queueTitle"), "3 URL(s)")
                 self.assertFalse(errors, f"console errors: {errors}")
+            finally:
+                browser.close()
+
+    def test_the_last_finished_list_is_restored_after_a_reload(self):
+        """A reload keeps the playlist the user just downloaded.
+
+        Restoring only an active job lost a finished list on refresh, so the
+        chain could not be replayed without downloading again.
+        """
+        summary = {key: value for key, value in DONE_DETAIL.items() if key != "items"}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(page, detail=DONE_DETAIL, jobs=[summary])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 2", timeout=8000
+                )
+                # A finished list comes back as its compact bar, not on top of
+                # the page, and it does not take the player over.
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIn("2/3 downloaded", page.inner_text("#queueSummary"))
+                self.assertEqual(page.eval_on_selector("#videoPlayer", "el => el.src"), "")
+
+                page.click("#queueBanner")
+                self.assertIsNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertEqual(
+                    page.eval_on_selector_all(".queue-row.done", "rows => rows.length"), 2
+                )
+            finally:
+                browser.close()
+
+    def test_a_finished_item_starts_the_next_one_when_it_ends(self):
+        """The list plays like a YouTube playlist.
+
+        Clicking a downloaded row starts it, and the end of that file loads the
+        next downloaded item with playback on.
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--autoplay-policy=no-user-gesture-required"]
+            )
+            try:
+                page = browser.new_page()
+                self._route(page, detail=DONE_DETAIL)
+                page.goto(self.base_url, wait_until="load")
+
+                page.click("#openBatchBtn")
+                page.fill(
+                    "#batchUrls", "https://example.test/one\nhttps://example.test/two"
+                )
+                page.click("#startBatchBtn")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 2",
+                    timeout=8000,
+                )
+                # The list is on the page now, so the URL window closes.
+                self.assertNotIn("visible", page.get_attribute("#batchModal", "class") or "")
+
+                page.click(".queue-row.done")
+                page.wait_for_timeout(300)
+                first = page.eval_on_selector("#videoPlayer", "el => el.src")
+                self.assertIn("one.mp4", first)
+
+                page.eval_on_selector(
+                    "#videoPlayer", "el => el.dispatchEvent(new Event('ended'))"
+                )
+                page.wait_for_timeout(400)
+                second = page.eval_on_selector("#videoPlayer", "el => el.src")
+                self.assertIn("two.mp4", second)
             finally:
                 browser.close()
 

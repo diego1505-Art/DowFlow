@@ -395,12 +395,17 @@ class DownloadStabilityTests(unittest.TestCase):
 
         options = FakeYoutubeDL.instances[-1].options
         self.assertEqual(options["format_sort"], ["res:720"])
-        self.assertEqual(options["external_downloader"], "aria2c")
-        self.assertIn("--split=16", options["external_downloader_args"])
+        # A slow link keeps the native downloader: aria2c reports no progress
+        # at all, and the connection tier caps both techniques at two sockets.
+        # Native fragments are as fast and keep the queue row, the ETA and
+        # Pause alive for the minutes the transfer takes.
+        self.assertNotIn("external_downloader", options)
+        self.assertNotIn("external_downloader_args", options)
+        self.assertEqual(options["concurrent_fragment_downloads"], 16)
         self.assertEqual(result["quality_used"], "720p")
         self.assertTrue(result["quality_changed"])
         self.assertIn("3.5 Mbps", result["adaptive_note"])
-        self.assertIn("Fast mode", result["adaptive_note"])
+        self.assertNotIn("Fast mode", result["adaptive_note"])
 
     def test_youtube_live_keeps_native_downloader(self):
         # /live/ uses HLS, which aria2c cannot download.  It must not claim
@@ -513,8 +518,8 @@ class DownloadStabilityTests(unittest.TestCase):
         self.assertEqual(job["quality_from"], "best")
         self.assertEqual(job["quality_to"], "720p")
         self.assertEqual(job["quality_used"], "720p")
-        self.assertIn("Fast mode", job["adaptive_note"])
-        self.assertIn("Fast mode", job["message"])
+        self.assertIn("3.5 Mbps", job["adaptive_note"])
+        self.assertIn("3.5 Mbps", job["message"])
 
     def test_adaptive_quality_updates_job_fields(self):
         import jobs

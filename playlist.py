@@ -321,25 +321,38 @@ _SPEED_TEST_URLS = (
 
 
 def _measure_network_speed_mbps(url: str | None = None, timeout_seconds: float = 8.0) -> float:
-    """Measure real network speed (about 5 MB) to select an appropriate quality."""
+    """Measure real network speed (about 5 MB) to select an appropriate quality.
+
+    Two different endpoints can differ by a factor of three on the same line:
+    one throttled CDN measured 1.27 Mbps on a link that sustained about
+    4 Mbps, and that single sample then capped both the quality and the number
+    of simultaneous downloads.  Therefore keep the best of two samples.
+    """
     candidates = (url,) if url else _SPEED_TEST_URLS
-    deadline = time.monotonic() + 10.0
+    deadline = time.monotonic() + 15.0
+    best = 0.0
+    samples = 0
     for candidate in candidates:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
             start = time.time()
             with urlopen(candidate, timeout=min(timeout_seconds, remaining)) as resp:
                 # Read a representative sample (5 MB) to avoid misleading results
                 # from small files such as favicons that do not reflect bandwidth.
                 chunk = resp.read(5 * 1024 * 1024)
                 elapsed = max(time.time() - start, 0.001)
-            if chunk:
-                return (len(chunk) * 8.0 / (elapsed * 1000000.0))
         except Exception:
             continue
-    return 0.0
+        if not chunk:
+            continue
+        samples += 1
+        best = max(best, len(chunk) * 8.0 / (elapsed * 1000000.0))
+        # A fast sample already proves the link; a slow one gets a second try.
+        if best >= 20.0 or samples >= 2:
+            break
+    return best
 
 
 # ── Parallel connection tier (refined at startup) ────────────────────────────
@@ -756,6 +769,7 @@ def download_media(
     progress_hook=None,
     adaptive_quality: bool = True,
     ratelimit: int | str | None = None,
+    interruptible: bool = False,
 ) -> dict[str, Any]:
     """
         Single entry point:
@@ -768,6 +782,9 @@ def download_media(
             audio_format   : key in AUDIO_OUTPUT_FORMATS (best/mp3/mp3_320/flac/wav/...)
             language       : ISO language code (vf/vo/fr/en/es/...) or None for automatic detection
             write_subtitles: bool; download subtitles when available
+            interruptible  : bool; True keeps the native downloader so a queue
+                             item can be paused mid-transfer (aria2c reports no
+                             progress and therefore cannot be stopped)
 
         Every file is written directly into ``output_path``: there is no
         per-domain, per-artist or per-album subfolder.
@@ -872,8 +889,20 @@ def download_media(
                 adaptive_quality=adaptive_quality,
                 download_id=dl_id,
                 ratelimit=ratelimit,
+                interruptible=interruptible,
             )
         except Exception as e:
+            if _is_cancelled_error(e):
+                # The user paused or canceled: keep the partial file, and do
+                # not record the interruption as a failed download.
+                download_finish(
+                    dl_id,
+                    "skipped",
+                    extractor_type=extractor_used,
+                    player_name=player_used,
+                    error_message="paused by user",
+                )
+                raise
             try:
                 from yt_dlp.utils import ExtractorError, UnsupportedError
                 is_unsupported = isinstance(e, (UnsupportedError, ExtractorError))
@@ -1037,6 +1066,72 @@ def _flush_download_logs() -> None:
             pass
 
 
+class _YtdlpQuietLogger:
+    """Route yt-dlp's own output through DowFlow's logger.
+
+    Without a logger object, yt-dlp writes straight to stderr, and its EJS
+    version notice ("Challenge solver lib script version 0.8.0 is not
+    supported") printed twice for every item.  The notice is harmless (yt-dlp
+    falls back to its bundled solver), so it is logged once at debug level;
+    every real warning keeps its level.
+    """
+
+    _NOISE = ("challenge solver", "is not supported (source:", "jsc:")
+
+    def __init__(self) -> None:
+        self._seen_noise: set[str] = set()
+
+    @classmethod
+    def _is_noise(cls, message: str) -> bool:
+        lowered = message.lower()
+        return any(token in lowered for token in cls._NOISE)
+
+    def _note_noise(self, message: str) -> None:
+        key = message.split(" supported version")[0]
+        if key in self._seen_noise:
+            return
+        self._seen_noise.add(key)
+        log.debug("[yt-dlp] %s", message)
+
+    def debug(self, message: str) -> None:
+        text = str(message)
+        if self._is_noise(text):
+            self._note_noise(text)
+            return
+        if text.startswith("[debug] "):
+            return
+        log.debug("[yt-dlp] %s", text)
+
+    def info(self, message: str) -> None:
+        self.debug(message)
+
+    def warning(self, message: str) -> None:
+        text = str(message)
+        if self._is_noise(text):
+            self._note_noise(text)
+            return
+        log.warning("[yt-dlp] %s", text)
+
+    def error(self, message: str) -> None:
+        text = str(message)
+        if self._is_noise(text):
+            self._note_noise(text)
+            return
+        log.error("[yt-dlp] %s", text)
+
+
+_YTDLP_LOGGER = _YtdlpQuietLogger()
+
+
+def _is_cancelled_error(error: BaseException) -> bool:
+    """True when yt-dlp stopped because a progress hook asked it to."""
+    try:
+        from yt_dlp.utils import DownloadCancelled
+    except Exception:  # pragma: no cover - yt-dlp always ships it
+        return False
+    return isinstance(error, DownloadCancelled)
+
+
 def _make_download_progress_log_hook() -> Callable[[dict[str, Any]], None]:
     last_logged_at = 0.0
     last_percent = -1.0
@@ -1099,6 +1194,7 @@ def _ydlp_download(
     adaptive_quality: bool = True,
     download_id: int | None = None,
     ratelimit: int | str | None = None,
+    interruptible: bool = False,
 ) -> dict[str, Any]:
     """Internal yt-dlp download implementation (extended version).
 
@@ -1143,11 +1239,18 @@ def _ydlp_download(
     # "Fast mode" must not be displayed when it is not actually used.
     is_youtube = _is_youtube_url(url)
     is_youtube_live = _is_youtube_live_url(url)
-    use_turbo = bool(aria2c_path) and download_type == "video" and (
+    # aria2c never reports bytes (no summary, no readout), so its row stays at
+    # "STARTING" for the whole transfer.  On a slow link that wait is minutes.
+    # The connection tier already caps turbo at two sockets there, so the
+    # native downloader is as fast and keeps progress, speed, remaining time and
+    # Pause alive.  Fast links and direct files keep the turbo path.
+    slow_link = 0 < measured_speed < _SLOW_LINK_MBPS
+    use_turbo = bool(aria2c_path) and download_type == "video" and not interruptible and (
         strategy.name == "yt-dlp-mono"
         or (
             is_youtube
             and not is_youtube_live
+            and not slow_link
             and (not monitor_adaptive or start_quality != quality)
         )
     )
@@ -1190,6 +1293,9 @@ def _ydlp_download(
             "socket_timeout": 30,
             "http_chunk_size": 10485760,
             "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            # yt-dlp writes to stderr without a logger object; route it through
+            # DowFlow so its notices stop flooding the console.
+            "logger": _YTDLP_LOGGER,
         }
         opts.update(strategy_options)
         if proxy_url:
@@ -1389,6 +1495,10 @@ def _ydlp_download(
         }
     except Exception as e:
         cookie_error = _friendly_cookie_error(e)
+        if _is_cancelled_error(e):
+            # A pause or a cancel: not a failure, and not worth an error trace.
+            log.info("[pause] Transfer stopped by the user.")
+            raise
         if cookie_error:
             log.error("[cookies] %s", cookie_error)
             raise RuntimeError(cookie_error) from None

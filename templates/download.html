@@ -1008,6 +1008,11 @@
             transition: width 260ms ease;
         }
 
+        .queue-bar i.indeterminate {
+            width: 35% !important;
+            animation: progress-sweep 1.15s ease-in-out infinite alternate;
+        }
+
         .queue-state {
             display: flex;
             flex-direction: column;
@@ -1076,6 +1081,55 @@
             font-size: 0.8rem;
             font-weight: 700;
             color: #ffd7c2;
+        }
+
+        /* The list lives on the page, not inside the URL window: a 50-item
+           download has to stay visible while the user keeps browsing. */
+        .queue-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin: 18px 34px 0;
+            padding: 14px;
+            border-radius: 22px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(0, 0, 0, 0.3);
+        }
+
+        .queue-panel[hidden] {
+            display: none;
+        }
+
+        .queue-close {
+            width: 38px;
+            min-width: 38px;
+            height: 38px;
+            padding: 0;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.06);
+            color: rgba(255, 255, 255, 0.85);
+            font-size: 1.2rem;
+            line-height: 1;
+            cursor: pointer;
+            transition: background 160ms ease, border-color 160ms ease;
+        }
+
+        .queue-close:hover {
+            background: rgba(255, 70, 70, 0.24);
+            border-color: rgba(255, 70, 70, 0.55);
+            color: #fff;
+        }
+
+        /* A running row must look alive even while a fast engine sends no
+           bytes: the bar pulses instead of sitting empty. */
+        .queue-row.running .queue-bar i {
+            animation: queue-pulse 1.3s ease-in-out infinite;
+        }
+
+        @keyframes queue-pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
         }
 
         .engine-block {
@@ -1454,6 +1508,10 @@
                 padding-right: 18px;
             }
 
+            .queue-panel {
+                margin: 12px 14px 0;
+            }
+
             .topbar {
                 flex-direction: column;
                 align-items: flex-start;
@@ -1490,6 +1548,22 @@
                     </div>
                 </div>
             </header>
+
+            <section class="queue-panel" id="queuePanel" aria-label="Download list" hidden>
+                <div class="queue-head" id="queueHead">
+                    <span class="queue-summary">
+                        <strong id="queueTitle">Download list</strong>
+                        <span id="queueSummary">Waiting for the first item…</span>
+                    </span>
+                    <div class="queue-head-actions">
+                        <button class="btn btn-secondary" type="button" id="queuePauseBtn" title="Stop the transfers in progress and the items not started yet. Resume continues them where they stopped.">Pause</button>
+                        <button class="btn btn-secondary" type="button" id="queueRetryBtn" hidden>Retry failed</button>
+                        <button class="btn btn-secondary" type="button" id="queueAddUrlsBtn">Add URLs</button>
+                        <button class="queue-close" type="button" id="queueCollapseBtn" aria-label="Hide the download list" title="Hide the list. It keeps downloading.">×</button>
+                    </div>
+                </div>
+                <div class="queue-playlist" id="queuePlaylist" aria-live="polite" hidden></div>
+            </section>
 
             <button class="queue-banner" type="button" id="queueBanner" hidden>
                 <strong id="queueBannerTitle">Download list</strong>
@@ -1697,6 +1771,7 @@
                             <div class="control-row">
                                 <strong>Actions</strong>
                                 <button class="pill-toggle" type="button" id="loopToggle">Loop off</button>
+                                <button class="pill-toggle active" type="button" id="autoplayToggle" title="Start the next downloaded item of the list when this one ends.">Autoplay on</button>
                                 <button class="pill-toggle" type="button" id="playPauseToggle">Play</button>
                                 <button class="pill-toggle" type="button" id="resetSpeed">x1</button>
                                 <button class="pill-toggle" type="button" id="subtitleToggle" style="display:none">CC off</button>
@@ -1766,19 +1841,10 @@ https://example.com/video..."
                         </div>
                     </div>
 
-                    <div class="queue-head" id="queueHead" hidden>
-                        <span class="queue-summary">
-                            <strong id="queueTitle">Download list</strong>
-                            <span id="queueSummary">Waiting for the first item…</span>
-                        </span>
-                        <div class="queue-head-actions">
-                            <button class="btn btn-secondary" type="button" id="queuePauseBtn" title="The transfer in progress finishes; no new item starts.">Pause</button>
-                            <button class="btn btn-secondary" type="button" id="queueRetryBtn">Retry failed</button>
-                            <button class="btn btn-secondary" type="button" id="queueLeaveBtn">Continue in background</button>
-                        </div>
-                    </div>
-
-                    <div class="queue-playlist" id="queuePlaylist" aria-live="polite" hidden></div>
+                    <p class="engine-hint" id="batchQueueHint">
+                        Every item appears in the download list on the page. The list keeps
+                        downloading when you close this window.
+                    </p>
 
                     <div class="batch-results" id="batchResults" aria-live="polite"></div>
                 </div>
@@ -1812,9 +1878,9 @@ https://example.com/video..."
                             <input type="checkbox" id="engineStartPaused">
                         </label>
                         <span class="engine-hint">
-                            Shared by Video and Music. The measured line caps how many run
-                            at once, and the list keeps downloading on the server after
-                            you close this window.
+                            Shared by Video and Music. This many items download at the same
+                            time, and the list keeps downloading on the server after you
+                            close this window.
                         </span>
                     </div>
 
@@ -1890,9 +1956,12 @@ https://example.com/video..."
         const queueTitle = document.getElementById("queueTitle");
         const queueSummary = document.getElementById("queueSummary");
         const queuePlaylist = document.getElementById("queuePlaylist");
+        const queuePanel = document.getElementById("queuePanel");
         const queuePauseBtn = document.getElementById("queuePauseBtn");
         const queueRetryBtn = document.getElementById("queueRetryBtn");
-        const queueLeaveBtn = document.getElementById("queueLeaveBtn");
+        const queueCollapseBtn = document.getElementById("queueCollapseBtn");
+        const queueAddUrlsBtn = document.getElementById("queueAddUrlsBtn");
+        const autoplayToggle = document.getElementById("autoplayToggle");
         const engineParallel = document.getElementById("engineParallel");
         const engineRetries = document.getElementById("engineRetries");
         const engineRateLimit = document.getElementById("engineRateLimit");
@@ -2165,9 +2234,6 @@ https://example.com/video..."
             batchModal.setAttribute("aria-hidden", visible ? "false" : "true");
             if (visible) {
                 batchUrls.focus();
-                queueBanner.hidden = true;
-            } else if (queueState.job) {
-                updateQueueBanner(queueState.detail || queueState.job);
             }
         }
 
@@ -2431,6 +2497,61 @@ https://example.com/video..."
         // ── Download queue: playlist view, background run, resume ────────
         const queueState = { job: null, detail: null, timer: null, busy: false, failures: 0 };
         const ENGINE_STORAGE_KEY = "dowflow.downloadEngine";
+        const QUEUE_COLLAPSED_KEY = "dowflow.queueCollapsed";
+        const AUTOPLAY_KEY = "dowflow.autoplayNext";
+        let queueCollapsed = false;
+        let autoplayNext = true;
+        // Which queue item the player holds, so "ended" can play the next one.
+        let currentQueuePlayback = null;
+        try {
+            queueCollapsed = localStorage.getItem(QUEUE_COLLAPSED_KEY) === "1";
+            autoplayNext = localStorage.getItem(AUTOPLAY_KEY) !== "0";
+        } catch (error) {
+            // Private mode: keep the defaults for this session only.
+        }
+
+        // The list is either expanded on the page or reduced to its bar.
+        function setQueueCollapsed(collapsed) {
+            queueCollapsed = Boolean(collapsed);
+            try {
+                localStorage.setItem(QUEUE_COLLAPSED_KEY, queueCollapsed ? "1" : "0");
+            } catch (error) {
+                // Private mode: nothing to persist.
+            }
+            syncQueueVisibility();
+        }
+
+        function syncQueueVisibility() {
+            const hasJob = Boolean(queueState.job);
+            queuePanel.hidden = !hasJob || queueCollapsed;
+            queueBanner.hidden = !hasJob || !queueCollapsed;
+            if (!hasJob) {
+                return;
+            }
+            updateQueueBanner(queueState.detail || queueState.job);
+        }
+
+        function syncAutoplayButton() {
+            autoplayToggle.classList.toggle("active", autoplayNext);
+            autoplayToggle.textContent = autoplayNext ? "Autoplay on" : "Autoplay off";
+        }
+
+        autoplayToggle.addEventListener("click", () => {
+            autoplayNext = !autoplayNext;
+            try {
+                localStorage.setItem(AUTOPLAY_KEY, autoplayNext ? "1" : "0");
+            } catch (error) {
+                // Private mode: nothing to persist.
+            }
+            syncAutoplayButton();
+            updateStatus(
+                autoplayNext
+                    ? "Autoplay on: the next item of the list starts when this one ends."
+                    : "Autoplay off.",
+                "info"
+            );
+        });
+        syncAutoplayButton();
 
         function readEngineOptions() {
             const defaults = { parallel: 2, retries: 2, ratelimit: 0, start_paused: false };
@@ -2560,7 +2681,11 @@ https://example.com/video..."
             const percent = item.state === "done" || item.state === "skipped"
                 ? 100
                 : Math.max(0, Math.min(99, item.progress || 0));
-            row.querySelector(".queue-bar i").style.width = `${percent}%`;
+            const itemBar = row.querySelector(".queue-bar i");
+            // A fast engine sends no bytes for a while: sweep the bar so the row
+            // still shows that work is happening.
+            itemBar.classList.toggle("indeterminate", item.state === "running" && percent < 1);
+            itemBar.style.width = `${percent}%`;
 
             const badge = row.querySelector(".queue-state");
             badge.className = `queue-state ${item.state || "queued"}`;
@@ -2568,15 +2693,71 @@ https://example.com/video..."
             return row;
         }
 
-        function playQueuedItem(item) {
+        // Clicking a finished row plays it, like YouTube; the caller can load
+        // without starting (the end-of-list fill does).
+        function playQueuedItem(item, autoPlay = true) {
             const extension = (item.relative_path || "").split(".").pop().toLowerCase();
             if (!PREVIEWABLE_EXTENSIONS.has(extension)) {
                 updateStatus(`${item.relative_path || item.title} is saved but cannot play in the browser.`, "info");
                 return;
             }
+            if (queueState.job) {
+                currentQueuePlayback = { jobId: queueState.job.id, itemId: item.id };
+            }
             setBatchModalVisible(false);
             loadVideo(item.media_url, item.title, "URL", item.url);
+            if (autoPlay) {
+                const started = videoPlayer.play();
+                if (started && typeof started.catch === "function") {
+                    started.catch(() => {
+                        // The browser refused to autoplay without a click.
+                        updateStatus("Press Play to start the next item.", "info");
+                    });
+                }
+            }
         }
+
+        function queueItemsInOrder() {
+            const detail = queueState.detail || queueState.job;
+            if (!detail || !Array.isArray(detail.items)) {
+                return [];
+            }
+            return detail.items.slice().sort((left, right) => (left.position || 0) - (right.position || 0));
+        }
+
+        function nextPlayableItem() {
+            const items = queueItemsInOrder();
+            if (!items.length) {
+                return null;
+            }
+            let start = 0;
+            if (currentQueuePlayback && queueState.job && currentQueuePlayback.jobId === queueState.job.id) {
+                const index = items.findIndex((item) => item.id === currentQueuePlayback.itemId);
+                if (index >= 0) {
+                    start = index + 1;
+                }
+            }
+            for (let index = start; index < items.length; index += 1) {
+                const item = items[index];
+                if (item.state === "done" && item.media_url && dataPlayable(item)) {
+                    return item;
+                }
+            }
+            return null;
+        }
+
+        // Like YouTube: when one file ends, the next downloaded one starts.
+        videoPlayer.addEventListener("ended", () => {
+            if (!autoplayNext) {
+                return;
+            }
+            const next = nextPlayableItem();
+            if (next) {
+                playQueuedItem(next, true);
+            } else if (queueState.job) {
+                updateStatus("End of the download list.", "info");
+            }
+        });
 
         function renderQueue(job) {
             if (!job) {
@@ -2615,24 +2796,19 @@ https://example.com/video..."
 
             queuePauseBtn.textContent = job.state === "paused" ? "Resume" : "Pause";
             queuePauseBtn.title = job.state === "paused"
-                ? "Continue the queued items."
-                : "The transfer in progress finishes; no new item starts.";
+                ? "Continue from the partial files."
+                : "Stop the transfers in progress and the items not started yet.";
             queueRetryBtn.hidden = !Number(counts.failed || 0);
+            queuePauseBtn.hidden = ["done", "failed", "partial", "canceled"].includes(job.state);
             setProgress(job.progress || 0, job.state === "queued");
-            if (batchModal.classList.contains("visible")) {
-                queueBanner.hidden = true;
-            } else {
-                updateQueueBanner(job);
-            }
+            syncQueueVisibility();
         }
 
         function updateQueueBanner(job) {
             if (!job) {
-                queueBanner.hidden = true;
                 return;
             }
             const counts = job.counts || {};
-            queueBanner.hidden = false;
             queueBannerTitle.textContent = job.label || "Download list";
             queueBannerText.textContent = `${counts.done || 0}/${counts.total || 0} downloaded · ${counts.running || 0} running${counts.failed ? ` · ${counts.failed} failed` : ""}`;
             queueBannerFill.style.width = `${job.progress || 0}%`;
@@ -2662,7 +2838,7 @@ https://example.com/video..."
                 if (response.status === 404) {
                     stopQueuePolling();
                     queueState.job = null;
-                    queueBanner.hidden = true;
+                    syncQueueVisibility();
                     return;
                 }
                 if (!response.ok || !data.success) {
@@ -2702,12 +2878,12 @@ https://example.com/video..."
             if (job.state === "canceled") {
                 updateStatus(`List stopped: ${counts.done || 0} file(s) kept.`, "info");
             }
-            // Never take the player over while the playlist is in front of the
-            // user, and never after a cancel: a finished row is clickable.
-            const firstDone = (job.items || []).find((item) => item.state === "done" && item.media_url);
-            const modalVisible = batchModal.classList.contains("visible");
-            if (firstDone && !modalVisible && job.state !== "canceled" && dataPlayable(firstDone)) {
-                loadVideo(firstDone.media_url, firstDone.title, "URL", firstDone.url);
+            // Only fill an empty player. Whatever the user is watching stays:
+            // the end of a list must not interrupt it or reset the chain to
+            // item 1. A finished row stays clickable either way.
+            const firstDone = (job.items || []).find((item) => item.state === "done" && dataPlayable(item));
+            if (firstDone && autoplayNext && !videoPlayer.src && job.state !== "canceled") {
+                playQueuedItem(firstDone, false);
             }
         }
 
@@ -2748,8 +2924,6 @@ https://example.com/video..."
             downloadBtn.disabled = true;
             batchResults.innerHTML = "";
             batchResults.classList.remove("visible");
-            queuePlaylist.hidden = true;
-            queueHead.hidden = true;
             showProgress();
             setProgress(0);
             updateStatus(`Queuing ${urls.length} URL(s)…`, "loading");
@@ -2783,8 +2957,14 @@ https://example.com/video..."
                 }
                 queueState.job = data.job;
                 queueState.detail = null;
+                setQueueCollapsed(false);
                 renderQueue(data.job);
+                // Show the list on the page instead of behind this window.
+                setBatchModalVisible(false);
                 startQueuePolling();
+                if (typeof queuePanel.scrollIntoView === "function") {
+                    queuePanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }
                 updateStatus(
                     data.job.state === "paused"
                         ? `List queued (${urls.length}) — press Resume to start.`
@@ -2802,45 +2982,48 @@ https://example.com/video..."
 
         async function restoreQueue() {
             try {
-                const response = await fetch("/api/download-queue?active=1&limit=1");
+                // The latest list, running or finished: a reload must not lose
+                // the playlist the user just downloaded.
+                const response = await fetch("/api/download-queue?limit=1");
                 const data = await response.json();
                 const job = (data.jobs || [])[0];
                 if (!job) {
                     return;
                 }
                 queueState.job = job;
-                updateQueueBanner(job);
-                startQueuePolling();
-                updateStatus("A download list is still running in the background.", "loading");
+                if (["queued", "running", "paused"].includes(job.state)) {
+                    syncQueueVisibility();
+                    startQueuePolling();
+                    updateStatus("A download list is still running in the background.", "loading");
+                    return;
+                }
+                // A finished list stays available, reduced to its bar so it
+                // does not push the page down; opening it switches nothing on
+                // in the player.
+                const detailResponse = await fetch(`/api/download-queue/${job.id}`);
+                const detailData = await detailResponse.json();
+                if (detailData.success && detailData.job) {
+                    queueState.detail = detailData.job;
+                    queueCollapsed = true;
+                    renderQueue(detailData.job);
+                } else {
+                    syncQueueVisibility();
+                }
             } catch (error) {
                 // No saved queue: nothing to restore.
             }
         }
 
-        function openQueueFromBanner() {
-            setBatchModalVisible(true);
-            if (queueState.detail) {
-                renderQueue(queueState.detail);
-            } else if (queueState.job) {
-                renderQueue(queueState.job);
-            }
-            startQueuePolling();
-        }
-
-        queueBanner.addEventListener("click", openQueueFromBanner);
+        queueBanner.addEventListener("click", () => setQueueCollapsed(false));
+        queueCollapseBtn.addEventListener("click", () => setQueueCollapsed(true));
+        queueAddUrlsBtn.addEventListener("click", () => setBatchModalVisible(true));
         queuePauseBtn.addEventListener("click", () => {
             const state = queueState.detail ? queueState.detail.state : queueState.job ? queueState.job.state : "";
             queueAction(state === "paused" ? "resume" : "pause");
         });
         queueRetryBtn.addEventListener("click", () => queueAction("retry"));
-        queueLeaveBtn.addEventListener("click", () => {
-            setBatchModalVisible(false);
-            if (queueState.job) {
-                updateQueueBanner(queueState.detail || queueState.job);
-                updateStatus("Downloading in the background — this window can be closed.", "loading");
-            }
-        });
         syncEngineInputs();
+        syncQueueVisibility();
         void restoreQueue();
 
         // Progress bar
@@ -3110,6 +3293,7 @@ https://example.com/video..."
             }
 
             currentLocalObjectUrl = URL.createObjectURL(file);
+            currentQueuePlayback = null;
             loadVideo(currentLocalObjectUrl, file.name, "LOCAL", file.name);
             return {
                 success: true,
@@ -3126,6 +3310,7 @@ https://example.com/video..."
         downloadedVideoSelect.addEventListener("change", () => {
             const video = downloadedVideos[Number(downloadedVideoSelect.value)];
             if (video) {
+                currentQueuePlayback = null;
                 loadVideo(video.file_url, video.filename, "LOCAL", video.relative_path);
             }
         });
@@ -3254,6 +3439,7 @@ https://example.com/video..."
 
                     if (!hasLocalFile && data.file_url && data.previewable !== false) {
                         setTimeout(() => {
+                            currentQueuePlayback = null;
                             loadVideo(
                                 data.file_url,
                                 data.filename,

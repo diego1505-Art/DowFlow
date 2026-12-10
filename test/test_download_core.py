@@ -147,6 +147,52 @@ class DownloadCoreTestCase(unittest.TestCase):
             "https://example.test/b",
         ])
 
+    def test_pause_aborts_the_running_transfer_and_keeps_its_position(self):
+        """Pause must stop the bytes that are moving, not only the next item.
+
+        A 50-item list looked paused while the transfers in flight kept writing
+        for minutes; the item now returns to the queue with its position.
+        """
+
+        def slow_runner(url, options, progress):
+            for step in range(1, 401):
+                progress(
+                    {
+                        "status": "downloading",
+                        "downloaded_bytes": step,
+                        "total_bytes": 400,
+                    }
+                )
+                time.sleep(0.01)
+            return {
+                "filepath": str(Path(self._temporary.name) / "slow.mp4"),
+                "relative_path": "slow.mp4",
+            }
+
+        job = download_core.enqueue(
+            ["https://example.test/slow"], options={"parallel": 1}, runner=slow_runner
+        )
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_detail(job["id"])["counts"]["running"] == 1
+            )
+        )
+
+        self.assertTrue(download_core.pause_job(job["id"]))
+        stopped = self.wait_for(
+            lambda: download_core.job_detail(job["id"])["counts"]["running"] == 0,
+            timeout=3.0,
+        )
+        self.assertTrue(stopped, "the running transfer kept going after Pause")
+
+        detail = download_core.job_detail(job["id"])
+        item = detail["items"][0]
+        self.assertEqual(detail["state"], "paused")
+        self.assertEqual(item["state"], "queued")
+        self.assertGreater(item["progress"], 0.0)
+        self.assertLess(item["progress"], 100.0)
+        self.assertEqual(item["attempts"], 0)
+
     def test_cancel_keeps_the_files_already_downloaded(self):
         job = download_core.enqueue(
             ["https://example.test/a", "https://example.test/b"],

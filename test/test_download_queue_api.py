@@ -76,6 +76,50 @@ class DownloadQueueApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
 
+    def test_append_adds_urls_to_an_existing_playlist(self):
+        job = {"id": "abc123", "state": "queued", "items": []}
+        with patch.object(
+            app_module.download_core,
+            "append_items",
+            return_value={"added": 1, "job": job},
+        ) as append_mock:
+            response = self.client.post(
+                "/api/download-queue/abc123/append",
+                json={"url": "https://example.test/next"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["success"])
+        self.assertEqual(response.get_json()["added"], 1)
+        append_mock.assert_called_once_with(
+            "abc123", ["https://example.test/next"]
+        )
+
+    def test_append_reports_an_unknown_playlist(self):
+        with patch.object(
+            app_module.download_core, "append_items", side_effect=KeyError("missing")
+        ):
+            response = self.client.post(
+                "/api/download-queue/missing/append",
+                json={"url": "https://example.test/next"},
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(response.get_json()["success"])
+
+    def test_append_rejects_an_empty_list(self):
+        with patch.object(
+            app_module.download_core,
+            "append_items",
+            side_effect=ValueError("No valid http(s) URL to add."),
+        ):
+            response = self.client.post(
+                "/api/download-queue/abc123/append", json={"urls": []}
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.get_json()["success"])
+
     def test_queue_actions_call_the_matching_control(self):
         job = {"id": "abc123", "state": "paused"}
         cases = {

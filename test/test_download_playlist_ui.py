@@ -11,6 +11,7 @@ Skipped when Playwright or its Chromium build is unavailable.
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import threading
 import unittest
@@ -115,6 +116,41 @@ DONE_DETAIL = {
 }
 
 
+APPENDED_DETAIL = {
+    **DETAIL,
+    "counts": {**DETAIL["counts"], "total": 4, "queued": 2, "pending": 3},
+    "items": DETAIL["items"]
+    + [
+        {
+            "id": "i4",
+            "position": 4,
+            "url": "https://example.test/third",
+            "title": "Third video",
+            "thumbnail": None,
+            "state": "queued",
+            "progress": 0,
+        }
+    ],
+}
+MUSIC_DETAIL = {**DETAIL, "kind": "music"}
+LOCAL_VIDEOS = [
+    {
+        "filename": "local-one.mp4",
+        "relative_path": "local-one.mp4",
+        "file_url": "/media/local-one.mp4",
+        "size": 2048,
+        "modified": 1.0,
+    },
+    {
+        "filename": "local-two.mp4",
+        "relative_path": "local-two.mp4",
+        "file_url": "/media/local-two.mp4",
+        "size": 2048,
+        "modified": 1.0,
+    },
+]
+
+
 def _render_page() -> str:
     import app as app_module
 
@@ -155,6 +191,11 @@ class DownloadPlaylistUiTests(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory()
         directory = Path(cls.temporary.name)
         (directory / "index.html").write_text(_render_page(), encoding="utf-8")
+        # Serve the real theme too: app.css forces overflow:hidden on the
+        # shell, and the layout must keep the queue sticky with it loaded.
+        static = directory / "static"
+        static.mkdir()
+        shutil.copyfile(Path("static/app.css"), static / "app.css")
         handler = partial(_QuietHandler, directory=str(directory))
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -167,17 +208,61 @@ class DownloadPlaylistUiTests(unittest.TestCase):
         cls.server.server_close()
         cls._temporary_cleanup = cls.temporary.cleanup()
 
-    def _route(self, page, detail=None, jobs=None) -> None:
+    def _route(
+        self,
+        page,
+        detail=None,
+        jobs=None,
+        appended=None,
+        local_videos=None,
+        download_fails=False,
+    ) -> None:
         settled = detail or DETAIL
         listed = jobs if jobs is not None else []
+        state = {"appended": False}
 
         def handler(route):
             request = route.request
             url = request.url
-            if "/api/download-queue" in url and request.method == "POST":
+            if "/download-async" in url:
+                if download_fails:
+                    route.fulfill(
+                        status=400,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "success": False,
+                                "error": "That URL is not supported.",
+                            }
+                        ),
+                    )
+                    return
+                body = {"success": True, "async": True, "job_id": "single-download"}
+            elif "/jobs/single-download" in url:
+                body = {
+                    "success": True,
+                    "job": {
+                        "id": "single-download",
+                        "url": "https://example.test/single",
+                        "status": "success",
+                        "progress": 100.0,
+                        "message": "single.mp4",
+                        "result": {
+                            "filename": "single.mp4",
+                            "relative_path": "single.mp4",
+                        },
+                    },
+                }
+            elif "/append" in url and "/api/download-queue/" in url:
+                state["appended"] = True
+                body = {"success": True, "added": 1, "job": appended or settled}
+            elif "/api/local-videos" in url:
+                body = {"success": True, "items": local_videos or []}
+            elif "/api/download-queue" in url and request.method == "POST":
                 body = {"success": True, "job": SUMMARY}
             elif "/api/download-queue/" in url:
-                body = {"success": True, "job": settled}
+                current = appended if state["appended"] and appended else settled
+                body = {"success": True, "job": current}
             elif "/api/download-queue" in url:
                 body = {"success": True, "jobs": listed, "parallel": 2}
             elif "/api/download-folder" in url:
@@ -195,6 +280,8 @@ class DownloadPlaylistUiTests(unittest.TestCase):
 
         page.route("**/api/**", handler)
         page.route("**/check-ffmpeg*", handler)
+        page.route("**/download-async*", handler)
+        page.route("**/jobs/**", handler)
 
     def test_a_list_renders_as_a_playlist_with_finished_items_first(self):
         errors: list[str] = []
@@ -315,6 +402,325 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 page.wait_for_timeout(400)
                 second = page.eval_on_selector("#videoPlayer", "el => el.src")
                 self.assertIn("two.mp4", second)
+            finally:
+                browser.close()
+
+    def test_a_single_download_clears_the_finished_playlist(self):
+        """A new single download starts a fresh playlist.
+
+        The finished list is removed, and the dismissal is saved so a reload
+        does not bring it back.
+        """
+        summary = {key: value for key, value in DONE_DETAIL.items() if key != "items"}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(page, detail=DONE_DETAIL, jobs=[summary])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 2", timeout=8000
+                )
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
+
+                page.fill("#videoUrl", "https://example.test/single")
+                page.click("#downloadBtn")
+                page.wait_for_function(
+                    "document.querySelector('#statusMessage').textContent.includes('single.mp4')",
+                    timeout=8000,
+                )
+
+                self.assertIsNotNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertEqual(
+                    page.evaluate("localStorage.getItem('dowflow.queueDismissedJob')"),
+                    JOB_ID,
+                )
+
+                with page.expect_response(
+                    lambda response: "/api/download-queue?limit=1" in response.url
+                ):
+                    page.reload(wait_until="load")
+                page.wait_for_timeout(200)
+                self.assertIsNotNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertEqual(
+                    page.evaluate("document.querySelectorAll('.queue-row').length"), 0
+                )
+            finally:
+                browser.close()
+
+    def test_a_failed_single_download_keeps_the_finished_playlist(self):
+        """A rejected URL must not remove the existing playlist."""
+        summary = {key: value for key, value in DONE_DETAIL.items() if key != "items"}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(
+                    page,
+                    detail=DONE_DETAIL,
+                    jobs=[summary],
+                    download_fails=True,
+                )
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 2", timeout=8000
+                )
+
+                page.fill("#videoUrl", "https://example.test/bad")
+                page.click("#downloadBtn")
+                page.wait_for_function(
+                    "document.querySelector('#statusMessage').textContent"
+                    ".includes('not supported')",
+                    timeout=8000,
+                )
+
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNone(
+                    page.evaluate("localStorage.getItem('dowflow.queueDismissedJob')")
+                )
+                page.click("#queueBanner")
+                self.assertEqual(
+                    page.eval_on_selector_all(
+                        ".queue-row.done", "rows => rows.length"
+                    ),
+                    2,
+                )
+            finally:
+                browser.close()
+
+    def test_add_videos_is_hidden_for_a_music_playlist(self):
+        """The Video page must not add audio URLs to a Music job."""
+        summary = {key: value for key, value in MUSIC_DETAIL.items() if key != "items"}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(page, detail=MUSIC_DETAIL, jobs=[summary])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
+                    timeout=8000,
+                )
+
+                self.assertIsNotNone(page.get_attribute("#queueAddUrlsBtn", "hidden"))
+                page.eval_on_selector("#queueAddUrlsBtn", "el => el.click()")
+                page.wait_for_function(
+                    "document.querySelector('#statusMessage').textContent"
+                    ".includes('music playlist')",
+                    timeout=8000,
+                )
+                self.assertFalse(
+                    page.eval_on_selector("#addVideosDialog", "dialog => dialog.open")
+                )
+            finally:
+                browser.close()
+
+    def test_add_videos_appends_urls_to_the_current_playlist(self):
+        """The playlist option adds a URL to the same job."""
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(
+                    page,
+                    detail=DETAIL,
+                    jobs=[SUMMARY],
+                    appended=APPENDED_DETAIL,
+                )
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
+                    timeout=8000,
+                )
+
+                page.click("#queueAddUrlsBtn")
+                page.wait_for_selector("#addVideosDialog[open]")
+                page.fill("#addVideosUrls", "https://example.test/third")
+                page.click("#addVideosDownloadBtn")
+
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 4",
+                    timeout=8000,
+                )
+                self.assertEqual(
+                    page.inner_text("#queuePlaylist .queue-row:last-child .queue-title"),
+                    "Third video",
+                )
+                self.assertIn("1/4 downloaded", page.inner_text("#queueSummary"))
+                self.assertIn(
+                    "URL(s) added to the playlist",
+                    page.inner_text("#statusMessage"),
+                )
+                self.assertIsNone(page.get_attribute("#addVideosDialog", "open"))
+            finally:
+                browser.close()
+
+    def test_add_videos_accepts_already_downloaded_files(self):
+        """A downloaded file joins the playlist without a new download."""
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(
+                    page,
+                    detail=DETAIL,
+                    jobs=[SUMMARY],
+                    local_videos=LOCAL_VIDEOS,
+                )
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
+                    timeout=8000,
+                )
+
+                page.click("#queueAddUrlsBtn")
+                page.wait_for_selector("#addVideosLocalList input[type='checkbox']")
+                page.locator("#addVideosLocalList input[type='checkbox']").first.check()
+                page.click("#addVideosLocalBtn")
+
+                page.wait_for_function(
+                    "Array.from(document.querySelectorAll('#queuePlaylist .queue-state'))"
+                    ".some(badge => badge.textContent === 'LOCAL')",
+                    timeout=8000,
+                )
+                self.assertEqual(
+                    page.eval_on_selector_all(
+                        "#queuePlaylist .queue-row", "rows => rows.length"
+                    ),
+                    4,
+                )
+                self.assertIn("1 local", page.inner_text("#queueSummary"))
+                self.assertEqual(
+                    page.inner_text("#queuePlaylist .queue-row:last-child .queue-title"),
+                    "local-one.mp4",
+                )
+
+                page.click("#queuePlaylist .queue-row:last-child")
+                page.wait_for_timeout(300)
+                src = page.eval_on_selector("#videoPlayer", "el => el.src")
+                self.assertIn("local-one.mp4", src)
+
+                # The local addition belongs to the playlist, not to this
+                # page load: it comes back with the job after a reload.
+                page.reload(wait_until="load")
+                page.wait_for_function(
+                    "Array.from(document.querySelectorAll('#queuePlaylist .queue-state'))"
+                    ".some(badge => badge.textContent === 'LOCAL')",
+                    timeout=8000,
+                )
+                self.assertEqual(
+                    page.eval_on_selector_all(
+                        "#queuePlaylist .queue-row", "rows => rows.length"
+                    ),
+                    4,
+                )
+                self.assertIn("1 local", page.inner_text("#queueSummary"))
+            finally:
+                browser.close()
+
+    def test_the_queue_sits_right_of_the_video_and_sticks(self):
+        """The queue behaves like YouTube's right-side playlist.
+
+        It must start right of the media stage and stay at the top while the
+        page scrolls down to the player.
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 1600, "height": 900})
+                self._route(page, detail=DETAIL, jobs=[SUMMARY])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
+                    timeout=8000,
+                )
+
+                queue = page.locator("#queuePanel").bounding_box()
+                stage = page.locator("#mediaStage").bounding_box()
+                self.assertGreater(queue["x"], stage["x"] + stage["width"] - 1)
+
+                page.evaluate("window.scrollTo(0, 600)")
+                page.wait_for_timeout(250)
+                sticky = page.locator("#queuePanel").bounding_box()
+                self.assertAlmostEqual(sticky["y"], 86, delta=2)
+            finally:
+                browser.close()
+
+    def test_several_local_videos_play_as_a_playlist(self):
+        """Choosing several local files builds a local playlist.
+
+        The download queue keeps running beside it, and the end of one local
+        file starts the next one without a server round trip.
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                args=["--autoplay-policy=no-user-gesture-required"]
+            )
+            try:
+                page = browser.new_page()
+                errors: list[str] = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                self._route(page, detail=DETAIL, jobs=[SUMMARY])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
+                    timeout=8000,
+                )
+
+                first = Path(self.temporary.name) / "local-one.mp4"
+                second = Path(self.temporary.name) / "local-two.mp4"
+                first.write_bytes(b"\x00" * 2048)
+                second.write_bytes(b"\x00" * 2048)
+                page.set_input_files(
+                    "#localVideoFile", [str(first), str(second)]
+                )
+                page.wait_for_function(
+                    "document.querySelectorAll('#localPlaylistList .queue-row').length === 2",
+                    timeout=8000,
+                )
+
+                # The active download stays visible and controllable.
+                self.assertIsNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertTrue(page.is_visible("#queuePauseBtn"))
+                self.assertIn("1/3 downloaded", page.inner_text("#queueSummary"))
+                self.assertEqual(
+                    page.inner_text("#localPlaylistTitle"),
+                    "Local playlist (2 videos)",
+                )
+                self.assertEqual(
+                    page.eval_on_selector_all(
+                        "#localPlaylistList .queue-state",
+                        "badges => badges.map(b => b.textContent)",
+                    ),
+                    ["LOCAL", "LOCAL"],
+                )
+                first_src = page.eval_on_selector("#videoPlayer", "el => el.src")
+                self.assertTrue(first_src.startswith("blob:"), first_src)
+
+                page.eval_on_selector(
+                    "#videoPlayer", "el => el.dispatchEvent(new Event('ended'))"
+                )
+                page.wait_for_timeout(400)
+                second_src = page.eval_on_selector("#videoPlayer", "el => el.src")
+                self.assertTrue(second_src.startswith("blob:"), second_src)
+                self.assertNotEqual(second_src, first_src)
+
+                # A new single file replaces the local list, never leaves two.
+                third = Path(self.temporary.name) / "local-three.mp4"
+                third.write_bytes(b"\x00" * 2048)
+                page.set_input_files("#localVideoFile", [str(third)])
+                page.wait_for_function(
+                    "document.querySelector('#localPlaylistPanel').hidden", timeout=8000
+                )
+                page.wait_for_timeout(300)
+                third_src = page.eval_on_selector("#videoPlayer", "el => el.src")
+                self.assertTrue(third_src.startswith("blob:"), third_src)
+                self.assertNotEqual(third_src, second_src)
+                self.assertIsNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertFalse(errors, f"page errors: {errors}")
             finally:
                 browser.close()
 

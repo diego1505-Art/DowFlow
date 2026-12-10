@@ -168,7 +168,7 @@ def test_flask_routes_keep_working(central) -> None:
         assert status.json()["service"] == "DowFlow"
         menu = client.get("/")
         assert menu.status_code == 200
-        assert '<a class="card available" href="#" data-menu-id="music">' in menu.text
+        assert '<a class="card available" href="/music" data-menu-id="music">' in menu.text
         csp = menu.headers["Content-Security-Policy"]
         assert "frame-ancestors" in csp
         assert "file:" in csp

@@ -421,6 +421,17 @@ def video_page():
     )
 
 
+@app.route("/music")
+def music_page():
+    """In-window Music workspace: search, download and play the library."""
+    return render_template(
+        "music.html",
+        has_ffmpeg=has_ffmpeg(),
+        app_scope=_visible_scope(),
+        is_frozen=IS_FROZEN,
+    )
+
+
 @app.get("/film")
 def film_page():
     """Movies / Series: the Stremio fork embedded in a DowFlow page."""
@@ -502,6 +513,41 @@ def films_start():
 # ─────────────────────────────  Music API  ────────────────────────────────────
 
 
+
+
+@app.get("/api/music/library")
+def music_library():
+    """List the audio files already downloaded into the Music folder."""
+    if music is None:
+        abort(404)
+    try:
+        tracks = music.library_tracks()
+    except DownloadPathNotConfigured:
+        return jsonify({"success": False, "error": "Choose a download folder first."}), 409
+    except Exception as exc:
+        log.error("[music] library failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+    return jsonify({"success": True, "tracks": tracks})
+
+
+@app.get("/api/music/search")
+def music_search():
+    """Search YouTube, or inspect a pasted track URL, without downloading."""
+    if music is None:
+        abort(404)
+    query = str(request.args.get("q") or "").strip()
+    if not query:
+        return jsonify({"success": False, "error": "Type a track, an artist or a link."}), 400
+    try:
+        limit = int(request.args.get("limit") or 12)
+    except (TypeError, ValueError):
+        limit = 12
+    try:
+        results = music.search_tracks(query, limit=limit)
+    except Exception as exc:
+        log.warning("[music] search failed for %r: %s", query, exc)
+        return jsonify({"success": False, "error": str(exc)}), 502
+    return jsonify({"success": True, "query": query, "results": results})
 
 
 @app.route("/api/music/download", methods=["POST"])
@@ -969,6 +1015,27 @@ def download_queue_job(job_id: str):
     if job is None:
         return jsonify({"success": False, "error": "Job not found."}), 404
     return jsonify({"success": True, "job": job})
+
+
+@app.post("/api/download-queue/<job_id>/append")
+def download_queue_append(job_id: str):
+    """Add more URLs to an existing playlist and return the updated job."""
+    payload = request.get_json(silent=True) or {}
+    urls = payload.get("urls")
+    if not urls:
+        single = str(payload.get("url") or "").strip()
+        urls = [single] if single else []
+    try:
+        result = download_core.append_items(job_id, urls)
+    except KeyError:
+        return jsonify({"success": False, "error": "Job not found."}), 404
+    except ValueError as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except Exception as error:
+        log.error("[queue] append failed: %s", error, exc_info=True)
+        return jsonify({"success": False, "error": str(error)}), 500
+    log.info("[queue] job=%s appended=%s", job_id, result.get("added", 0))
+    return jsonify({"success": True, **result})
 
 
 @app.post("/api/download-queue/<job_id>/<action>")

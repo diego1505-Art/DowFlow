@@ -418,6 +418,112 @@ def enqueue(
 _RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {}
 
 
+def append_items(job_id: str, urls: list[str] | str) -> dict[str, Any]:
+    """Add URLs to an existing playlist and reopen it when it was finished.
+
+    The page keeps one playlist per queue job.  Adding a URL must continue
+    that playlist instead of creating a second job: positions continue after
+    the current last item, duplicates are skipped, and a finished job becomes
+    queued again so the new item can download.  A paused job stays paused.
+    """
+    _ensure_schema()
+    candidates = [urls] if isinstance(urls, str) else list(urls or [])
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        url = _clean_url(str(candidate))
+        if not url or not _is_supported_url(url) or url in seen:
+            continue
+        seen.add(url)
+        cleaned.append(url)
+    if not cleaned:
+        raise ValueError("No valid http(s) URL to add.")
+
+    added = 0
+    state = "queued"
+    with _LOCK:
+        with _conn() as connection:
+            job = connection.execute(
+                "SELECT state, label FROM download_jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+
+            existing_urls = {
+                str(row["url"])
+                for row in connection.execute(
+                    "SELECT url FROM download_items WHERE job_id=?", (job_id,)
+                ).fetchall()
+            }
+            cleaned = [url for url in cleaned if url not in existing_urls]
+            if cleaned:
+                total_row = connection.execute(
+                    "SELECT COUNT(*) AS total FROM download_items WHERE job_id=?",
+                    (job_id,),
+                ).fetchone()
+                total_before = int((total_row["total"] if total_row else 0) or 0)
+                room = MAX_ITEMS_PER_JOB - total_before
+                if room <= 0:
+                    raise ValueError(
+                        f"This playlist is full ({MAX_ITEMS_PER_JOB} videos)."
+                    )
+                cleaned = cleaned[:room]
+
+                max_row = connection.execute(
+                    "SELECT COALESCE(MAX(position), 0) AS position "
+                    "FROM download_items WHERE job_id=?",
+                    (job_id,),
+                ).fetchone()
+                max_position = int((max_row["position"] if max_row else 0) or 0)
+                now = time.time()
+                for offset, url in enumerate(cleaned, start=1):
+                    position = max_position + offset
+                    connection.execute(
+                        """INSERT INTO download_items
+                           (id, job_id, position, url, title, thumbnail, state,
+                            created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
+                        (
+                            f"{job_id}-{position:04d}",
+                            job_id,
+                            position,
+                            url,
+                            item_title_hint(url),
+                            item_thumbnail(url),
+                            now,
+                            now,
+                        ),
+                    )
+                added = len(cleaned)
+
+                state = str(job["state"] or "queued")
+                # Reopen every non-paused job, not only an already-finished
+                # one: a job that just finished can still be read as running
+                # here, and leaving it closed would strand the new items.
+                if state != "paused":
+                    connection.execute(
+                        "UPDATE download_jobs SET state='queued', finished_at=NULL WHERE id=?",
+                        (job_id,),
+                    )
+                label = str(job["label"] or "")
+                if not label or re.fullmatch(r"\d+\s+URL\(s\)", label):
+                    connection.execute(
+                        "UPDATE download_jobs SET label=? WHERE id=?",
+                        (f"{total_before + added} URL(s)", job_id),
+                    )
+
+    if added:
+        # A canceled job keeps its "cancel" stop request. Reopening it must
+        # drop that request, or the new items are canceled on their first
+        # progress event. A paused job keeps its "pause" request on purpose.
+        if state != "paused":
+            _clear_stop(job_id)
+        log.info("[core] appended items=%d to job=%s", added, job_id)
+        start()
+        _WAKE.set()
+    return {"added": added, "job": job_detail(job_id)}
+
+
 def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
@@ -1193,6 +1299,7 @@ def shutdown() -> None:
 
 __all__ = [
     "MAX_ITEMS_PER_JOB",
+    "append_items",
     "cancel_job",
     "effective_parallel",
     "enqueue",

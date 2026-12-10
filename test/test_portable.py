@@ -552,9 +552,12 @@ class LocalVideoApiTests(unittest.TestCase):
         self.assertIn(b"chooseDownloadFolder", video_response.data)
         self.assertIn(b"chooseDownloadedVideo", video_response.data)
 
-        # Music is the DowFlow Music (Liner) desktop app now: the old web page
-        # is gone and a scoped Music backend only serves its API.
-        for route in ("/music", "/music/stream", "/music/explore", "/music/liked"):
+        # Music is an in-window workspace; the old separate pages never existed
+        # and the scoped Music backend still only serves its API.
+        music_response = client.get("/music")
+        self.assertEqual(music_response.status_code, 200)
+        self.assertIn(b"searchForm", music_response.data)
+        for route in ("/music/stream", "/music/explore", "/music/liked"):
             with self.subTest(route=route):
                 self.assertEqual(client.get(route).status_code, 404)
         self.assertTrue(app_module._scope_allows_path("music", "/api/music/download"))

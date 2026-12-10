@@ -20,6 +20,7 @@ import download_manager
 from config import AUDIO_EXTENSIONS, get_download_path
 from logger import get_logger
 from music_dataset import get_dataset
+from utils import is_http_url, yt_dlp_runtime_options
 
 log = get_logger("music")
 
@@ -320,4 +321,131 @@ def ensure_covers(limit: int = 60) -> int:
 # ─────────────────────────────────────────────────────────────────────────────
 #  Local library (previously downloaded tracks)
 # ─────────────────────────────────────────────────────────────────────────────
+
+def library_tracks(limit: int = 300) -> list[dict[str, Any]]:
+    """Describe the audio files already stored in the Music folder.
+
+    Indexed downloads keep the artist/title metadata that was sent by the
+    player.  Files copied by hand fall back to the filename convention
+    (``Artist---Title``) used by the downloader.
+    """
+    folder = _music_folder()
+    tracks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(path: Path, artist: str, title: str) -> None:
+        if path.name in seen:
+            return
+        seen.add(path.name)
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            modified = 0.0
+        track = _music_track_payload(folder, path, artist, title)
+        track["modified"] = modified
+        tracks.append(track)
+
+    for entry in download_manager.present_entries(folder):
+        path = Path(entry.get("path") or "")
+        if not path.is_absolute():
+            path = folder / path
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        if path.parent != folder:
+            continue
+        add(path, entry.get("artist") or "", entry.get("title") or path.stem)
+
+    try:
+        files = list(folder.iterdir())
+    except OSError:
+        files = []
+    for path in files:
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        artist, title, _ = _library_track_metadata(path.stem)
+        add(path, artist, title or path.stem)
+
+    tracks.sort(key=lambda track: track.get("modified") or 0.0, reverse=True)
+    return tracks[: max(1, limit)]
+
+
+def _search_result(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Turn a yt-dlp search entry into the small payload the page renders."""
+    video_id = str(entry.get("id") or "").strip()
+    webpage = entry.get("webpage_url") or entry.get("url") or ""
+    if not isinstance(webpage, str) or not webpage.startswith("http"):
+        webpage = f"https://www.youtube.com/watch?v={video_id}" if video_id else ""
+    if not webpage:
+        return None
+
+    thumbnail = entry.get("thumbnail")
+    if not thumbnail:
+        thumbnails = entry.get("thumbnails") or []
+        if thumbnails and isinstance(thumbnails[-1], dict):
+            thumbnail = thumbnails[-1].get("url")
+    if not thumbnail and video_id:
+        thumbnail = _thumb_for(video_id)
+
+    artist = str(
+        entry.get("artist")
+        or entry.get("uploader")
+        or entry.get("channel")
+        or ""
+    ).strip()
+    if artist.casefold().endswith(" - topic"):
+        artist = artist[: -len(" - topic")].strip()
+
+    return {
+        "id": video_id,
+        "title": str(entry.get("track") or entry.get("title") or "Unknown track").strip(),
+        "artist": artist,
+        "album": str(entry.get("album") or "").strip(),
+        "thumbnail": thumbnail,
+        "duration": entry.get("duration"),
+        "url": webpage,
+    }
+
+
+def search_tracks(query: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Search YouTube (or read a pasted URL) without downloading anything."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    limit = max(1, min(24, int(limit)))
+
+    try:
+        import yt_dlp
+    except ImportError as exc:  # pragma: no cover - yt-dlp is a core dependency
+        raise RuntimeError("yt-dlp is not installed.") from exc
+
+    target = query if is_http_url(query) else f"ytsearch{limit}:{query}"
+    options = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "noplaylist": True,
+        "playlistend": limit,
+        "socket_timeout": 15,
+    }
+    options.update(yt_dlp_runtime_options())
+
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(target, download=False)
+    if not info:
+        return []
+
+    entries = info.get("entries")
+    if entries is None:
+        entries = [info]
+    results: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        result = _search_result(entry)
+        if result is not None:
+            results.append(result)
+        if len(results) >= limit:
+            break
+    return results
 

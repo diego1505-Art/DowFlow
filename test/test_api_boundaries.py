@@ -18,7 +18,7 @@ from jobs import _new_job, get_job, list_jobs
 
 
 def test_all_scope_allows_every_route() -> None:
-    for path in ("/", "/video", "/film", "/anime", "/api/music/download", "/api/film-library"):
+    for path in ("/", "/video", "/music", "/film", "/anime", "/api/music/download", "/api/film-library"):
         assert _scope_allows_path("all", path) is True
 
 
@@ -50,14 +50,15 @@ def test_central_music_backend_serves_the_dowflow_pages() -> None:
             client = app_module.app.test_client()
             menu = client.get("/")
             assert menu.status_code == 200
-            assert b'<a class="card available" href="#" data-menu-id="music">' in menu.data
+            assert b'<a class="card available" href="/music" data-menu-id="music">' in menu.data
             assert b'data-menu-id="video"' in menu.data
             assert b'data-menu-id="film"' in menu.data
             assert b"dowflow:open-liner" not in menu.data
-            # The standalone window opens Music through the native API and
-            # keeps the menu; the browser fallback uses the same launch path.
-            assert b"open_music" in menu.data
-            assert b"/api/music/open" in menu.data
+            # Music opens in this window as an embedded workspace, not in the
+            # separate Liner desktop window.
+            assert b'id="musicOverlay"' in menu.data
+            assert b'id="musicFrame"' in menu.data
+            assert b"/api/music/open" not in menu.data
             csp = menu.headers["Content-Security-Policy"]
             assert "frame-ancestors" in csp
             assert "file:" in csp

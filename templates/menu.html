@@ -128,6 +128,29 @@
         #downloadFolderDialog { margin: auto; }
         #downloadFolderDialog p { color: rgba(255, 255, 255, 0.72); line-height: 1.5; }
         #downloadFolderStatus { margin-top: 12px; overflow-wrap: anywhere; }
+
+        /* Music stays inside this window: a full-screen workspace is layered
+           over the menu instead of launching the DowFlow Music desktop app. */
+        .music-overlay {
+            position: fixed; inset: 0; z-index: 200;
+            display: grid; grid-template-rows: 52px minmax(0, 1fr);
+            background: #07090d;
+        }
+        .music-overlay[hidden] { display: none; }
+        .music-overlay-bar {
+            display: flex; align-items: center; justify-content: space-between; gap: 16px;
+            padding: 0 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            background: #0b0e13; color: #fff;
+        }
+        .music-overlay-bar span { color: rgba(255, 255, 255, 0.6); font-size: 0.76rem; letter-spacing: 0.16em; text-transform: uppercase; }
+        .music-overlay-close {
+            border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px;
+            padding: 8px 12px; background: rgba(255, 255, 255, 0.07); color: #fff;
+            font: inherit; font-size: 0.82rem; cursor: pointer;
+        }
+        .music-overlay-close:hover { background: rgba(201, 96, 52, 0.25); border-color: rgba(201, 96, 52, 0.6); }
+        .music-overlay iframe { width: 100%; height: 100%; border: 0; background: #07090d; }
+        body.music-workspace-open { overflow: hidden; }
     </style>
 </head>
 <body class="menu-page">
@@ -170,7 +193,7 @@
                 </a>
                 {% endif %}
                 {% if app_scope == "all" %}
-                <a class="card available" href="#" data-menu-id="music">
+                <a class="card available" href="/music" data-menu-id="music">
                     <div class="card-index">02</div>
                     <h3>Music</h3>
                     <p>Search, download and manage your music library.</p>
@@ -201,6 +224,14 @@
             </footer>
         </section>
     </main>
+
+    <section class="music-overlay" id="musicOverlay" role="dialog" aria-modal="true" aria-label="DowFlow Music" hidden>
+        <div class="music-overlay-bar">
+            <span>DowFlow Music</span>
+            <button type="button" class="music-overlay-close" id="closeMusicButton">← Back to menu</button>
+        </div>
+        <iframe id="musicFrame" title="DowFlow Music"></iframe>
+    </section>
 
     <dialog id="downloadFolderDialog" aria-labelledby="downloadFolderTitle">
         <h2 id="downloadFolderTitle">Choose a download folder</h2>
@@ -245,38 +276,46 @@
             }
         });
 
-        // Music is the DowFlow Music (Liner) desktop application: the menu
-        // opens it directly, there is no web page behind this card anymore.
+        // Music is a workspace inside this page. The card keeps a real /music
+        // link as a fallback, but a normal click opens the workspace overlay so
+        // the menu window never leaves DowFlow or opens a second window.
+        const musicOverlay = document.getElementById("musicOverlay");
+        const musicFrame = document.getElementById("musicFrame");
+        const closeMusicButton = document.getElementById("closeMusicButton");
         const musicEntry = document.querySelector('[data-menu-id="music"]');
-        musicEntry?.addEventListener("click", async (event) => {
+        let musicTrigger = null;
+
+        function openMusicWorkspace() {
+            if (!musicOverlay || !musicFrame) return;
+            musicTrigger = musicEntry;
+            musicOverlay.hidden = false;
+            document.body.classList.add("music-workspace-open");
+            // Always load a fresh workspace: about:blank is used to stop the
+            // player when the overlay closes.
+            musicFrame.setAttribute("src", "/music");
+            closeMusicButton?.focus();
+        }
+
+        function closeMusicWorkspace() {
+            if (!musicOverlay || musicOverlay.hidden) return;
+            musicOverlay.hidden = true;
+            document.body.classList.remove("music-workspace-open");
+            // about:blank stops any music still playing in the frame.
+            musicFrame?.setAttribute("src", "about:blank");
+            if (musicTrigger) musicTrigger.focus();
+        }
+
+        musicEntry?.addEventListener("click", (event) => {
             event.preventDefault();
-            // Native DowFlow window: Liner attaches to this menu's running
-            // central server, so the menu stays open and keeps its other
-            // submenus available while Music opens in its own window.
-            // The native bridge is the normal path in the DowFlow window, but
-            // a stale or failed bridge must not swallow the click: the local
-            // server can always launch Music, so fall back to it.
-            const nativeOpenMusic = window.pywebview?.api?.open_music;
-            let launchError = null;
-            if (typeof nativeOpenMusic === "function") {
-                try {
-                    const result = await nativeOpenMusic();
-                    if (result?.success) return;
-                    launchError = result?.error || "DowFlow Music is not installed.";
-                } catch (error) {
-                    launchError = error instanceof Error ? error.message : "Unable to open DowFlow Music.";
-                }
-            }
-            // A plain browser tab cannot close this window, but the local
-            // DowFlow server can still launch Music and hand the session over.
-            try {
-                const response = await fetch("/api/music/open", { method: "POST" });
-                const result = await response.json().catch(() => ({}));
-                if (response.ok && result?.success) return;
-                window.alert(result?.error || launchError || "DowFlow Music is not installed.");
-            } catch (error) {
-                window.alert(launchError || (error instanceof Error ? error.message : "Unable to open DowFlow Music."));
-            }
+            openMusicWorkspace();
+        });
+        closeMusicButton?.addEventListener("click", closeMusicWorkspace);
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && musicOverlay && !musicOverlay.hidden) closeMusicWorkspace();
+        });
+        window.addEventListener("message", (event) => {
+            if (event.origin !== window.location.origin) return;
+            if (event.data?.type === "dowflow:close-music") closeMusicWorkspace();
         });
 
         void refreshFolderStatus();

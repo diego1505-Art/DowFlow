@@ -53,7 +53,10 @@
         }
 
         .shell {
-            overflow: clip;
+            /* app.css forces overflow: hidden on the shell, which stops the
+               right-side playlist from sticking.  clip keeps the rounded
+               corners and does not create a scroll container. */
+            overflow: clip !important;
             border: 1px solid rgba(255, 255, 255, 0.2);
             border-radius: 40px;
             background: rgba(255, 255, 255, 0.08);
@@ -277,6 +280,38 @@
             backdrop-filter: blur(10px);
             box-shadow: 0 18px 38px rgba(0,0,0,0.2);
             color: #fff;
+        }
+
+        .hero-side {
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+            min-width: 0;
+        }
+
+        .hero-playlists {
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+            min-width: 0;
+        }
+
+        @media (min-width: 961px) {
+            .hero-playlists {
+                position: sticky;
+                /* Stay under the sticky top bar, and above the form that
+                   scrolls behind the list.  The opaque backing stops the
+                   form text from showing through the glass cards. */
+                top: 86px;
+                z-index: 10;
+                background: #11151b;
+                border-radius: 22px;
+            }
+        }
+
+        .hero-side > .hero-panel {
+            align-self: stretch;
+            width: 100%;
         }
 
         .hero-panel h3 { color: #fff; }
@@ -845,6 +880,166 @@
             color: #ff8a8a;
         }
 
+        /* Add videos to the current playlist: URLs or downloaded files. */
+        dialog.add-videos-dialog {
+            width: min(620px, calc(100% - 30px));
+            max-height: min(760px, calc(100vh - 30px));
+            padding: 0;
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 24px;
+            background: linear-gradient(180deg, rgba(38, 42, 50, 0.99), rgba(18, 20, 24, 0.99));
+            color: #fff;
+            box-shadow: 0 40px 110px rgba(0, 0, 0, 0.55);
+        }
+
+        dialog.add-videos-dialog::backdrop {
+            background: rgba(4, 6, 10, 0.72);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+        }
+
+        .add-videos-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            padding: 20px 20px 14px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+        }
+
+        .add-videos-head h3 {
+            color: #fff;
+            font-size: 1.2rem;
+            letter-spacing: -0.02em;
+        }
+
+        .add-videos-head p {
+            margin-top: 5px;
+            color: rgba(255, 255, 255, 0.58);
+            font-size: 0.86rem;
+            line-height: 1.45;
+        }
+
+        .add-videos-body {
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+            padding: 18px 20px 20px;
+            overflow: auto;
+            max-height: min(620px, calc(100vh - 150px));
+        }
+
+        .add-videos-section {
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+        }
+
+        .add-videos-label {
+            color: rgba(255, 255, 255, 0.58);
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+        }
+
+        .add-videos-label span {
+            color: rgba(255, 255, 255, 0.38);
+            font-weight: 400;
+            letter-spacing: 0;
+            text-transform: none;
+        }
+
+        .add-videos-urls {
+            width: 100%;
+            min-height: 92px;
+            resize: vertical;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 14px;
+            padding: 12px 14px;
+            background: rgba(0, 0, 0, 0.38);
+            color: #fff;
+            font: 0.88rem/1.5 ui-monospace, "Cascadia Code", "Consolas", monospace;
+            outline: none;
+        }
+
+        .add-videos-urls:focus {
+            border-color: rgba(255, 70, 70, 0.55);
+            box-shadow: 0 0 0 3px rgba(255, 40, 40, 0.12);
+        }
+
+        .add-videos-local-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            max-height: 220px;
+            overflow: auto;
+            padding: 2px;
+        }
+
+        .add-video-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 11px;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 12px;
+            background: rgba(0, 0, 0, 0.24);
+            color: rgba(255, 255, 255, 0.82);
+            font-size: 0.86rem;
+            cursor: pointer;
+        }
+
+        .add-video-option:hover {
+            border-color: rgba(255, 255, 255, 0.2);
+            background: rgba(255, 255, 255, 0.04);
+        }
+
+        .add-video-option input {
+            accent-color: #e5544b;
+            flex: 0 0 auto;
+        }
+
+        .add-video-option span {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .add-videos-empty {
+            padding: 14px;
+            border: 1px dashed rgba(255, 255, 255, 0.14);
+            border-radius: 12px;
+            color: rgba(255, 255, 255, 0.48);
+            font-size: 0.84rem;
+            line-height: 1.45;
+        }
+
+        .add-videos-actions {
+            display: flex;
+            justify-content: flex-end;
+        }
+
+        .add-videos-actions .btn {
+            width: auto;
+            min-height: 38px;
+            padding: 0 15px;
+            font-size: 0.86rem;
+        }
+
+        .add-videos-status {
+            min-height: 1.1em;
+            margin: 0;
+            color: rgba(255, 255, 255, 0.55);
+            font-size: 0.82rem;
+        }
+
+        .add-videos-status.error {
+            color: #ff8a8a;
+        }
+
         /* ── Download queue / playlist ─────────────────────────────────── */
         .queue-head {
             display: flex;
@@ -905,6 +1100,14 @@
             background: rgba(0, 0, 0, 0.32);
         }
 
+        .hero-playlists #queuePlaylist {
+            max-height: min(420px, 44vh);
+        }
+
+        .hero-playlists #localPlaylistList {
+            max-height: min(240px, 24vh);
+        }
+
         .queue-row {
             display: grid;
             grid-template-columns: 92px minmax(0, 1fr) auto;
@@ -925,6 +1128,11 @@
 
         .queue-row.done:hover {
             background: rgba(117, 216, 158, 0.14);
+        }
+
+        .queue-row:focus-visible {
+            outline: 2px solid #ff8a8a;
+            outline-offset: 2px;
         }
 
         .queue-row.running {
@@ -1053,6 +1261,10 @@
             border-color: rgba(255, 140, 140, 0.7);
         }
 
+        .hero-playlists > .queue-banner {
+            margin: 0;
+        }
+
         .queue-banner-text {
             flex: 1 1 220px;
             min-width: 0;
@@ -1098,6 +1310,16 @@
 
         .queue-panel[hidden] {
             display: none;
+        }
+
+        .hero-playlists > .queue-panel {
+            margin: 0;
+        }
+
+        .local-playlist-panel {
+            margin: 0;
+            padding: 10px;
+            text-align: left;
         }
 
         .queue-close {
@@ -1549,29 +1771,6 @@
                 </div>
             </header>
 
-            <section class="queue-panel" id="queuePanel" aria-label="Download list" hidden>
-                <div class="queue-head" id="queueHead">
-                    <span class="queue-summary">
-                        <strong id="queueTitle">Download list</strong>
-                        <span id="queueSummary">Waiting for the first item…</span>
-                    </span>
-                    <div class="queue-head-actions">
-                        <button class="btn btn-secondary" type="button" id="queuePauseBtn" title="Stop the transfers in progress and the items not started yet. Resume continues them where they stopped.">Pause</button>
-                        <button class="btn btn-secondary" type="button" id="queueRetryBtn" hidden>Retry failed</button>
-                        <button class="btn btn-secondary" type="button" id="queueAddUrlsBtn">Add URLs</button>
-                        <button class="queue-close" type="button" id="queueCollapseBtn" aria-label="Hide the download list" title="Hide the list. It keeps downloading.">×</button>
-                    </div>
-                </div>
-                <div class="queue-playlist" id="queuePlaylist" aria-live="polite" hidden></div>
-            </section>
-
-            <button class="queue-banner" type="button" id="queueBanner" hidden>
-                <strong id="queueBannerTitle">Download list</strong>
-                <span class="queue-banner-text" id="queueBannerText">Running…</span>
-                <span class="queue-banner-bar"><i id="queueBannerFill"></i></span>
-                <em>Open</em>
-            </button>
-
             <section class="hero">
                 <div class="hero-copy">
                     <div class="eyebrow">Universal Media Downloader · 1000+ supported sites</div>
@@ -1593,8 +1792,44 @@
                     </div>
                 </div>
 
-                <aside class="hero-panel" id="download-panel">
-                    <div class="panel-header">
+                <div class="hero-side">
+                    <div class="hero-playlists">
+                    <section class="queue-panel" id="queuePanel" aria-label="Download list" hidden>
+                        <div class="queue-head" id="queueHead">
+                            <span class="queue-summary">
+                                <strong id="queueTitle">Download list</strong>
+                                <span id="queueSummary">Waiting for the first item…</span>
+                            </span>
+                            <div class="queue-head-actions">
+                                <button class="btn btn-secondary" type="button" id="queuePauseBtn" title="Stop the transfers in progress and the items not started yet. Resume continues them where they stopped.">Pause</button>
+                                <button class="btn btn-secondary" type="button" id="queueRetryBtn" hidden>Retry failed</button>
+                                <button class="btn btn-secondary" type="button" id="queueAddUrlsBtn" title="Add videos to this playlist by download or from your downloaded files.">Add videos</button>
+                                <button class="queue-close" type="button" id="queueCollapseBtn" aria-label="Hide the download list" title="Hide the list. It keeps downloading.">×</button>
+                            </div>
+                        </div>
+                        <div class="queue-playlist" id="queuePlaylist" aria-live="polite" hidden></div>
+                    </section>
+
+                    <button class="queue-banner" type="button" id="queueBanner" hidden>
+                        <strong id="queueBannerTitle">Download list</strong>
+                        <span class="queue-banner-text" id="queueBannerText">Running…</span>
+                        <span class="queue-banner-bar"><i id="queueBannerFill"></i></span>
+                        <em>Open</em>
+                    </button>
+
+                    <section class="queue-panel local-playlist-panel" id="localPlaylistPanel" aria-label="Local playlist" hidden>
+                        <div class="queue-head">
+                            <span class="queue-summary">
+                                <strong id="localPlaylistTitle">Local playlist</strong>
+                                <span id="localPlaylistSummary">Ready to play</span>
+                            </span>
+                        </div>
+                        <div class="queue-playlist" id="localPlaylistList" aria-live="polite"></div>
+                    </section>
+                    </div>
+
+                    <aside class="hero-panel" id="download-panel">
+                        <div class="panel-header">
                         <div>
                             <h3>Download a video</h3>
                             <p class="field-label">YouTube, Twitch, Vimeo, TikTok or a local file</p>
@@ -1615,8 +1850,8 @@
                         </div>
 
                         <div class="local-picker">
-                            <button class="btn btn-secondary" type="button" id="pickLocalFile">Choose a local video</button>
-                            <input id="localVideoFile" type="file" accept="video/*,audio/*,.mkv,.m4v,.avi,.mov,.webm" hidden>
+                            <button class="btn btn-secondary" type="button" id="pickLocalFile" title="Choose one video, or several to play them as a playlist.">Choose a local video</button>
+                            <input id="localVideoFile" type="file" accept="video/*,audio/*,.mkv,.m4v,.avi,.mov,.webm" multiple hidden>
                             <button class="btn btn-secondary" type="button" id="chooseDownloadedVideo">Choose from downloads</button>
                             <div class="folder-menu">
                                 <button class="btn btn-secondary folder-menu-toggle" type="button" id="folderMenuToggle" aria-label="Download folder settings" aria-haspopup="true" title="Download folder settings">+</button>
@@ -1780,7 +2015,8 @@
 
                         <div class="player-meta" id="playerMeta"></div>
                     </section>
-                </aside>
+                    </aside>
+                </div>
             </section>
 
             <section class="features">
@@ -1890,6 +2126,37 @@ https://example.com/video..."
         </div>
     </div>
 
+    <dialog class="add-videos-dialog" id="addVideosDialog" aria-labelledby="addVideosTitle">
+        <div class="add-videos-head">
+            <div>
+                <h3 id="addVideosTitle">Add videos to the playlist</h3>
+                <p>Download new videos, or pick files already in your download folder.</p>
+            </div>
+            <button class="batch-close" type="button" id="closeAddVideosBtn" aria-label="Close">×</button>
+        </div>
+        <div class="add-videos-body">
+            <section class="add-videos-section" aria-label="Download new videos">
+                <div class="add-videos-label">Download new videos</div>
+                <textarea
+                    class="add-videos-urls"
+                    id="addVideosUrls"
+                    placeholder="https://www.youtube.com/watch?v=...&#10;One URL per line"
+                ></textarea>
+                <div class="add-videos-actions">
+                    <button class="btn btn-primary" type="button" id="addVideosDownloadBtn">Download and add</button>
+                </div>
+            </section>
+            <section class="add-videos-section" aria-label="Already downloaded videos">
+                <div class="add-videos-label">Already downloaded <span id="addVideosLocalCount"></span></div>
+                <div class="add-videos-local-list" id="addVideosLocalList"></div>
+                <div class="add-videos-actions">
+                    <button class="btn btn-secondary" type="button" id="addVideosLocalBtn">Add selected files</button>
+                </div>
+            </section>
+            <p class="add-videos-status" id="addVideosStatus" role="status" aria-live="polite"></p>
+        </div>
+    </dialog>
+
     <script>
         // Elements
         const form = document.getElementById("downloaderForm");
@@ -1961,6 +2228,18 @@ https://example.com/video..."
         const queueRetryBtn = document.getElementById("queueRetryBtn");
         const queueCollapseBtn = document.getElementById("queueCollapseBtn");
         const queueAddUrlsBtn = document.getElementById("queueAddUrlsBtn");
+        const addVideosDialog = document.getElementById("addVideosDialog");
+        const closeAddVideosBtn = document.getElementById("closeAddVideosBtn");
+        const addVideosUrls = document.getElementById("addVideosUrls");
+        const addVideosDownloadBtn = document.getElementById("addVideosDownloadBtn");
+        const addVideosLocalBtn = document.getElementById("addVideosLocalBtn");
+        const addVideosLocalList = document.getElementById("addVideosLocalList");
+        const addVideosLocalCount = document.getElementById("addVideosLocalCount");
+        const addVideosStatus = document.getElementById("addVideosStatus");
+        const localPlaylistPanel = document.getElementById("localPlaylistPanel");
+        const localPlaylistTitle = document.getElementById("localPlaylistTitle");
+        const localPlaylistSummary = document.getElementById("localPlaylistSummary");
+        const localPlaylistList = document.getElementById("localPlaylistList");
         const autoplayToggle = document.getElementById("autoplayToggle");
         const engineParallel = document.getElementById("engineParallel");
         const engineRetries = document.getElementById("engineRetries");
@@ -1974,11 +2253,18 @@ https://example.com/video..."
         let currentAudioFormat = "mp3";
         let currentLanguage = "";
         let currentLocalObjectUrl = null;
+        let localPlaylistUrls = [];
+        let localPlaylistItems = [];
+        let queueLocalItems = [];
+        let addVideosLocalVideos = new Map();
         let downloadedVideos = [];
         let currentUrlOptionsProfile = null;
         let urlOptionsLoadedFor = "";
         let subtitleTrackState = { tracks: [], activeIndex: -1 };
         const speedValues = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 8, 16];
+        const QUEUE_LOCAL_STORAGE_KEY = "dowflow.queueLocalItems";
+        const QUEUE_DISMISSED_KEY = "dowflow.queueDismissedJob";
+        const FINISHED_QUEUE_STATES = new Set(["done", "failed", "partial", "canceled"]);
 
         adaptiveQualityToggle.addEventListener("change", () => {
             updateAdaptiveQualityNote();
@@ -2176,7 +2462,7 @@ https://example.com/video..."
             };
         }
 
-        async function downloadOneUrl(url) {
+        async function downloadOneUrl(url, onStarted) {
             const response = await fetch("/download-async", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -2194,6 +2480,11 @@ https://example.com/video..."
             const start = await response.json();
             if (!response.ok || !start.success) {
                 throw new Error(start.error || "Download failed");
+            }
+            // The server accepted the download. Only now may the old finished
+            // playlist disappear: a rejected URL must never remove it.
+            if (typeof onStarted === "function") {
+                onStarted();
             }
             if (!start.async) {
                 return start;
@@ -2521,6 +2812,72 @@ https://example.com/video..."
             syncQueueVisibility();
         }
 
+        function currentPlaylistJob() {
+            return queueState.detail || queueState.job;
+        }
+
+        function saveQueueLocalItems(jobId) {
+            if (!jobId) return;
+            try {
+                localStorage.setItem(
+                    QUEUE_LOCAL_STORAGE_KEY,
+                    JSON.stringify({ jobId: jobId, items: queueLocalItems })
+                );
+            } catch (error) {
+                // Private mode: the additions stay for this session only.
+            }
+        }
+
+        function loadQueueLocalItems(jobId) {
+            try {
+                const saved = JSON.parse(localStorage.getItem(QUEUE_LOCAL_STORAGE_KEY) || "null");
+                if (!saved || saved.jobId !== jobId || !Array.isArray(saved.items)) return [];
+                return saved.items
+                    .filter((item) => item && item.id && item.relative_path && item.media_url)
+                    .map((item) => ({ ...item, local: true, state: "done", progress: 100 }));
+            } catch (error) {
+                return [];
+            }
+        }
+
+        function clearQueueLocalItems() {
+            queueLocalItems = [];
+            try {
+                localStorage.removeItem(QUEUE_LOCAL_STORAGE_KEY);
+            } catch (error) {
+                // Private mode: nothing to clear.
+            }
+        }
+
+        function forgetDismissedQueue(jobId) {
+            try {
+                if (localStorage.getItem(QUEUE_DISMISSED_KEY) === jobId) {
+                    localStorage.removeItem(QUEUE_DISMISSED_KEY);
+                }
+            } catch (error) {
+                // Private mode: no saved marker.
+            }
+        }
+
+        function dismissFinishedQueue() {
+            const job = currentPlaylistJob();
+            if (!job || !FINISHED_QUEUE_STATES.has(job.state)) return false;
+            try {
+                localStorage.setItem(QUEUE_DISMISSED_KEY, job.id);
+            } catch (error) {
+                // Private mode: the next reload restores the old list.
+            }
+            stopQueuePolling();
+            queueState.job = null;
+            queueState.detail = null;
+            queueState.failures = 0;
+            clearQueueLocalItems();
+            queuePlaylist.replaceChildren();
+            queuePanel.hidden = true;
+            queueBanner.hidden = true;
+            return true;
+        }
+
         function syncQueueVisibility() {
             const hasJob = Boolean(queueState.job);
             queuePanel.hidden = !hasJob || queueCollapsed;
@@ -2590,6 +2947,9 @@ https://example.com/video..."
         }
 
         function queueStateLabel(item) {
+            if (item.local) {
+                return "LOCAL";
+            }
             if (item.state === "running") {
                 const percent = Math.round(item.progress || 0);
                 return percent ? `${percent}%` : "STARTING";
@@ -2598,6 +2958,9 @@ https://example.com/video..."
         }
 
         function queueStateDetail(item) {
+            if (item.local) {
+                return "Local file · ready to play";
+            }
             if (item.state === "done") {
                 return item.quality_used ? `Downloaded · ${item.quality_used}` : "Downloaded";
             }
@@ -2649,11 +3012,27 @@ https://example.com/video..."
             return row;
         }
 
-        function updateQueueRow(row, item) {
+        function updateQueueRow(row, item, owner = "queue") {
+            const playable = item.state === "done" && item.media_url;
+            row._dowflowItem = item;
             row.className = `queue-row ${item.state || "queued"}`;
-            row.title = item.state === "done" && item.media_url ? "Play this file" : "";
-            row.onclick = item.state === "done" && item.media_url
-                ? () => playQueuedItem(item)
+            row.title = playable ? "Play this file" : "";
+            row.tabIndex = playable ? 0 : -1;
+            if (playable) {
+                row.setAttribute("role", "button");
+            } else {
+                row.removeAttribute("role");
+            }
+            row.onclick = playable
+                ? () => playQueuedItem(item, true, owner)
+                : null;
+            row.onkeydown = playable
+                ? (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        playQueuedItem(item, true, owner);
+                    }
+                }
                 : null;
 
             const cover = row.querySelector(".queue-cover");
@@ -2695,17 +3074,31 @@ https://example.com/video..."
 
         // Clicking a finished row plays it, like YouTube; the caller can load
         // without starting (the end-of-list fill does).
-        function playQueuedItem(item, autoPlay = true) {
+        function playQueuedItem(item, autoPlay = true, owner = "queue") {
             const extension = (item.relative_path || "").split(".").pop().toLowerCase();
-            if (!PREVIEWABLE_EXTENSIONS.has(extension)) {
+            if (!item.local && !PREVIEWABLE_EXTENSIONS.has(extension)) {
                 updateStatus(`${item.relative_path || item.title} is saved but cannot play in the browser.`, "info");
                 return;
             }
-            if (queueState.job) {
-                currentQueuePlayback = { jobId: queueState.job.id, itemId: item.id };
+            if (owner === "local" || item.local) {
+                currentQueuePlayback = {
+                    playlist: owner === "local" ? "local" : "queue",
+                    itemId: item.id,
+                };
+            } else if (queueState.job) {
+                currentQueuePlayback = {
+                    playlist: "queue",
+                    jobId: queueState.job.id,
+                    itemId: item.id,
+                };
             }
             setBatchModalVisible(false);
-            loadVideo(item.media_url, item.title, "URL", item.url);
+            loadVideo(
+                item.media_url,
+                item.title,
+                item.local ? "LOCAL" : "URL",
+                item.local ? item.relative_path : item.url
+            );
             if (autoPlay) {
                 const started = videoPlayer.play();
                 if (started && typeof started.catch === "function") {
@@ -2717,29 +3110,40 @@ https://example.com/video..."
             }
         }
 
-        function queueItemsInOrder() {
-            const detail = queueState.detail || queueState.job;
-            if (!detail || !Array.isArray(detail.items)) {
-                return [];
-            }
-            return detail.items.slice().sort((left, right) => (left.position || 0) - (right.position || 0));
-        }
-
         function nextPlayableItem() {
-            const items = queueItemsInOrder();
-            if (!items.length) {
+            if (currentQueuePlayback && currentQueuePlayback.playlist === "local") {
+                const index = localPlaylistItems.findIndex(
+                    (item) => item.id === currentQueuePlayback.itemId
+                );
+                if (index < 0) {
+                    return null;
+                }
+                for (let start = index + 1; start < localPlaylistItems.length; start += 1) {
+                    const item = localPlaylistItems[start];
+                    if (item.state === "done" && item.media_url) {
+                        return item;
+                    }
+                }
+                return null;
+            }
+            // Follow the rows exactly as they are shown: downloaded items first,
+            // then the local files the user appended to this playlist.
+            const rows = Array.from(queuePlaylist.querySelectorAll(".queue-row"));
+            if (!rows.length) {
                 return null;
             }
             let start = 0;
-            if (currentQueuePlayback && queueState.job && currentQueuePlayback.jobId === queueState.job.id) {
-                const index = items.findIndex((item) => item.id === currentQueuePlayback.itemId);
+            if (currentQueuePlayback && currentQueuePlayback.playlist === "queue") {
+                const index = rows.findIndex(
+                    (row) => row.dataset.itemId === currentQueuePlayback.itemId
+                );
                 if (index >= 0) {
                     start = index + 1;
                 }
             }
-            for (let index = start; index < items.length; index += 1) {
-                const item = items[index];
-                if (item.state === "done" && item.media_url && dataPlayable(item)) {
+            for (let index = start; index < rows.length; index += 1) {
+                const item = rows[index]._dowflowItem;
+                if (item && item.state === "done" && item.media_url && dataPlayable(item)) {
                     return item;
                 }
             }
@@ -2751,9 +3155,12 @@ https://example.com/video..."
             if (!autoplayNext) {
                 return;
             }
+            const local = Boolean(currentQueuePlayback && currentQueuePlayback.playlist === "local");
             const next = nextPlayableItem();
             if (next) {
-                playQueuedItem(next, true);
+                playQueuedItem(next, true, local ? "local" : "queue");
+            } else if (local) {
+                updateStatus("End of the local playlist.", "info");
             } else if (queueState.job) {
                 updateStatus("End of the download list.", "info");
             }
@@ -2764,6 +3171,7 @@ https://example.com/video..."
                 return;
             }
             queueHead.hidden = false;
+            queueAddUrlsBtn.hidden = Boolean(job.kind && job.kind !== "video");
             queuePlaylist.hidden = false;
             const counts = job.counts || {};
             queueTitle.textContent = job.label || "Download list";
@@ -2774,6 +3182,9 @@ https://example.com/video..."
             ];
             if (counts.failed) {
                 parts.push(`${counts.failed} failed`);
+            }
+            if (queueLocalItems.length) {
+                parts.push(`${queueLocalItems.length} local`);
             }
             if (job.state === "paused" || job.state === "canceled") {
                 parts.push(job.state);
@@ -2787,7 +3198,17 @@ https://example.com/video..."
             );
             const scrollTop = queuePlaylist.scrollTop;
             const fragment = document.createDocumentFragment();
-            (job.items || []).forEach((item) => {
+            const jobItems = job.items || [];
+            jobItems.forEach((item) => {
+                const row = existing.get(item.id) || buildQueueRow(item);
+                fragment.appendChild(updateQueueRow(row, item));
+            });
+            const highestPosition = jobItems.reduce(
+                (highest, item) => Math.max(highest, Number(item.position) || 0),
+                0
+            );
+            queueLocalItems.forEach((item, offset) => {
+                item.position = highestPosition + offset + 1;
                 const row = existing.get(item.id) || buildQueueRow(item);
                 fragment.appendChild(updateQueueRow(row, item));
             });
@@ -2810,7 +3231,7 @@ https://example.com/video..."
             }
             const counts = job.counts || {};
             queueBannerTitle.textContent = job.label || "Download list";
-            queueBannerText.textContent = `${counts.done || 0}/${counts.total || 0} downloaded · ${counts.running || 0} running${counts.failed ? ` · ${counts.failed} failed` : ""}`;
+            queueBannerText.textContent = `${counts.done || 0}/${counts.total || 0} downloaded · ${counts.running || 0} running${counts.failed ? ` · ${counts.failed} failed` : ""}${queueLocalItems.length ? ` · ${queueLocalItems.length} local` : ""}`;
             queueBannerFill.style.width = `${job.progress || 0}%`;
         }
 
@@ -2889,7 +3310,7 @@ https://example.com/video..."
 
         function dataPlayable(item) {
             const extension = (item.relative_path || "").split(".").pop().toLowerCase();
-            return PREVIEWABLE_EXTENSIONS.has(extension);
+            return Boolean(item.local) || PREVIEWABLE_EXTENSIONS.has(extension);
         }
 
         async function queueAction(action) {
@@ -2955,6 +3376,12 @@ https://example.com/video..."
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "Unable to queue the list.");
                 }
+                clearQueueLocalItems();
+                try {
+                    localStorage.removeItem(QUEUE_DISMISSED_KEY);
+                } catch (error) {
+                    // Private mode: no saved marker.
+                }
                 queueState.job = data.job;
                 queueState.detail = null;
                 setQueueCollapsed(false);
@@ -2990,7 +3417,20 @@ https://example.com/video..."
                 if (!job) {
                     return;
                 }
+                // A single download starts a fresh playlist: the finished list
+                // it replaced must not come back on the next reload.
+                let dismissed = "";
+                try {
+                    dismissed = localStorage.getItem(QUEUE_DISMISSED_KEY) || "";
+                } catch (error) {
+                    // Private mode: no saved marker.
+                }
+                if (dismissed && job.id === dismissed && FINISHED_QUEUE_STATES.has(job.state)) {
+                    return;
+                }
                 queueState.job = job;
+                queueAddUrlsBtn.hidden = Boolean(job.kind && job.kind !== "video");
+                queueLocalItems = loadQueueLocalItems(job.id);
                 if (["queued", "running", "paused"].includes(job.state)) {
                     syncQueueVisibility();
                     startQueuePolling();
@@ -3014,9 +3454,224 @@ https://example.com/video..."
             }
         }
 
+        function setAddVideosStatus(message, isError) {
+            addVideosStatus.textContent = message || "";
+            addVideosStatus.classList.toggle("error", Boolean(isError));
+        }
+
+        async function ensureQueueDetail(job) {
+            if (!job) return null;
+            if (Array.isArray(job.items)) return job;
+            try {
+                const response = await fetch(`/api/download-queue/${encodeURIComponent(job.id)}`);
+                const data = await response.json();
+                if (response.ok && data.success && data.job) {
+                    queueState.detail = data.job;
+                    return data.job;
+                }
+            } catch (error) {
+                // The dialog reports the failure below.
+            }
+            return null;
+        }
+
+        async function loadAddVideosLocalFiles(job) {
+            addVideosLocalVideos = new Map();
+            addVideosLocalList.replaceChildren();
+            addVideosLocalCount.textContent = "";
+            const loading = document.createElement("div");
+            loading.className = "add-videos-empty";
+            loading.textContent = "Loading downloaded videos…";
+            addVideosLocalList.appendChild(loading);
+            try {
+                const response = await fetch("/api/local-videos");
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to read downloaded videos.");
+                }
+                const unavailable = new Set([
+                    ...(job.items || []).map((item) => item.relative_path).filter(Boolean),
+                    ...queueLocalItems.map((item) => item.relative_path).filter(Boolean),
+                ]);
+                const videos = [];
+                for (const video of data.items || []) {
+                    const path = video.relative_path;
+                    if (!path || unavailable.has(path)) continue;
+                    unavailable.add(path);
+                    videos.push(video);
+                }
+                addVideosLocalVideos = new Map(videos.map((video) => [video.relative_path, video]));
+                addVideosLocalList.replaceChildren();
+                addVideosLocalCount.textContent = videos.length ? `(${videos.length})` : "";
+                if (!videos.length) {
+                    const empty = document.createElement("div");
+                    empty.className = "add-videos-empty";
+                    empty.textContent = "No other downloaded videos in the folder. Download one first, or add a URL above.";
+                    addVideosLocalList.appendChild(empty);
+                    return;
+                }
+                videos.forEach((video) => {
+                    const label = document.createElement("label");
+                    label.className = "add-video-option";
+                    const checkbox = document.createElement("input");
+                    checkbox.type = "checkbox";
+                    checkbox.value = video.relative_path;
+                    const name = document.createElement("span");
+                    name.textContent = video.relative_path;
+                    label.append(checkbox, name);
+                    addVideosLocalList.appendChild(label);
+                });
+                setAddVideosStatus("");
+            } catch (error) {
+                addVideosLocalList.replaceChildren();
+                const empty = document.createElement("div");
+                empty.className = "add-videos-empty";
+                empty.textContent = error.message;
+                addVideosLocalList.appendChild(empty);
+                setAddVideosStatus(error.message, true);
+            }
+        }
+
+        async function openAddVideosDialog() {
+            const job = currentPlaylistJob();
+            if (!job) {
+                updateStatus("Start a playlist first, then add videos to it.", "info");
+                return;
+            }
+            if (job.kind && job.kind !== "video") {
+                updateStatus("This is a music playlist. Add music from the Music page.", "info");
+                return;
+            }
+            addVideosUrls.value = "";
+            setAddVideosStatus("Loading downloaded videos…");
+            if (!addVideosDialog.open) {
+                addVideosDialog.showModal();
+            }
+            const detail = await ensureQueueDetail(job);
+            if (!detail) {
+                setAddVideosStatus("Unable to read this playlist. Try again.", true);
+                return;
+            }
+            await loadAddVideosLocalFiles(detail);
+        }
+
+        async function appendUrlsToPlaylist() {
+            const job = currentPlaylistJob();
+            if (!job) {
+                setAddVideosStatus("The playlist is no longer available.", true);
+                return;
+            }
+            const urls = parseBatchUrls(addVideosUrls.value);
+            if (!urls.length) {
+                setAddVideosStatus("Paste at least one valid URL.", true);
+                return;
+            }
+            addVideosDownloadBtn.disabled = true;
+            setAddVideosStatus(`Adding ${urls.length} URL(s)…`);
+            try {
+                const response = await fetch(
+                    `/api/download-queue/${encodeURIComponent(job.id)}/append`,
+                    {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ urls: urls })
+                    }
+                );
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to add the videos.");
+                }
+                const updated = data.job || job;
+                queueState.job = updated;
+                queueState.detail = Array.isArray(updated.items) ? updated : null;
+                forgetDismissedQueue(updated.id || job.id);
+                setQueueCollapsed(false);
+                renderQueue(updated);
+                if (["queued", "running"].includes(updated.state)) {
+                    startQueuePolling();
+                }
+                addVideosDialog.close();
+                updateStatus(
+                    data.added
+                        ? `${data.added} URL(s) added to the playlist.`
+                        : "These URLs are already in the playlist.",
+                    data.added ? "success" : "info"
+                );
+            } catch (error) {
+                setAddVideosStatus(error.message, true);
+            } finally {
+                addVideosDownloadBtn.disabled = false;
+            }
+        }
+
+        async function addSelectedLocalVideos() {
+            const job = currentPlaylistJob();
+            if (!job) {
+                setAddVideosStatus("The playlist is no longer available.", true);
+                return;
+            }
+            const selected = Array.from(
+                addVideosLocalList.querySelectorAll('input[type="checkbox"]:checked')
+            );
+            if (!selected.length) {
+                setAddVideosStatus("Choose at least one downloaded video.", true);
+                return;
+            }
+            addVideosLocalBtn.disabled = true;
+            try {
+                const detail = await ensureQueueDetail(job);
+                if (!detail) {
+                    throw new Error("Unable to read this playlist. Try again.");
+                }
+                const known = new Set([
+                    ...(detail.items || []).map((item) => item.relative_path).filter(Boolean),
+                    ...queueLocalItems.map((item) => item.relative_path).filter(Boolean),
+                ]);
+                let added = 0;
+                selected.forEach((checkbox) => {
+                    const video = addVideosLocalVideos.get(checkbox.value);
+                    if (!video || known.has(video.relative_path)) return;
+                    known.add(video.relative_path);
+                    queueLocalItems.push({
+                        id: `queue-local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                        position: 0,
+                        url: video.relative_path,
+                        title: video.filename || video.relative_path,
+                        thumbnail: null,
+                        state: "done",
+                        progress: 100,
+                        relative_path: video.relative_path,
+                        media_url: video.file_url,
+                        local: true
+                    });
+                    added += 1;
+                });
+                if (!added) {
+                    setAddVideosStatus("These files are already in the playlist.", true);
+                    return;
+                }
+                queueState.detail = detail;
+                saveQueueLocalItems(detail.id);
+                setQueueCollapsed(false);
+                renderQueue(detail);
+                addVideosDialog.close();
+                updateStatus(`${added} downloaded video(s) added to the playlist.`, "success");
+            } catch (error) {
+                setAddVideosStatus(error.message, true);
+            } finally {
+                addVideosLocalBtn.disabled = false;
+            }
+        }
+
         queueBanner.addEventListener("click", () => setQueueCollapsed(false));
         queueCollapseBtn.addEventListener("click", () => setQueueCollapsed(true));
-        queueAddUrlsBtn.addEventListener("click", () => setBatchModalVisible(true));
+        queueAddUrlsBtn.addEventListener("click", openAddVideosDialog);
+        closeAddVideosBtn.addEventListener("click", () => addVideosDialog.close());
+        addVideosDownloadBtn.addEventListener("click", appendUrlsToPlaylist);
+        addVideosLocalBtn.addEventListener("click", addSelectedLocalVideos);
+        addVideosDialog.addEventListener("click", (event) => {
+            if (event.target === addVideosDialog) addVideosDialog.close();
+        });
         queuePauseBtn.addEventListener("click", () => {
             const state = queueState.detail ? queueState.detail.state : queueState.job ? queueState.job.state : "";
             queueAction(state === "paused" ? "resume" : "pause");
@@ -3282,12 +3937,84 @@ https://example.com/video..."
             );
         }
 
+        function releaseLocalPlaylistUrls() {
+            localPlaylistUrls.forEach((url) => URL.revokeObjectURL(url));
+            localPlaylistUrls = [];
+        }
+
+        function buildLocalPlaylistItems(files) {
+            releaseLocalPlaylistUrls();
+            return files.map((file, index) => {
+                const url = URL.createObjectURL(file);
+                localPlaylistUrls.push(url);
+                return {
+                    id: `local-${index + 1}`,
+                    position: index + 1,
+                    url: file.name,
+                    title: file.name,
+                    state: "done",
+                    progress: 100,
+                    relative_path: file.name,
+                    media_url: url,
+                    local: true
+                };
+            });
+        }
+
+        function clearLocalPlaylist() {
+            releaseLocalPlaylistUrls();
+            localPlaylistItems = [];
+            localPlaylistList.replaceChildren();
+            localPlaylistPanel.hidden = true;
+            if (currentQueuePlayback && currentQueuePlayback.playlist === "local") {
+                currentQueuePlayback = null;
+            }
+        }
+
+        function renderLocalPlaylist() {
+            const count = localPlaylistItems.length;
+            localPlaylistTitle.textContent = `Local playlist (${count} video${count === 1 ? "" : "s"})`;
+            localPlaylistSummary.textContent = `${count} video${count === 1 ? "" : "s"} · ready to play`;
+            const fragment = document.createDocumentFragment();
+            localPlaylistItems.forEach((item) => {
+                fragment.appendChild(
+                    updateQueueRow(buildQueueRow(item), item, "local")
+                );
+            });
+            localPlaylistList.replaceChildren(fragment);
+            localPlaylistPanel.hidden = false;
+        }
+
+        function showLocalPlaylist(files) {
+            localPlaylistItems = buildLocalPlaylistItems(files);
+            renderLocalPlaylist();
+            playQueuedItem(localPlaylistItems[0], true, "local");
+            if (typeof playerShell.scrollIntoView === "function") {
+                playerShell.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+        }
+
         function loadLocalFileDirectly() {
-            const file = localVideoFile.files[0];
-            if (!file) {
+            const files = Array.from(localVideoFile.files || []);
+            if (!files.length) {
                 return null;
             }
 
+            if (files.length > 1) {
+                // Several local videos play in order, like a playlist.
+                showLocalPlaylist(files);
+                return {
+                    success: true,
+                    local_playlist: true,
+                    message: `Local playlist ready: ${files.length} videos`,
+                    filename: `${files.length} local videos`
+                };
+            }
+
+            // One file is a single playback: drop the previous local list so
+            // the panel and the player cannot disagree.
+            clearLocalPlaylist();
+            const file = files[0];
             if (currentLocalObjectUrl) {
                 URL.revokeObjectURL(currentLocalObjectUrl);
             }
@@ -3375,13 +4102,21 @@ https://example.com/video..."
         });
 
         localVideoFile.addEventListener("change", () => {
-            const file = localVideoFile.files[0];
-            if (file) {
-                localFileName.textContent = "Local file: " + file.name;
-                updateSourceCard("LOCAL", file.name);
+            const files = Array.from(localVideoFile.files || []);
+            if (files.length) {
+                localFileName.textContent = files.length > 1
+                    ? `Local playlist: ${files.length} videos`
+                    : "Local file: " + files[0].name;
+                updateSourceCard(
+                    "LOCAL",
+                    files.length > 1 ? `${files.length} videos` : files[0].name
+                );
                 input.value = "";
-                loadLocalFileDirectly();
-                updateStatus("Local video loaded directly.", "success");
+                const result = loadLocalFileDirectly();
+                updateStatus(
+                    (result && result.message) || "Local video loaded directly.",
+                    "success"
+                );
             } else {
                 localFileName.textContent = "No local video selected.";
             }
@@ -3405,7 +4140,7 @@ https://example.com/video..."
             e.preventDefault();
 
             const url = input.value.trim();
-            const hasLocalFile = Boolean(localVideoFile.files[0]);
+            const hasLocalFile = Boolean((localVideoFile.files || []).length);
             if (!url && !hasLocalFile) {
                 updateStatus("Enter a URL (YouTube, Twitch, Vimeo...) or choose a local file.", "error");
                 return;
@@ -3424,7 +4159,9 @@ https://example.com/video..."
                     data = loadLocalFileDirectly();
                     setProgress(100);
                 } else {
-                    data = await downloadOneUrl(url);
+                    // A new single download is a new playlist: clear the last
+                    // finished one once the server accepts this URL.
+                    data = await downloadOneUrl(url, () => dismissFinishedQueue());
                     setProgress(100);
                 }
 

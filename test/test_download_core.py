@@ -94,6 +94,89 @@ class DownloadCoreTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             download_core.enqueue(["not a url"])
 
+    def test_append_items_continues_a_paused_playlist(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True, "parallel": 1},
+            runner=self.runner(),
+        )
+
+        result = download_core.append_items(
+            job["id"],
+            [
+                "https://example.test/a",
+                "https://example.test/b",
+                "https://example.test/b",
+            ],
+        )
+
+        self.assertEqual(result["added"], 1)
+        detail = result["job"]
+        self.assertEqual(detail["state"], "paused")
+        self.assertEqual(detail["counts"]["total"], 2)
+        self.assertEqual(
+            [item["url"] for item in detail["items"]],
+            ["https://example.test/a", "https://example.test/b"],
+        )
+        self.assertEqual([item["position"] for item in detail["items"]], [1, 2])
+        self.assertEqual(detail["label"], "2 URL(s)")
+        self.assertEqual(self.calls, [])
+
+    def test_append_items_reopens_a_finished_playlist(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"parallel": 1},
+            runner=self.runner(),
+        )
+        with database._conn() as connection:
+            connection.execute(
+                "UPDATE download_items SET state='done', progress=100 WHERE job_id=?",
+                (job["id"],),
+            )
+            connection.execute(
+                "UPDATE download_jobs SET state='done', finished_at=? WHERE id=?",
+                (time.time(), job["id"]),
+            )
+
+        result = download_core.append_items(job["id"], "https://example.test/b")
+
+        self.assertEqual(result["added"], 1)
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(job["id"])["state"] == "done"
+            )
+        )
+        detail = download_core.job_detail(job["id"])
+        self.assertEqual(detail["counts"]["total"], 2)
+        self.assertEqual(detail["counts"]["done"], 2)
+        self.assertEqual(
+            [item["url"] for item in detail["items"]],
+            ["https://example.test/a", "https://example.test/b"],
+        )
+
+    def test_append_items_clears_a_stale_cancel_request(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"parallel": 1},
+            runner=self.runner(),
+            start_paused=True,
+        )
+        self.assertTrue(download_core.cancel_job(job["id"]))
+
+        result = download_core.append_items(job["id"], "https://example.test/b")
+
+        self.assertEqual(result["added"], 1)
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(job["id"])["state"] == "done"
+            )
+        )
+        detail = download_core.job_detail(job["id"])
+        states = {item["url"]: item["state"] for item in detail["items"]}
+        self.assertEqual(states["https://example.test/b"], "done")
+        self.assertEqual(states["https://example.test/a"], "canceled")
+        self.assertEqual(self.calls, ["https://example.test/b"])
+
     # ── ordering ──────────────────────────────────────────────────────────────
 
     def test_finished_items_are_listed_before_pending_ones(self):

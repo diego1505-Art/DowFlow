@@ -44,7 +44,7 @@ from folder_picker import select_cookie_file, select_download_folder
 from jobs import create_job, get_job, list_jobs, start_download_job, update_job
 from logger import get_logger
 from playlist import download_media
-from utils import has_ffmpeg, is_http_url
+from utils import has_ffmpeg, is_http_url, local_thumbnail
 
 if not IS_FROZEN or APP_SCOPE in {"all", "music"}:
     music = importlib.import_module("music")
@@ -172,7 +172,7 @@ def require_electron_desktop_token():
 
 
 def _download_folder(*, create: bool = True) -> Path:
-    folder = get_download_path()
+    folder = get_download_path(required=create)
     if create:
         folder.mkdir(parents=True, exist_ok=True)
     return folder
@@ -207,7 +207,9 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         "/api/update/check",
         "/api/update/install",
     }
-    if path in common_paths or path.startswith(("/static/", "/media/")):
+    if path in common_paths or path.startswith(
+        ("/static/", "/media/", "/api/local-thumbnail/")
+    ):
         return True
     if scope == "all":
         return True
@@ -758,11 +760,13 @@ def update_install():
 
 @app.get("/api/download-folder")
 def download_folder_status():
-    folder = get_download_path(required=False)
+    # Reading the status also recreates the folder when the user deleted it.
+    folder = get_download_path()
     return jsonify(
         {
             "configured": has_configured_download_path(),
             "path": str(folder) if folder else None,
+            "root": str(folder.parent) if folder else None,
             "required": IS_FROZEN and folder is None,
         }
     )
@@ -772,7 +776,12 @@ def download_folder_status():
 def choose_download_folder():
     try:
         current = get_download_path(required=False)
-        initial_directory = str(current if current and current.is_dir() else Path.home())
+        # The picker chooses the root, so it opens on the root folder, not on
+        # DowFlow's own subfolder inside it.
+        initial = current.parent if current else None
+        if initial is None or not initial.is_dir():
+            initial = current if current and current.is_dir() else Path.home()
+        initial_directory = str(initial)
         selected = select_download_folder(initial_directory)
         if not selected:
             return jsonify({"success": False, "cancelled": True}), 200
@@ -802,6 +811,51 @@ def music_download_root():
     except ValueError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     return jsonify({"success": True, "path": str(folder)})
+
+
+LOCAL_COVER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+@app.get("/api/local-thumbnail/<path:name>")
+def local_thumbnail_image(name: str):
+    """Serve a cover for a file in DowFlow's media folder.
+
+    A sidecar image (``track.jpg``) wins.  Otherwise FFmpeg extracts the
+    embedded album art or the first video frame and the result is cached in
+    the data folder.  Anything outside the media folder is refused.
+    """
+    try:
+        folder = _download_folder(create=False)
+    except DownloadPathNotConfigured:
+        abort(404)
+    try:
+        folder = folder.resolve()
+        # Browser-picked files can live in the root itself (for example an old
+        # download).  The cover lookup may read there, but no list ever does.
+        folders = (folder, folder.parent) if folder.parent != folder else (folder,)
+    except OSError:
+        abort(404)
+    target = None
+    for candidate_folder in folders:
+        try:
+            candidate = (candidate_folder / name).resolve()
+        except (OSError, ValueError):
+            continue
+        if candidate.parent == candidate_folder and candidate.is_file():
+            target = candidate
+            break
+    if target is None:
+        abort(404)
+    for extension in LOCAL_COVER_EXTENSIONS:
+        sidecar = target.with_suffix(extension)
+        if sidecar.is_file():
+            return send_from_directory(sidecar.parent, sidecar.name, max_age=86400)
+    if target.suffix.lower() in LOCAL_COVER_EXTENSIONS:
+        return send_from_directory(target.parent, target.name, max_age=86400)
+    cached = local_thumbnail(target, get_data_root() / "thumbnails")
+    if cached is None:
+        abort(404)
+    return send_from_directory(cached.parent, cached.name, max_age=86400)
 
 
 @app.get("/api/local-videos")

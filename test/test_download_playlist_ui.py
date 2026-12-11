@@ -10,6 +10,7 @@ Skipped when Playwright or its Chromium build is unavailable.
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import tempfile
@@ -115,6 +116,24 @@ DONE_DETAIL = {
     ],
 }
 
+
+PARTIAL_DETAIL = {
+    **DONE_DETAIL,
+    "state": "partial",
+    "counts": {**DONE_DETAIL["counts"], "done": 1, "failed": 1},
+    "progress": 50.0,
+    "items": [
+        DONE_DETAIL["items"][0],
+        {
+            **DONE_DETAIL["items"][1],
+            "state": "failed",
+            "progress": 0,
+            "error": "HTTP 403",
+            "relative_path": "",
+            "media_url": None,
+        },
+    ],
+}
 
 APPENDED_DETAIL = {
     **DETAIL,
@@ -314,6 +333,15 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 state["detail"] = appended or state["detail"]
                 refresh_summary()
                 body = {"success": True, "added": 1, "job": state["detail"]}
+            elif "/api/local-thumbnail/" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="image/png",
+                    body=base64.b64decode(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                    ),
+                )
+                return
             elif "/api/local-videos" in url:
                 body = {"success": True, "items": local_videos or []}
             elif "/api/download-queue" in url and request.method == "POST":
@@ -753,6 +781,40 @@ class DownloadPlaylistUiTests(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_a_local_track_without_art_uses_the_server_thumbnail(self):
+        """A picked track without embedded art asks the server for its cover.
+
+        Files picked from the old root keep their sidecar cover even though the
+        library now only lists the dowflow-download folder.
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                self._route(page, detail=DETAIL, jobs=[SUMMARY])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
+                    timeout=8000,
+                )
+                track = Path(self.temporary.name) / "cover-me.mp3"
+                other = Path(self.temporary.name) / "cover-me-too.mp3"
+                track.write_bytes(b"\x00" * 2048)
+                other.write_bytes(b"\x00" * 2048)
+                page.set_input_files("#localVideoFile", [str(track), str(other)])
+                page.wait_for_function(
+                    "document.querySelectorAll('#localPlaylistList .queue-row').length === 2",
+                    timeout=8000,
+                )
+                page.wait_for_function(
+                    "() => { const img = document.querySelector('#localPlaylistList .queue-cover img');"
+                    " return Boolean(img && img.complete && img.naturalWidth > 0"
+                    " && img.getAttribute('src').includes('/api/local-thumbnail/cover-me.mp3')); }",
+                    timeout=15000,
+                )
+            finally:
+                browser.close()
+
     def test_several_local_videos_play_as_a_playlist(self):
         """Choosing several local files builds a local playlist.
 
@@ -773,6 +835,15 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                     "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
                     timeout=8000,
                 )
+
+                # "Choose from downloads" is gone, and the folder button
+                # explains where DowFlow saves its files.
+                self.assertEqual(page.locator("#chooseDownloadedVideo").count(), 0)
+                self.assertIn(
+                    "dowflow-download",
+                    page.get_attribute("#folderMenuToggle", "title"),
+                )
+                self.assertIn("Root folder", page.get_attribute("#folderMenuToggle", "title"))
 
                 first = Path(self.temporary.name) / "local-one.mp4"
                 second = Path(self.temporary.name) / "local-two.mp4"
@@ -804,6 +875,23 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 first_src = page.eval_on_selector("#videoPlayer", "el => el.src")
                 self.assertTrue(first_src.startswith("blob:"), first_src)
 
+                # The small cross folds the playlist away, and its banner
+                # opens the same list again.  Playback continues meanwhile.
+                self.assertTrue(page.is_visible("#localPlaylistCloseBtn"))
+                page.click("#localPlaylistCloseBtn")
+                page.wait_for_function(
+                    "document.querySelector('#localPlaylistPanel').hidden", timeout=4000
+                )
+                self.assertTrue(page.is_visible("#localPlaylistBanner"))
+                self.assertIn(
+                    "Local playlist", page.inner_text("#localPlaylistBanner")
+                )
+                page.click("#localPlaylistBanner")
+                page.wait_for_function(
+                    "!document.querySelector('#localPlaylistPanel').hidden", timeout=4000
+                )
+                self.assertFalse(page.is_visible("#localPlaylistBanner"))
+
                 page.eval_on_selector(
                     "#videoPlayer", "el => el.dispatchEvent(new Event('ended'))"
                 )
@@ -825,6 +913,143 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 self.assertNotEqual(third_src, second_src)
                 self.assertIsNone(page.get_attribute("#queuePanel", "hidden"))
                 self.assertFalse(errors, f"page errors: {errors}")
+            finally:
+                browser.close()
+
+    def test_the_close_button_clears_a_finished_playlist_for_good(self):
+        """The cross on a finished list removes it from the server.
+
+        Closing the list used to be local to the page: a reload, another
+        browser or a restart brought the finished playlist back.
+        """
+        summary = {key: value for key, value in DONE_DETAIL.items() if key != "items"}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                state = self._route(page, detail=DONE_DETAIL, jobs=[summary])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 2", timeout=8000
+                )
+                # A finished list is restored as its bar: open it first.
+                page.click("#queueBanner")
+                self.assertIn(
+                    "Clear the finished list",
+                    page.get_attribute("#queueCollapseBtn", "title") or "",
+                )
+
+                with page.expect_response(
+                    lambda response: "/dismiss" in response.url
+                    and "/api/download-queue/" in response.url
+                ) as dismissed:
+                    page.click("#queueCollapseBtn")
+                self.assertEqual(dismissed.value.status, 200)
+                self.assertTrue(state["dismissed"])
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queueBanner", "hidden"))
+
+                with page.expect_response(
+                    lambda response: "/api/download-queue?limit=1" in response.url
+                ):
+                    page.reload(wait_until="load")
+                page.wait_for_timeout(300)
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertEqual(
+                    page.evaluate("document.querySelectorAll('.queue-row').length"), 0
+                )
+            finally:
+                browser.close()
+
+    def test_the_close_button_only_hides_a_running_playlist(self):
+        """Closing a live list must not dismiss it: it keeps downloading."""
+        dismiss_requests: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.on(
+                    "request",
+                    lambda request: dismiss_requests.append(request.url)
+                    if "/dismiss" in request.url
+                    else None,
+                )
+                self._route(page, detail=DETAIL, jobs=[SUMMARY])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 3", timeout=8000
+                )
+                self.assertIn(
+                    "Hide the list",
+                    page.get_attribute("#queueCollapseBtn", "title") or "",
+                )
+
+                page.click("#queueCollapseBtn")
+                page.wait_for_timeout(200)
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertEqual(dismiss_requests, [])
+
+                with page.expect_response(
+                    lambda response: "/api/download-queue?limit=1" in response.url
+                ):
+                    page.reload(wait_until="load")
+                page.wait_for_timeout(300)
+                # The running list is still there, behind its bar.
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertIn("1/3 downloaded", page.inner_text("#queueBannerText"))
+                self.assertEqual(dismiss_requests, [])
+            finally:
+                browser.close()
+
+    def test_the_close_button_keeps_a_failed_playlist_retryable(self):
+        """The cross must not throw away a list that still has failed items.
+
+        "Retry failed" lives in the list; clearing it would make a failed
+        download impossible to retry from the page.
+        """
+        summary = {
+            key: value for key, value in PARTIAL_DETAIL.items() if key != "items"
+        }
+        dismiss_requests: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.on(
+                    "request",
+                    lambda request: dismiss_requests.append(request.url)
+                    if "/dismiss" in request.url
+                    else None,
+                )
+                self._route(page, detail=PARTIAL_DETAIL, jobs=[summary])
+                page.goto(self.base_url, wait_until="load")
+                page.wait_for_function(
+                    "document.querySelectorAll('.queue-row').length === 2", timeout=8000
+                )
+                page.click("#queueBanner")
+                self.assertTrue(page.is_visible("#queueRetryBtn"))
+                self.assertIn(
+                    "Failed items can still be retried",
+                    page.get_attribute("#queueCollapseBtn", "title") or "",
+                )
+
+                page.click("#queueCollapseBtn")
+                page.wait_for_timeout(200)
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertEqual(dismiss_requests, [])
+
+                page.click("#queueBanner")
+                self.assertTrue(page.is_visible("#queueRetryBtn"))
+                self.assertEqual(
+                    page.eval_on_selector_all(
+                        ".queue-row.failed", "rows => rows.length"
+                    ),
+                    1,
+                )
             finally:
                 browser.close()
 

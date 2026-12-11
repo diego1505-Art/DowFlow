@@ -77,9 +77,11 @@ def _initial_data_root() -> Path:
 
 
 BASE_DIR = _initial_data_root()
-# Every download lands directly in this folder; the default is the Windows
-# user's Downloads folder (%USERPROFILE%\Downloads).
+# The default root folder is the Windows user's Downloads folder.
+# DowFlow never writes media directly into the root: every submenu uses one
+# dedicated folder inside it, so other files in the root stay untouched.
 DOWNLOAD_FOLDER = Path.home() / "Downloads"
+DOWNLOAD_SUBFOLDER = "dowflow-download"
 CONFIG_FILE = BASE_DIR / "config.json"
 BIN_FOLDER = BASE_DIR / "bin"
 APP_SCOPE_FILE = (
@@ -268,15 +270,26 @@ def get_download_path(*, required: Literal[True] = True) -> Path: ...
 def get_download_path(*, required: Literal[False]) -> Path | None: ...
 
 
+def get_download_root() -> Path:
+    """Return the root folder the user chose, or the Windows default."""
+    return _saved_download_path() or DOWNLOAD_FOLDER
+
+
 def get_download_path(*, required: bool = True) -> Path | None:
-    """Return the configured download folder, or the development default."""
+    """Return DowFlow's own media folder inside the configured root.
+
+    Video, audio and music all use ``<root>/dowflow-download``.  The folder is
+    recreated when it is missing; anything else in the root is ignored.
+    """
     with _CONFIG_LOCK:
-        saved_path = _saved_download_path()
-        if saved_path is not None:
-            return saved_path
-        # Every edition starts in the Windows Downloads folder; the in-app
-        # buttons change it later, so the first launch never has to ask.
-        return DOWNLOAD_FOLDER
+        folder = get_download_root() / DOWNLOAD_SUBFOLDER
+        if required:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                # A disconnected drive must not break the status endpoints.
+                pass
+        return folder
 
 
 def get_bin_folder() -> Path:
@@ -357,27 +370,42 @@ def configure_runtime_paths(download_path: str | Path | None = None) -> Path:
 
 
 def set_download_path(path: str | Path) -> Path:
-    """Persist and create the selected download folder."""
+    """Persist a root folder and return the DowFlow media folder inside it.
+
+    The root keeps its other files; only ``dowflow-download`` belongs to
+    DowFlow.  The folder is created now and again whenever it is missing.
+    """
     selected_path = Path(path).expanduser().resolve()
     if not selected_path.is_dir():
         raise ValueError("The selected download folder does not exist.")
+    # Picking DowFlow's own folder means the same root, not a nested folder.
+    root_path = (
+        selected_path.parent
+        if selected_path.name.casefold() == DOWNLOAD_SUBFOLDER
+        else selected_path
+    )
+    media_folder = root_path / DOWNLOAD_SUBFOLDER
+    try:
+        media_folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise ValueError(f"The selected download folder is not writable: {error}")
 
     with _CONFIG_LOCK:
-        # Only the download path is recorded. Config, database, logs and tools
+        # Only the root path is recorded. Config, database, logs and tools
         # stay in the shared data root (%LOCALAPPDATA%\\DowFlow\\data for an
         # installed edition), so the chosen folder never receives app files.
         get_bin_folder().mkdir(parents=True, exist_ok=True)
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         temporary_file = CONFIG_FILE.with_suffix(".json.tmp")
         temporary_file.write_text(
-            json.dumps({"download_path": str(selected_path)}, indent=2),
+            json.dumps({"download_path": str(root_path)}, indent=2),
             encoding="utf-8",
         )
         temporary_file.replace(CONFIG_FILE)
         initialize_portable_data()
         configure_runtime_paths()
 
-    return selected_path
+    return media_folder
 
 
 def has_configured_download_path() -> bool:

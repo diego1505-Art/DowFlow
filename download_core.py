@@ -763,13 +763,18 @@ def job_detail(job_id: str) -> dict[str, Any] | None:
     items = []
     for row in rows:
         relative = row["relative_path"] or ""
+        thumbnail = row["thumbnail"]
+        if not thumbnail and row["is_local"] and relative:
+            # The page fetches the cover from the file itself (album art or a
+            # video frame).  A track without art shows the music placeholder.
+            thumbnail = f"/api/local-thumbnail/{quote(relative)}"
         items.append(
             {
                 "id": row["id"],
                 "position": int(row["position"]),
                 "url": row["url"],
                 "title": row["title"] or item_title_hint(row["url"]),
-                "thumbnail": row["thumbnail"],
+                "thumbnail": thumbnail,
                 "duration": row["duration"],
                 "state": row["state"],
                 "progress": round(float(row["progress"] or 0.0), 1),

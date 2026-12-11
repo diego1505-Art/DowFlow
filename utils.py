@@ -1,5 +1,7 @@
+import hashlib
 import os
 import shutil
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -50,6 +52,94 @@ def has_ffmpeg() -> bool:
 def clear_ffmpeg_cache() -> None:
     _resolve_ffmpeg_dir.cache_clear()
     has_ffmpeg.cache_clear()
+    _ffmpeg_executable.cache_clear()
+
+
+@lru_cache(maxsize=1)
+def _ffmpeg_executable() -> str | None:
+    """Return the FFmpeg command, or None when no copy is available."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    folder = _resolve_ffmpeg_dir()
+    if not folder:
+        return None
+    for name in ("ffmpeg.exe", "ffmpeg"):
+        candidate = Path(folder) / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def local_thumbnail(source: Path, cache_dir: Path, timeout: float = 20.0) -> Path | None:
+    """Return a cached JPEG preview for a local media file.
+
+    Video files give their first frame.  Audio files give their embedded album
+    art when they carry one; a track without art returns None, so the page
+    shows its music placeholder instead of a broken image.
+    """
+    try:
+        stat = source.stat()
+    except OSError:
+        return None
+    key = hashlib.sha1(
+        f"{source.resolve()}|{stat.st_size}|{stat.st_mtime_ns}".encode("utf-8")
+    ).hexdigest()[:20]
+    target = cache_dir / f"{key}.jpg"
+    if target.is_file():
+        return target
+    # A file with no cover must not start FFmpeg again on every page load.
+    missing = cache_dir / f"{key}.none"
+    if missing.is_file():
+        return None
+    ffmpeg = _ffmpeg_executable()
+    if ffmpeg is None:
+        return None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    temporary = cache_dir / f"{key}.tmp.jpg"
+    command = [
+        ffmpeg,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(source),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=320:-2",
+        "-q:v",
+        "4",
+        str(temporary),
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        temporary.unlink(missing_ok=True)
+        return None
+    if completed.returncode != 0 or not temporary.is_file() or temporary.stat().st_size == 0:
+        temporary.unlink(missing_ok=True)
+        try:
+            missing.write_text("no cover", encoding="ascii")
+        except OSError:
+            pass
+        return None
+    try:
+        temporary.replace(target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        return None
+    return target
+
 
 def is_http_url(value: str) -> bool:
     """Check whether a string is an HTTP(S) URL."""

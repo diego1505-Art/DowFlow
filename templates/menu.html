@@ -234,11 +234,11 @@
     </section>
 
     <dialog id="downloadFolderDialog" aria-labelledby="downloadFolderTitle">
-        <h2 id="downloadFolderTitle">Choose a download folder</h2>
-        <p>DowFlow needs a writable folder for downloaded videos, music and playlists.</p>
+        <h2 id="downloadFolderTitle">Choose a root folder</h2>
+        <p>DowFlow saves every download in a <strong>dowflow-download</strong> folder inside the root folder you choose. Other files in the root are ignored.</p>
         <p id="downloadFolderStatus">No folder selected.</p>
         <div class="dialog-actions">
-            <button class="action-button" id="chooseDownloadFolderButton" type="button">Choose folder</button>
+            <button class="action-button" id="chooseDownloadFolderButton" type="button">Choose root folder</button>
         </div>
     </dialog>
 
@@ -251,7 +251,7 @@
             try {
                 const response = await fetch("/api/download-folder");
                 const data = await response.json();
-                folderStatus.textContent = data.path ? "Active folder: " + data.path : "No folder selected.";
+                folderStatus.textContent = data.path ? "Downloads: " + data.path : "No folder selected.";
                 if (data.required && !folderDialog.open) folderDialog.showModal();
             } catch {
                 folderStatus.textContent = "Unable to read the download folder.";
@@ -264,7 +264,7 @@
                 const response = await fetch("/api/download-folder/select", { method: "POST" });
                 const data = await response.json();
                 if (data.success) {
-                    folderStatus.textContent = "Active folder: " + data.path;
+                    folderStatus.textContent = "Downloads: " + data.path;
                     folderDialog.close();
                 } else if (data.error) {
                     folderStatus.textContent = data.error;

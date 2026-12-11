@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -157,10 +158,9 @@ class PortableConfigurationTests(unittest.TestCase):
         with patch.object(config, "IS_FROZEN", True), patch.object(
             config, "_saved_download_path", return_value=None
         ):
-            self.assertEqual(
-                config.get_download_path(required=False), config.DOWNLOAD_FOLDER
-            )
-            self.assertEqual(config.get_download_path(), config.DOWNLOAD_FOLDER)
+            expected = config.DOWNLOAD_FOLDER / config.DOWNLOAD_SUBFOLDER
+            self.assertEqual(config.get_download_path(required=False), expected)
+            self.assertEqual(config.get_download_path(), expected)
 
     def test_selected_folder_is_saved_without_copying_bundled_media(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -178,8 +178,9 @@ class PortableConfigurationTests(unittest.TestCase):
             with patch.object(config, "IS_FROZEN", True), patch.object(
                 config, "BASE_DIR", app_dir
             ), patch.object(config, "CONFIG_FILE", config_file):
-                self.assertEqual(config.set_download_path(selected), selected.resolve())
-                self.assertEqual(config.get_download_path(), selected.resolve())
+                media = (selected / config.DOWNLOAD_SUBFOLDER).resolve()
+                self.assertEqual(config.set_download_path(selected), media)
+                self.assertEqual(config.get_download_path(), media)
 
             self.assertEqual(
                 json.loads(config_file.read_text(encoding="utf-8"))["download_path"],
@@ -187,7 +188,10 @@ class PortableConfigurationTests(unittest.TestCase):
             )
             self.assertFalse(selected_config.exists())
             self.assertTrue((app_dir / "bin").is_dir())
-            self.assertEqual(list(selected.iterdir()), [])
+            self.assertEqual(
+                [path.name for path in selected.iterdir()],
+                [config.DOWNLOAD_SUBFOLDER],
+            )
 
     def test_source_folder_selection_keeps_data_in_the_project(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -202,12 +206,16 @@ class PortableConfigurationTests(unittest.TestCase):
             ), patch.object(config, "BASE_DIR", project), patch.object(
                 config, "CONFIG_FILE", project / "config.json"
             ), patch.object(config, "BIN_FOLDER", project / "bin"):
+                media = (selected / config.DOWNLOAD_SUBFOLDER).resolve()
                 config.set_download_path(selected)
-                self.assertEqual(config.get_download_path(), selected.resolve())
+                self.assertEqual(config.get_download_path(), media)
 
             self.assertTrue((project / "config.json").is_file())
             self.assertTrue((project / "bin").is_dir())
-            self.assertEqual(list(selected.iterdir()), [])
+            self.assertEqual(
+                [path.name for path in selected.iterdir()],
+                [config.DOWNLOAD_SUBFOLDER],
+            )
 
     def test_a_frozen_build_never_writes_its_data_into_the_download_folder(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -226,7 +234,92 @@ class PortableConfigurationTests(unittest.TestCase):
 
             self.assertTrue((app_dir / "config.json").is_file())
             self.assertTrue((app_dir / "bin").is_dir())
-            self.assertEqual(list(downloads.iterdir()), [])
+            self.assertEqual(
+                [path.name for path in downloads.iterdir()],
+                [config.DOWNLOAD_SUBFOLDER],
+            )
+
+    def test_the_dowflow_download_folder_is_recreated_and_other_files_are_ignored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            project.mkdir()
+            config_file = project / "config.json"
+
+            with patch.object(config, "IS_FROZEN", False), patch.object(
+                config, "ELECTRON_SHELL", False
+            ), patch.object(config, "BASE_DIR", project), patch.object(
+                config, "CONFIG_FILE", config_file
+            ), patch.object(config, "BIN_FOLDER", project / "bin"):
+                media = (root / config.DOWNLOAD_SUBFOLDER).resolve()
+                self.assertEqual(config.set_download_path(root), media)
+                (root / "other-file.txt").write_text("keep", encoding="utf-8")
+
+                # The user deletes DowFlow's folder: the next access recreates
+                # it and the unrelated files in the root stay as they are.
+                shutil.rmtree(media)
+                self.assertEqual(config.get_download_path(), media)
+
+                # Picking DowFlow's own folder must not nest another one.
+                self.assertEqual(config.set_download_path(media), media)
+                self.assertEqual(config.get_download_path(), media)
+
+            self.assertTrue(media.is_dir())
+            self.assertEqual((root / "other-file.txt").read_text(encoding="utf-8"), "keep")
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir() if path.is_file()),
+                ["other-file.txt"],
+            )
+
+    def test_the_local_thumbnail_route_serves_a_sidecar_cover(self):
+        import app as app_module
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "song.mp3").write_bytes(b"audio")
+            (folder / "song.jpg").write_bytes(b"cover")
+
+            with patch.object(app_module, "_download_folder", return_value=folder):
+                response = app_module.app.test_client().get(
+                    "/api/local-thumbnail/song.mp3"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, b"cover")
+                response.close()
+
+    def test_the_local_thumbnail_route_finds_a_cover_in_the_root(self):
+        import app as app_module
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "dowflow-download"
+            folder.mkdir()
+            (root / "old-song.mp3").write_bytes(b"audio")
+            (root / "old-song.jpg").write_bytes(b"root-cover")
+
+            with patch.object(app_module, "_download_folder", return_value=folder):
+                response = app_module.app.test_client().get(
+                    "/api/local-thumbnail/old-song.mp3"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, b"root-cover")
+                response.close()
+
+    def test_the_local_thumbnail_route_refuses_a_path_outside_the_folder(self):
+        import app as app_module
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "media"
+            folder.mkdir()
+            outside = Path(temporary) / "secret.mp4"
+            outside.write_bytes(b"secret")
+
+            with patch.object(app_module, "_download_folder", return_value=folder):
+                response = app_module.app.test_client().get(
+                    "/api/local-thumbnail/../secret.mp4"
+                )
+
+            self.assertEqual(response.status_code, 404)
 
     def test_an_unpacked_build_keeps_data_in_the_local_app_data_folder(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -550,7 +643,11 @@ class LocalVideoApiTests(unittest.TestCase):
         self.assertIn(b"downloadFolderDialog", menu_response.data)
         self.assertEqual(video_response.status_code, 200)
         self.assertIn(b"chooseDownloadFolder", video_response.data)
-        self.assertIn(b"chooseDownloadedVideo", video_response.data)
+        # The old "Choose from downloads" button is gone; the folder button
+        # now explains the dowflow-download root behaviour on hover.
+        self.assertNotIn(b"chooseDownloadedVideo", video_response.data)
+        self.assertIn(b"folderMenuToggle", video_response.data)
+        self.assertIn(b"dowflow-download", video_response.data)
 
         # Music is an in-window workspace; the old separate pages never existed
         # and the scoped Music backend still only serves its API.

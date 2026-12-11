@@ -91,7 +91,7 @@ python -m playwright install chromium
 python launcher.py
 ```
 
-Downloads default to `%USERPROFILE%\Downloads`; the `+` folder control changes the destination and saves it in `config.json`. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
+Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the folder control changes the root folder and saves it in `config.json`. DowFlow creates the `dowflow-download` subfolder again if it is deleted, and ignores other files in the root. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
 
 ## DowFlow Ultimate (Stremio addon)
 

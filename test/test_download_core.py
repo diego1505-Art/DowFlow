@@ -247,6 +247,10 @@ class DownloadCoreTestCase(unittest.TestCase):
         )["job"]
 
         self.assertEqual(detail["items"][-1]["media_url"], "/media/clip%20%231.mp4")
+        self.assertEqual(
+            detail["items"][-1]["thumbnail"],
+            "/api/local-thumbnail/clip%20%231.mp4",
+        )
 
     def test_retry_clears_a_dismissed_marker(self):
         job = download_core.enqueue(

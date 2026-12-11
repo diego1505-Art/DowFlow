@@ -216,10 +216,50 @@ class DownloadPlaylistUiTests(unittest.TestCase):
         appended=None,
         local_videos=None,
         download_fails=False,
-    ) -> None:
+        state=None,
+    ) -> dict:
         settled = detail or DETAIL
-        listed = jobs if jobs is not None else []
-        state = {"appended": False}
+        # The stub owns the server state: local items and the dismissal stay
+        # there, so a reload or a new browser context reads the same playlist.
+        state = state or {
+            "detail": settled,
+            "jobs": list(jobs if jobs is not None else []),
+            "dismissed": False,
+        }
+
+        def refresh_summary() -> None:
+            summary = {
+                key: value for key, value in state["detail"].items() if key != "items"
+            }
+            if state["jobs"]:
+                state["jobs"][0] = summary
+            else:
+                state["jobs"] = [summary]
+
+        def add_local_item(path: str) -> dict:
+            current = state["detail"]
+            items = list(current.get("items") or [])
+            counts = dict(current.get("counts") or {})
+            items.append(
+                {
+                    "id": f"local-{len(items) + 1}",
+                    "position": len(items) + 1,
+                    "url": f"local:{path}",
+                    "title": path,
+                    "thumbnail": None,
+                    "state": "done",
+                    "progress": 100,
+                    "relative_path": path,
+                    "media_url": f"/media/{path}",
+                    "local": True,
+                }
+            )
+            counts["total"] = counts.get("total", 0) + 1
+            counts["done"] = counts.get("done", 0) + 1
+            updated = {**current, "items": items, "counts": counts}
+            state["detail"] = updated
+            refresh_summary()
+            return updated
 
         def handler(route):
             request = route.request
@@ -253,18 +293,38 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                         },
                     },
                 }
+            elif "/dismiss" in url and "/api/download-queue/" in url:
+                state["dismissed"] = True
+                body = {"success": True, "changed": True}
+            elif "/local" in url and "/api/download-queue/" in url:
+                payload = request.post_data_json or {}
+                paths = payload.get("paths") or []
+                if not paths:
+                    route.fulfill(
+                        status=400,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {"success": False, "error": "Choose a downloaded video."}
+                        ),
+                    )
+                    return
+                updated = add_local_item(str(paths[0]))
+                body = {"success": True, "added": 1, "skipped": [], "job": updated}
             elif "/append" in url and "/api/download-queue/" in url:
-                state["appended"] = True
-                body = {"success": True, "added": 1, "job": appended or settled}
+                state["detail"] = appended or state["detail"]
+                refresh_summary()
+                body = {"success": True, "added": 1, "job": state["detail"]}
             elif "/api/local-videos" in url:
                 body = {"success": True, "items": local_videos or []}
             elif "/api/download-queue" in url and request.method == "POST":
                 body = {"success": True, "job": SUMMARY}
             elif "/api/download-queue/" in url:
-                current = appended if state["appended"] and appended else settled
-                body = {"success": True, "job": current}
+                body = {"success": True, "job": state["detail"]}
             elif "/api/download-queue" in url:
-                body = {"success": True, "jobs": listed, "parallel": 2}
+                jobs = list(state["jobs"])
+                if state["dismissed"] and jobs:
+                    jobs = [{**jobs[0], "dismissed": True}, *jobs[1:]]
+                body = {"success": True, "jobs": jobs, "parallel": 2}
             elif "/api/download-folder" in url:
                 body = {"path": "C:/downloads"}
             elif "/check-ffmpeg" in url:
@@ -282,6 +342,7 @@ class DownloadPlaylistUiTests(unittest.TestCase):
         page.route("**/check-ffmpeg*", handler)
         page.route("**/download-async*", handler)
         page.route("**/jobs/**", handler)
+        return state
 
     def test_a_list_renders_as_a_playlist_with_finished_items_first(self):
         errors: list[str] = []
@@ -424,7 +485,12 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
 
                 page.fill("#videoUrl", "https://example.test/single")
-                page.click("#downloadBtn")
+                with page.expect_response(
+                    lambda response: "/dismiss" in response.url
+                    and "/api/download-queue/" in response.url
+                ) as dismissed:
+                    page.click("#downloadBtn")
+                self.assertEqual(dismissed.value.status, 200)
                 page.wait_for_function(
                     "document.querySelector('#statusMessage').textContent.includes('single.mp4')",
                     timeout=8000,
@@ -432,9 +498,10 @@ class DownloadPlaylistUiTests(unittest.TestCase):
 
                 self.assertIsNotNone(page.get_attribute("#queueBanner", "hidden"))
                 self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
-                self.assertEqual(
-                    page.evaluate("localStorage.getItem('dowflow.queueDismissedJob')"),
-                    JOB_ID,
+                # Nothing is written to this browser: the dismissal is on the
+                # server, so a reload on any port keeps the playlist cleared.
+                self.assertIsNone(
+                    page.evaluate("localStorage.getItem('dowflow.queueDismissedJob')")
                 )
 
                 with page.expect_response(
@@ -478,9 +545,13 @@ class DownloadPlaylistUiTests(unittest.TestCase):
 
                 self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
                 self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
-                self.assertIsNone(
-                    page.evaluate("localStorage.getItem('dowflow.queueDismissedJob')")
-                )
+                # No dismissal was stored: a reload still shows the playlist.
+                with page.expect_response(
+                    lambda response: "/api/download-queue?limit=1" in response.url
+                ):
+                    page.reload(wait_until="load")
+                page.wait_for_timeout(300)
+                self.assertIsNone(page.get_attribute("#queueBanner", "hidden"))
                 page.click("#queueBanner")
                 self.assertEqual(
                     page.eval_on_selector_all(
@@ -564,7 +635,7 @@ class DownloadPlaylistUiTests(unittest.TestCase):
             browser = playwright.chromium.launch()
             try:
                 page = browser.new_page()
-                self._route(
+                state = self._route(
                     page,
                     detail=DETAIL,
                     jobs=[SUMMARY],
@@ -592,10 +663,15 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                     ),
                     4,
                 )
+                self.assertIn("2/4 downloaded", page.inner_text("#queueSummary"))
                 self.assertIn("1 local", page.inner_text("#queueSummary"))
                 self.assertEqual(
                     page.inner_text("#queuePlaylist .queue-row:last-child .queue-title"),
                     "local-one.mp4",
+                )
+                # The addition is not written to this browser at all.
+                self.assertIsNone(
+                    page.evaluate("localStorage.getItem('dowflow.queueLocalItems')")
                 )
 
                 page.click("#queuePlaylist .queue-row:last-child")
@@ -603,8 +679,8 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 src = page.eval_on_selector("#videoPlayer", "el => el.src")
                 self.assertIn("local-one.mp4", src)
 
-                # The local addition belongs to the playlist, not to this
-                # page load: it comes back with the job after a reload.
+                # The local addition lives in the job: a reload gets it from
+                # the server, with no browser storage to replay.
                 page.reload(wait_until="load")
                 page.wait_for_function(
                     "Array.from(document.querySelectorAll('#queuePlaylist .queue-state'))"
@@ -617,7 +693,35 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                     ),
                     4,
                 )
+                self.assertIn("2/4 downloaded", page.inner_text("#queueSummary"))
                 self.assertIn("1 local", page.inner_text("#queueSummary"))
+
+                # A new browser context has an empty localStorage, yet the
+                # same playlist comes back from the server.
+                second_context = browser.new_context()
+                try:
+                    second_page = second_context.new_page()
+                    self._route(second_page, state=state)
+                    second_page.goto(self.base_url, wait_until="load")
+                    second_page.wait_for_function(
+                        "Array.from(document.querySelectorAll('#queuePlaylist .queue-state'))"
+                        ".some(badge => badge.textContent === 'LOCAL')",
+                        timeout=8000,
+                    )
+                    self.assertEqual(
+                        second_page.eval_on_selector_all(
+                            "#queuePlaylist .queue-row", "rows => rows.length"
+                        ),
+                        4,
+                    )
+                    self.assertEqual(
+                        second_page.evaluate(
+                            "localStorage.getItem('dowflow.queueLocalItems')"
+                        ),
+                        None,
+                    )
+                finally:
+                    second_context.close()
             finally:
                 browser.close()
 

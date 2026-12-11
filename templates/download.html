@@ -2255,15 +2255,12 @@ https://example.com/video..."
         let currentLocalObjectUrl = null;
         let localPlaylistUrls = [];
         let localPlaylistItems = [];
-        let queueLocalItems = [];
         let addVideosLocalVideos = new Map();
         let downloadedVideos = [];
         let currentUrlOptionsProfile = null;
         let urlOptionsLoadedFor = "";
         let subtitleTrackState = { tracks: [], activeIndex: -1 };
         const speedValues = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 8, 16];
-        const QUEUE_LOCAL_STORAGE_KEY = "dowflow.queueLocalItems";
-        const QUEUE_DISMISSED_KEY = "dowflow.queueDismissedJob";
         const FINISHED_QUEUE_STATES = new Set(["done", "failed", "partial", "canceled"]);
 
         adaptiveQualityToggle.addEventListener("change", () => {
@@ -2816,62 +2813,24 @@ https://example.com/video..."
             return queueState.detail || queueState.job;
         }
 
-        function saveQueueLocalItems(jobId) {
-            if (!jobId) return;
-            try {
-                localStorage.setItem(
-                    QUEUE_LOCAL_STORAGE_KEY,
-                    JSON.stringify({ jobId: jobId, items: queueLocalItems })
-                );
-            } catch (error) {
-                // Private mode: the additions stay for this session only.
-            }
-        }
-
-        function loadQueueLocalItems(jobId) {
-            try {
-                const saved = JSON.parse(localStorage.getItem(QUEUE_LOCAL_STORAGE_KEY) || "null");
-                if (!saved || saved.jobId !== jobId || !Array.isArray(saved.items)) return [];
-                return saved.items
-                    .filter((item) => item && item.id && item.relative_path && item.media_url)
-                    .map((item) => ({ ...item, local: true, state: "done", progress: 100 }));
-            } catch (error) {
-                return [];
-            }
-        }
-
-        function clearQueueLocalItems() {
-            queueLocalItems = [];
-            try {
-                localStorage.removeItem(QUEUE_LOCAL_STORAGE_KEY);
-            } catch (error) {
-                // Private mode: nothing to clear.
-            }
-        }
-
-        function forgetDismissedQueue(jobId) {
-            try {
-                if (localStorage.getItem(QUEUE_DISMISSED_KEY) === jobId) {
-                    localStorage.removeItem(QUEUE_DISMISSED_KEY);
-                }
-            } catch (error) {
-                // Private mode: no saved marker.
-            }
-        }
-
         function dismissFinishedQueue() {
             const job = currentPlaylistJob();
             if (!job || !FINISHED_QUEUE_STATES.has(job.state)) return false;
-            try {
-                localStorage.setItem(QUEUE_DISMISSED_KEY, job.id);
-            } catch (error) {
-                // Private mode: the next reload restores the old list.
-            }
+            // Keep the dismissal on the server: a refresh, another browser or
+            // another port must not bring the old playlist back.
+            fetch(`/api/download-queue/${encodeURIComponent(job.id)}/dismiss`, {
+                method: "POST",
+                // A reload right after a single download must not abort the
+                // request that saves the dismissal on the server.
+                keepalive: true
+            }).catch(() => {
+                // The list stays hidden for this session; a reload can restore
+                // it only if the server could not save the dismissal.
+            });
             stopQueuePolling();
             queueState.job = null;
             queueState.detail = null;
             queueState.failures = 0;
-            clearQueueLocalItems();
             queuePlaylist.replaceChildren();
             queuePanel.hidden = true;
             queueBanner.hidden = true;
@@ -3166,6 +3125,15 @@ https://example.com/video..."
             }
         });
 
+        function queueItems() {
+            const job = queueState.detail || queueState.job;
+            return job && Array.isArray(job.items) ? job.items : [];
+        }
+
+        function queueLocalCount() {
+            return queueItems().filter((item) => item.local).length;
+        }
+
         function renderQueue(job) {
             if (!job) {
                 return;
@@ -3174,6 +3142,8 @@ https://example.com/video..."
             queueAddUrlsBtn.hidden = Boolean(job.kind && job.kind !== "video");
             queuePlaylist.hidden = false;
             const counts = job.counts || {};
+            const jobItems = job.items || [];
+            const localCount = jobItems.filter((item) => item.local).length;
             queueTitle.textContent = job.label || "Download list";
             const parts = [
                 `${counts.done || 0}/${counts.total || 0} downloaded`,
@@ -3183,8 +3153,8 @@ https://example.com/video..."
             if (counts.failed) {
                 parts.push(`${counts.failed} failed`);
             }
-            if (queueLocalItems.length) {
-                parts.push(`${queueLocalItems.length} local`);
+            if (localCount) {
+                parts.push(`${localCount} local`);
             }
             if (job.state === "paused" || job.state === "canceled") {
                 parts.push(job.state);
@@ -3198,17 +3168,7 @@ https://example.com/video..."
             );
             const scrollTop = queuePlaylist.scrollTop;
             const fragment = document.createDocumentFragment();
-            const jobItems = job.items || [];
             jobItems.forEach((item) => {
-                const row = existing.get(item.id) || buildQueueRow(item);
-                fragment.appendChild(updateQueueRow(row, item));
-            });
-            const highestPosition = jobItems.reduce(
-                (highest, item) => Math.max(highest, Number(item.position) || 0),
-                0
-            );
-            queueLocalItems.forEach((item, offset) => {
-                item.position = highestPosition + offset + 1;
                 const row = existing.get(item.id) || buildQueueRow(item);
                 fragment.appendChild(updateQueueRow(row, item));
             });
@@ -3230,8 +3190,9 @@ https://example.com/video..."
                 return;
             }
             const counts = job.counts || {};
+            const localCount = queueLocalCount();
             queueBannerTitle.textContent = job.label || "Download list";
-            queueBannerText.textContent = `${counts.done || 0}/${counts.total || 0} downloaded · ${counts.running || 0} running${counts.failed ? ` · ${counts.failed} failed` : ""}${queueLocalItems.length ? ` · ${queueLocalItems.length} local` : ""}`;
+            queueBannerText.textContent = `${counts.done || 0}/${counts.total || 0} downloaded · ${counts.running || 0} running${counts.failed ? ` · ${counts.failed} failed` : ""}${localCount ? ` · ${localCount} local` : ""}`;
             queueBannerFill.style.width = `${job.progress || 0}%`;
         }
 
@@ -3302,7 +3263,9 @@ https://example.com/video..."
             // Only fill an empty player. Whatever the user is watching stays:
             // the end of a list must not interrupt it or reset the chain to
             // item 1. A finished row stays clickable either way.
-            const firstDone = (job.items || []).find((item) => item.state === "done" && dataPlayable(item));
+            const firstDone = (job.items || []).find(
+                (item) => item.state === "done" && !item.local && dataPlayable(item)
+            );
             if (firstDone && autoplayNext && !videoPlayer.src && job.state !== "canceled") {
                 playQueuedItem(firstDone, false);
             }
@@ -3376,12 +3339,6 @@ https://example.com/video..."
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "Unable to queue the list.");
                 }
-                clearQueueLocalItems();
-                try {
-                    localStorage.removeItem(QUEUE_DISMISSED_KEY);
-                } catch (error) {
-                    // Private mode: no saved marker.
-                }
                 queueState.job = data.job;
                 queueState.detail = null;
                 setQueueCollapsed(false);
@@ -3417,20 +3374,14 @@ https://example.com/video..."
                 if (!job) {
                     return;
                 }
-                // A single download starts a fresh playlist: the finished list
-                // it replaced must not come back on the next reload.
-                let dismissed = "";
-                try {
-                    dismissed = localStorage.getItem(QUEUE_DISMISSED_KEY) || "";
-                } catch (error) {
-                    // Private mode: no saved marker.
-                }
-                if (dismissed && job.id === dismissed && FINISHED_QUEUE_STATES.has(job.state)) {
+                // A dismissed playlist is still the newest job: ignoring it
+                // hides the list on every browser and port, and never reveals
+                // the older playlist it replaced.
+                if (job.dismissed) {
                     return;
                 }
                 queueState.job = job;
                 queueAddUrlsBtn.hidden = Boolean(job.kind && job.kind !== "video");
-                queueLocalItems = loadQueueLocalItems(job.id);
                 if (["queued", "running", "paused"].includes(job.state)) {
                     syncQueueVisibility();
                     startQueuePolling();
@@ -3489,10 +3440,9 @@ https://example.com/video..."
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "Unable to read downloaded videos.");
                 }
-                const unavailable = new Set([
-                    ...(job.items || []).map((item) => item.relative_path).filter(Boolean),
-                    ...queueLocalItems.map((item) => item.relative_path).filter(Boolean),
-                ]);
+                const unavailable = new Set(
+                    (job.items || []).map((item) => item.relative_path).filter(Boolean)
+                );
                 const videos = [];
                 for (const video of data.items || []) {
                     const path = video.relative_path;
@@ -3584,7 +3534,6 @@ https://example.com/video..."
                 const updated = data.job || job;
                 queueState.job = updated;
                 queueState.detail = Array.isArray(updated.items) ? updated : null;
-                forgetDismissedQueue(updated.id || job.id);
                 setQueueCollapsed(false);
                 renderQueue(updated);
                 if (["queued", "running"].includes(updated.state)) {
@@ -3619,43 +3568,34 @@ https://example.com/video..."
             }
             addVideosLocalBtn.disabled = true;
             try {
-                const detail = await ensureQueueDetail(job);
-                if (!detail) {
-                    throw new Error("Unable to read this playlist. Try again.");
+                // The server writes the files into the job: the playlist no
+                // longer depends on this browser's localStorage.
+                const response = await fetch(
+                    `/api/download-queue/${encodeURIComponent(job.id)}/local`,
+                    {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            paths: selected.map((checkbox) => checkbox.value)
+                        })
+                    }
+                );
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to add the videos.");
                 }
-                const known = new Set([
-                    ...(detail.items || []).map((item) => item.relative_path).filter(Boolean),
-                    ...queueLocalItems.map((item) => item.relative_path).filter(Boolean),
-                ]);
-                let added = 0;
-                selected.forEach((checkbox) => {
-                    const video = addVideosLocalVideos.get(checkbox.value);
-                    if (!video || known.has(video.relative_path)) return;
-                    known.add(video.relative_path);
-                    queueLocalItems.push({
-                        id: `queue-local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                        position: 0,
-                        url: video.relative_path,
-                        title: video.filename || video.relative_path,
-                        thumbnail: null,
-                        state: "done",
-                        progress: 100,
-                        relative_path: video.relative_path,
-                        media_url: video.file_url,
-                        local: true
-                    });
-                    added += 1;
-                });
-                if (!added) {
-                    setAddVideosStatus("These files are already in the playlist.", true);
-                    return;
-                }
-                queueState.detail = detail;
-                saveQueueLocalItems(detail.id);
+                const updated = data.job || job;
+                queueState.job = updated;
+                queueState.detail = Array.isArray(updated.items) ? updated : null;
                 setQueueCollapsed(false);
-                renderQueue(detail);
+                renderQueue(updated);
                 addVideosDialog.close();
-                updateStatus(`${added} downloaded video(s) added to the playlist.`, "success");
+                updateStatus(
+                    data.added
+                        ? `${data.added} downloaded video(s) added to the playlist.`
+                        : "These files are already in the playlist.",
+                    data.added ? "success" : "info"
+                );
             } catch (error) {
                 setAddVideosStatus(error.message, true);
             } finally {

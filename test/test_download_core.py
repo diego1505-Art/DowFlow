@@ -177,6 +177,171 @@ class DownloadCoreTestCase(unittest.TestCase):
         self.assertEqual(states["https://example.test/a"], "canceled")
         self.assertEqual(self.calls, ["https://example.test/b"])
 
+    def test_local_files_are_stored_in_the_finished_playlist(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"parallel": 1},
+            runner=self.runner(),
+        )
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(job["id"])["state"] == "done"
+            )
+        )
+
+        result = download_core.add_local_items(
+            job["id"],
+            [
+                {
+                    "relative_path": "saved.mp4",
+                    "title": "saved.mp4",
+                    "file_path": str(Path(self._temporary.name) / "saved.mp4"),
+                }
+            ],
+        )
+
+        self.assertEqual(result["added"], 1)
+        detail = result["job"]
+        self.assertEqual(detail["state"], "done")
+        self.assertEqual(detail["counts"]["total"], 2)
+        self.assertEqual(detail["counts"]["done"], 2)
+        self.assertEqual(detail["progress"], 100.0)
+        # The local row stays last and is marked, so the page can play it.
+        local = detail["items"][-1]
+        self.assertTrue(local["local"])
+        self.assertEqual(local["state"], "done")
+        self.assertEqual(local["relative_path"], "saved.mp4")
+        self.assertEqual(local["media_url"], "/media/saved.mp4")
+        # The automatic title tells URLs and local files apart.
+        self.assertEqual(detail["label"], "1 URL(s) + 1 local")
+        # No new download was started; the runner ran only for the URL.
+        self.assertEqual(self.calls, ["https://example.test/a"])
+
+    def test_local_file_survives_a_server_restart(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+        )
+        download_core.add_local_items(
+            job["id"], [{"relative_path": "saved.mp4", "title": "saved.mp4"}]
+        )
+
+        # A closed app leaves nothing in memory: the playlist is reread from
+        # the database file when the server starts again.
+        download_core.shutdown()
+        download_core._READY = False
+        detail = download_core.job_detail(job["id"])
+
+        self.assertIsNotNone(detail)
+        self.assertTrue(any(item["local"] for item in detail["items"]))
+        self.assertEqual(detail["items"][-1]["relative_path"], "saved.mp4")
+
+    def test_local_media_url_is_quoted(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+        )
+
+        detail = download_core.add_local_items(
+            job["id"], [{"relative_path": "clip #1.mp4"}]
+        )["job"]
+
+        self.assertEqual(detail["items"][-1]["media_url"], "/media/clip%20%231.mp4")
+
+    def test_retry_clears_a_dismissed_marker(self):
+        job = download_core.enqueue(
+            ["https://example.test/retry"],
+            options={"retries": 0, "parallel": 1},
+            runner=self.runner(fail_first=1),
+        )
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(job["id"])["state"] == "failed"
+            )
+        )
+        self.assertTrue(download_core.dismiss_job(job["id"]))
+
+        with download_core._LOCK:
+            download_core._RUNNERS[job["id"]] = self.runner()
+        self.assertEqual(download_core.retry_failed(job["id"]), 1)
+
+        # A retried playlist must be visible again, not stay dismissed.
+        self.assertFalse(download_core.job_summary(job["id"])["dismissed"])
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(job["id"])["state"] == "done"
+            )
+        )
+
+    def test_local_file_keeps_a_paused_playlist_paused(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True, "parallel": 1},
+        )
+
+        result = download_core.add_local_items(
+            job["id"], [{"relative_path": "saved.mp4"}]
+        )
+
+        self.assertEqual(result["job"]["state"], "paused")
+        self.assertEqual(result["job"]["counts"]["total"], 2)
+        self.assertEqual(self.calls, [])
+
+    def test_local_file_is_not_added_twice(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+        )
+        download_core.add_local_items(job["id"], [{"relative_path": "saved.mp4"}])
+
+        with self.assertRaises(ValueError):
+            download_core.add_local_items(job["id"], [{"relative_path": "saved.mp4"}])
+
+    def test_local_file_rejects_a_path_outside_the_download_folder(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+        )
+
+        with self.assertRaises(ValueError):
+            download_core.add_local_items(
+                job["id"], [{"relative_path": "../secret.mp4"}]
+            )
+
+    def test_a_music_playlist_refuses_local_video_files(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            kind="music",
+            options={"start_paused": True},
+        )
+
+        with self.assertRaises(ValueError):
+            download_core.add_local_items(
+                job["id"], [{"relative_path": "saved.mp4"}]
+            )
+
+    def test_a_dismissed_playlist_stays_the_latest_job(self):
+        life = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"parallel": 1},
+            runner=self.runner(),
+        )
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(life["id"])["state"] == "done"
+            )
+        )
+
+        self.assertTrue(download_core.dismiss_job(life["id"]))
+
+        # The marker is served with the job.  If the dismissed job vanished
+        # from the list, an older playlist would come back instead.
+        latest = download_core.list_jobs(limit=1)
+        self.assertEqual([job["id"] for job in latest], [life["id"]])
+        self.assertTrue(latest[0]["dismissed"])
+        self.assertTrue(download_core.job_summary(life["id"])["dismissed"])
+        self.assertIsNotNone(download_core.job_detail(life["id"]))
+
     # ── ordering ──────────────────────────────────────────────────────────────
 
     def test_finished_items_are_listed_before_pending_ones(self):

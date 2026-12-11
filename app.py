@@ -1038,6 +1038,74 @@ def download_queue_append(job_id: str):
     return jsonify({"success": True, **result})
 
 
+@app.post("/api/download-queue/<job_id>/local")
+def download_queue_add_local(job_id: str):
+    """Add files already in the download folder to the playlist.
+
+    The file list is checked against the server's own folder, not trusted from
+    the page.  The item is then stored in the job, so it stays in the playlist
+    after a browser or port change instead of living in localStorage.
+    """
+    payload = request.get_json(silent=True) or {}
+    paths = payload.get("paths")
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, list) or not paths:
+        return jsonify(
+            {"success": False, "error": "Choose at least one downloaded video."}
+        ), 400
+    try:
+        folder = _download_folder(create=False)
+    except DownloadPathNotConfigured:
+        return jsonify(
+            {"success": False, "error": "Choose a download folder first."}
+        ), 409
+    files: list[dict[str, str]] = []
+    skipped: list[str] = []
+    for raw in paths:
+        relative = str(raw or "").strip()
+        candidate = Path(relative)
+        if (
+            not relative
+            or candidate.name != relative
+            or candidate.suffix.lower() not in VIDEO_EXTENSIONS
+        ):
+            skipped.append(relative)
+            continue
+        path = folder / relative
+        if not path.is_file():
+            skipped.append(relative)
+            continue
+        files.append(
+            {"relative_path": relative, "title": relative, "file_path": str(path)}
+        )
+    if not files:
+        return jsonify(
+            {"success": False, "error": "No downloaded video to add."}
+        ), 400
+    try:
+        result = download_core.add_local_items(job_id, files)
+    except KeyError:
+        return jsonify({"success": False, "error": "Job not found."}), 404
+    except ValueError as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except Exception as error:
+        log.error("[queue] local add failed: %s", error, exc_info=True)
+        return jsonify({"success": False, "error": str(error)}), 500
+    log.info("[queue] job=%s added %s local file(s)", job_id, result.get("added", 0))
+    return jsonify({"success": True, "skipped": skipped, **result})
+
+
+@app.post("/api/download-queue/<job_id>/dismiss")
+def download_queue_dismiss(job_id: str):
+    """Hide a finished playlist so a reload or another browser keeps it hidden."""
+    job = download_core.job_summary(job_id)
+    if job is None:
+        return jsonify({"success": False, "error": "Job not found."}), 404
+    changed = download_core.dismiss_job(job_id)
+    return jsonify({"success": True, "changed": bool(changed)})
+
+
 @app.post("/api/download-queue/<job_id>/<action>")
 def download_queue_action(job_id: str, action: str):
     """Pause, resume, cancel or retry a queued job."""

@@ -34,7 +34,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from database import _conn
 from logger import get_logger
@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS download_jobs (
     parallel      INTEGER NOT NULL DEFAULT 2,
     retries       INTEGER NOT NULL DEFAULT 2,
     interrupted   INTEGER NOT NULL DEFAULT 0,
+    dismissed     INTEGER NOT NULL DEFAULT 0,
     bridge_job_id TEXT,
     origin        TEXT,
     created_at    REAL NOT NULL,
@@ -110,6 +111,7 @@ CREATE TABLE IF NOT EXISTS download_items (
     error         TEXT,
     file_path     TEXT,
     relative_path TEXT,
+    is_local      INTEGER NOT NULL DEFAULT 0,
     next_try_at   REAL NOT NULL DEFAULT 0,
     created_at    REAL NOT NULL,
     updated_at    REAL NOT NULL
@@ -134,6 +136,18 @@ def _ensure_schema() -> None:
             }
             if "bridge_job_id" not in columns:
                 connection.execute("ALTER TABLE download_jobs ADD COLUMN bridge_job_id TEXT")
+            if "dismissed" not in columns:
+                connection.execute(
+                    "ALTER TABLE download_jobs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0"
+                )
+            item_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(download_items)").fetchall()
+            }
+            if "is_local" not in item_columns:
+                connection.execute(
+                    "ALTER TABLE download_items ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0"
+                )
         _READY = True
 
 
@@ -502,15 +516,12 @@ def append_items(job_id: str, urls: list[str] | str) -> dict[str, Any]:
                 # here, and leaving it closed would strand the new items.
                 if state != "paused":
                     connection.execute(
-                        "UPDATE download_jobs SET state='queued', finished_at=NULL WHERE id=?",
+                        """UPDATE download_jobs
+                              SET state='queued', finished_at=NULL, dismissed=0
+                            WHERE id=?""",
                         (job_id,),
                     )
-                label = str(job["label"] or "")
-                if not label or re.fullmatch(r"\d+\s+URL\(s\)", label):
-                    connection.execute(
-                        "UPDATE download_jobs SET label=? WHERE id=?",
-                        (f"{total_before + added} URL(s)", job_id),
-                    )
+                _refresh_generated_label(connection, job_id)
 
     if added:
         # A canceled job keeps its "cancel" stop request. Reopening it must
@@ -522,6 +533,144 @@ def append_items(job_id: str, urls: list[str] | str) -> dict[str, Any]:
         start()
         _WAKE.set()
     return {"added": added, "job": job_detail(job_id)}
+
+
+def _safe_local_path(value: Any) -> str:
+    """Return a plain file name from the download root, or an empty string."""
+    relative = str(value or "").strip().replace("\\", "/")
+    if (
+        not relative
+        or relative in {".", ".."}
+        or "/" in relative
+        or "\x00" in relative
+        or os.path.basename(relative) != relative
+    ):
+        return ""
+    return relative
+
+
+def add_local_items(job_id: str, files: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add files already in the download folder to an existing playlist.
+
+    A local file is a finished item: it shows in the playlist and plays like a
+    downloaded one, but it never becomes a transfer.  It is stored in the job
+    itself, so a new browser or a new port reads it from the server instead of
+    from the browser's local storage.  Adding it does not resume, reopen or
+    settle the job: a paused list stays paused and a finished one stays done.
+    """
+    _ensure_schema()
+    cleaned: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for entry in files or []:
+        if not isinstance(entry, dict):
+            continue
+        relative = _safe_local_path(
+            entry.get("relative_path") or entry.get("path") or ""
+        )
+        if not relative or relative in seen:
+            continue
+        seen.add(relative)
+        cleaned.append(
+            {
+                "relative_path": relative,
+                "title": str(entry.get("title") or relative),
+                "file_path": str(entry.get("file_path") or ""),
+            }
+        )
+    if not cleaned:
+        raise ValueError("No downloaded file to add.")
+
+    with _LOCK:
+        with _conn() as connection:
+            job = connection.execute(
+                "SELECT kind FROM download_jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            if job is None:
+                raise KeyError(job_id)
+            if str(job["kind"] or "video") != "video":
+                raise ValueError("Only a video playlist accepts downloaded videos.")
+
+            existing = {
+                str(row["relative_path"])
+                for row in connection.execute(
+                    "SELECT relative_path FROM download_items WHERE job_id=?",
+                    (job_id,),
+                ).fetchall()
+                if row["relative_path"]
+            }
+            cleaned = [
+                entry for entry in cleaned if entry["relative_path"] not in existing
+            ]
+            if not cleaned:
+                raise ValueError("These files are already in the playlist.")
+
+            total_row = connection.execute(
+                "SELECT COUNT(*) AS total FROM download_items WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            total_before = int((total_row["total"] if total_row else 0) or 0)
+            room = MAX_ITEMS_PER_JOB - total_before
+            if room <= 0:
+                raise ValueError(
+                    f"This playlist is full ({MAX_ITEMS_PER_JOB} videos)."
+                )
+            cleaned = cleaned[:room]
+
+            max_row = connection.execute(
+                "SELECT COALESCE(MAX(position), 0) AS position "
+                "FROM download_items WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            max_position = int((max_row["position"] if max_row else 0) or 0)
+            now = time.time()
+            for offset, entry in enumerate(cleaned, start=1):
+                position = max_position + offset
+                connection.execute(
+                    """INSERT INTO download_items
+                       (id, job_id, position, url, title, state, progress,
+                        file_path, relative_path, is_local, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 'done', 100, ?, ?, 1, ?, ?)""",
+                    (
+                        f"{job_id}-{position:04d}",
+                        job_id,
+                        position,
+                        f"local:{entry['relative_path']}",
+                        entry["title"],
+                        entry["file_path"] or None,
+                        entry["relative_path"],
+                        now,
+                        now,
+                    ),
+                )
+            _refresh_generated_label(connection, job_id)
+
+    log.info("[core] added %d local file(s) to job=%s", len(cleaned), job_id)
+    return {"added": len(cleaned), "job": job_detail(job_id)}
+
+
+def _refresh_generated_label(connection, job_id: str) -> None:
+    """Keep an automatic ``N URL(s)`` label in step with the playlist.
+
+    Local files are not URLs, so they are counted separately.  A label the
+    user wrote by hand is never replaced.
+    """
+    row = connection.execute(
+        "SELECT label FROM download_jobs WHERE id=?", (job_id,)
+    ).fetchone()
+    label = str((row["label"] if row else "") or "")
+    if label and not re.fullmatch(r"\d+\s+URL\(s\)(?:\s*\+\s*\d+\s+local)?", label):
+        return
+    counts = connection.execute(
+        """SELECT
+               SUM(CASE WHEN is_local=0 THEN 1 ELSE 0 END) AS urls,
+               SUM(CASE WHEN is_local=1 THEN 1 ELSE 0 END) AS locals
+             FROM download_items WHERE job_id=?""",
+        (job_id,),
+    ).fetchone()
+    urls = int((counts["urls"] if counts else 0) or 0)
+    local_count = int((counts["locals"] if counts else 0) or 0)
+    text = f"{urls} URL(s)" + (f" + {local_count} local" if local_count else "")
+    connection.execute("UPDATE download_jobs SET label=? WHERE id=?", (text, job_id))
 
 
 def _dump(value: Any) -> str:
@@ -581,6 +730,7 @@ def job_summary(job_id: str) -> dict[str, Any] | None:
         "created_at": row["created_at"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
+        "dismissed": bool(row["dismissed"]),
         "counts": counts,
         "progress": _overall_progress(counts),
         "done_first": True,
@@ -603,7 +753,10 @@ def job_detail(job_id: str) -> dict[str, Any] | None:
     with _conn() as connection:
         rows = connection.execute(
             """SELECT * FROM download_items WHERE job_id=?
-               ORDER BY CASE state WHEN 'done' THEN 0 WHEN 'skipped' THEN 1 ELSE 2 END,
+               ORDER BY CASE WHEN is_local=1 THEN 3
+                             WHEN state='done' THEN 0
+                             WHEN state='skipped' THEN 1
+                             ELSE 2 END,
                         position ASC""",
             (job_id,),
         ).fetchall()
@@ -626,15 +779,26 @@ def job_detail(job_id: str) -> dict[str, Any] | None:
                 "quality_used": row["quality_used"],
                 "error": row["error"],
                 "relative_path": relative,
-                "media_url": f"/media/{relative}" if relative else None,
+                "media_url": f"/media/{quote(relative, safe='/')}" if relative else None,
+                "local": bool(row["is_local"]),
             }
         )
     summary["items"] = items
     return summary
 
 
-def list_jobs(limit: int = 20, *, kind: str | None = None, active_only: bool = False) -> list[dict[str, Any]]:
-    """List recent jobs, newest first (summaries only)."""
+def list_jobs(
+    limit: int = 20,
+    *,
+    kind: str | None = None,
+    active_only: bool = False,
+) -> list[dict[str, Any]]:
+    """List recent jobs, newest first (summaries only).
+
+    A dismissed job stays in the list on purpose: it is still the newest job,
+    so the page can see ``dismissed`` and restore nothing.  Filtering it out
+    here would reveal the older playlist it replaced.
+    """
     _ensure_schema()
     query = "SELECT id FROM download_jobs"
     clauses: list[str] = []
@@ -705,7 +869,7 @@ def resume_job(job_id: str) -> bool:
             return False
         connection.execute(
             """UPDATE download_jobs
-                  SET state='queued', interrupted=0, finished_at=NULL
+                  SET state='queued', interrupted=0, finished_at=NULL, dismissed=0
                 WHERE id=?""",
             (job_id,),
         )
@@ -744,6 +908,24 @@ def cancel_job(job_id: str) -> bool:
     return changed
 
 
+def dismiss_job(job_id: str) -> bool:
+    """Hide a finished playlist from the page that restores the latest job.
+
+    The old page kept this marker in localStorage, which belongs to one
+    browser and one port.  Storing it with the job makes the dismissal follow
+    the playlist on the server.
+    """
+    _ensure_schema()
+    with _conn() as connection:
+        cursor = connection.execute(
+            """UPDATE download_jobs SET dismissed=1
+                WHERE id=? AND dismissed=0
+                  AND state IN ('done','failed','partial','canceled')""",
+            (job_id,),
+        )
+        return cursor.rowcount > 0
+
+
 def retry_failed(job_id: str) -> int:
     """Queue the failed items of a job again and return how many were reset."""
     _ensure_schema()
@@ -757,7 +939,8 @@ def retry_failed(job_id: str) -> int:
         )
         if cursor.rowcount:
             connection.execute(
-                """UPDATE download_jobs SET state='queued', finished_at=NULL
+                """UPDATE download_jobs
+                      SET state='queued', finished_at=NULL, dismissed=0
                     WHERE id=? AND state IN ('failed','partial','done')""",
                 (job_id,),
             )
@@ -1299,8 +1482,10 @@ def shutdown() -> None:
 
 __all__ = [
     "MAX_ITEMS_PER_JOB",
+    "add_local_items",
     "append_items",
     "cancel_job",
+    "dismiss_job",
     "effective_parallel",
     "enqueue",
     "item_thumbnail",

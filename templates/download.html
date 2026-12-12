@@ -3679,11 +3679,21 @@ https://example.com/video..."
         }
 
         async function runBatchDownload() {
+            if (startBatchBtn.disabled) {
+                // A second click while the first one waits must not queue twice.
+                return;
+            }
             const parsedUrls = parseBatchUrls(batchUrls.value);
             if (parsedUrls.length === 0) {
                 addBatchResult("No valid URL in the list.", "fail");
                 return;
             }
+
+            // Lock the buttons before the detail fetch. It can take a moment,
+            // and the click that would queue the list again lands meanwhile.
+            startBatchBtn.disabled = true;
+            clearBatchBtn.disabled = true;
+            downloadBtn.disabled = true;
 
             // The box can hold the list that is already running (it is
             // prefilled when the window opens): never download it twice.
@@ -3692,12 +3702,12 @@ https://example.com/video..."
             const skipped = parsedUrls.length - urls.length;
             if (urls.length === 0) {
                 addBatchResult("These URLs are already in the running list.", "fail");
+                startBatchBtn.disabled = false;
+                clearBatchBtn.disabled = false;
+                downloadBtn.disabled = false;
                 return;
             }
 
-            startBatchBtn.disabled = true;
-            clearBatchBtn.disabled = true;
-            downloadBtn.disabled = true;
             batchResults.innerHTML = "";
             batchResults.classList.remove("visible");
             if (skipped) {

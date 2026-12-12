@@ -30,7 +30,7 @@ The whole application uses one download engine, `download_core.py`. Video and Mu
 
 | Part | What it does |
 |---|---|
-| Queue | Jobs and items are stored in SQLite (`download_jobs`, `download_items`). A restart resumes the pending items instead of losing them. |
+| Queue | Jobs and items are stored in SQLite (`download_jobs`, `download_items`). A page reload keeps the list. A full restart opens clean: the lists of the previous run are closed, their files stay on disk. |
 | Speed | `yt-dlp` extracts the media; `aria2c` splits one file across up to 16 connections when the server throttles one. If `aria2c` fails, the item continues with the native `yt-dlp` downloader. |
 | Parallel files | Each job runs several items at once, bounded by one global limit. The option panel sets it from 1 to 6. |
 | Retries | A failed item is retried with a growing wait; the other items of the list keep going. |

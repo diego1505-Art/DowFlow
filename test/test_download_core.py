@@ -454,19 +454,25 @@ class DownloadCoreTestCase(unittest.TestCase):
         items already downloaded never run again.
         """
 
+        aborted = {"count": 0}
+
         def runner(url, options, progress):
             self.calls.append(url)
             name = url.rsplit("/", 1)[-1]
             if name == "b":
-                for step in range(400):
-                    progress(
-                        {
-                            "status": "downloading",
-                            "downloaded_bytes": step,
-                            "total_bytes": 400,
-                        }
-                    )
-                    time.sleep(0.01)
+                try:
+                    for step in range(400):
+                        progress(
+                            {
+                                "status": "downloading",
+                                "downloaded_bytes": step,
+                                "total_bytes": 400,
+                            }
+                        )
+                        time.sleep(0.01)
+                except BaseException:
+                    aborted["count"] += 1
+                    raise
             return {
                 "filepath": str(Path(self._temporary.name) / f"{name}.mp4"),
                 "relative_path": f"{name}.mp4",
@@ -486,11 +492,21 @@ class DownloadCoreTestCase(unittest.TestCase):
                 lambda: download_core.job_detail(job["id"])["counts"]["running"] == 1
             )
         )
+        # Pause while B is really transferring, not between two items.
         self.assertTrue(
-            self.wait_for(lambda: "https://example.test/a" in self.calls)
+            self.wait_for(
+                lambda: "https://example.test/b" in self.calls, timeout=6.0
+            )
         )
+        time.sleep(0.1)
 
         self.assertTrue(download_core.pause_job(job["id"]))
+        # Wait for the transfer itself to abort, not only for the row to go
+        # back to "queued": Resume clears the stop request, and a transfer that
+        # is still running would then finish instead of restarting.
+        self.assertTrue(
+            self.wait_for(lambda: aborted["count"] == 1, timeout=4.0)
+        )
         self.assertTrue(
             self.wait_for(
                 lambda: download_core.job_detail(job["id"])["counts"]["running"] == 0,
@@ -663,27 +679,86 @@ class DownloadCoreTestCase(unittest.TestCase):
 
     # ── restart ───────────────────────────────────────────────────────────────
 
-    def test_restart_requeues_interrupted_items(self):
+    def test_restart_closes_the_lists_left_by_the_previous_run(self):
+        # Reopening the app showed the old playlist again and started it.
         job = download_core.enqueue(
             ["https://example.test/a"],
             options={"start_paused": True},
             runner=self.runner(),
         )
-        # Simulate the process dying: no dispatcher, one running item.
+        # Simulate the process dying: no dispatcher, one running item, and a
+        # job that is older than this process.
         download_core.shutdown()
         with database._conn() as connection:
             connection.execute("UPDATE download_items SET state='running'")
             connection.execute(
-                "UPDATE download_jobs SET state='running' WHERE id=?", (job["id"],)
+                "UPDATE download_jobs SET state='running', created_at=? WHERE id=?",
+                (download_core._BOOT_TIME - 60, job["id"]),
             )
 
         download_core._RECOVERED = False
         download_core._recover_interrupted()
 
         detail = download_core.job_detail(job["id"])
-        self.assertEqual(detail["items"][0]["state"], "queued")
+        self.assertEqual(detail["items"][0]["state"], "canceled")
+        self.assertEqual(detail["state"], "canceled")
         self.assertTrue(detail["interrupted"])
-        self.assertEqual(detail["state"], "queued")
+        self.assertTrue(detail["dismissed"])
+
+    def test_restart_hides_the_finished_list_of_the_previous_run(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+            runner=self.runner(),
+        )
+        with database._conn() as connection:
+            connection.execute("UPDATE download_items SET state='done'")
+            connection.execute(
+                "UPDATE download_jobs SET state='done', created_at=? WHERE id=?",
+                (download_core._BOOT_TIME - 60, job["id"]),
+            )
+
+        download_core._RECOVERED = False
+        download_core._recover_interrupted()
+
+        detail = download_core.job_detail(job["id"])
+        self.assertEqual(detail["state"], "done")
+        self.assertTrue(detail["dismissed"])
+
+    def test_start_closes_the_old_list_before_the_dispatcher(self):
+        # A slow disk used to let an old item start and even finish before the
+        # recovery closed it.
+        seen = {}
+        real = download_core._recover_interrupted
+
+        def spy():
+            thread = download_core._DISPATCHER
+            seen["dispatcher"] = thread
+            seen["alive"] = bool(thread and thread.is_alive())
+            return real()
+
+        download_core.shutdown()
+        download_core._DISPATCHER = None
+        download_core._RECOVERED = False
+        with patch.object(download_core, "_recover_interrupted", side_effect=spy):
+            download_core.start()
+
+        self.assertIsNone(seen["dispatcher"])
+        self.assertFalse(seen["alive"])
+
+    def test_restart_keeps_the_lists_created_by_this_run(self):
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+            runner=self.runner(),
+        )
+        download_core._RECOVERED = False
+        download_core._recover_interrupted()
+
+        detail = download_core.job_detail(job["id"])
+        self.assertEqual(detail["state"], "paused")
+        self.assertEqual(detail["items"][0]["state"], "queued")
+        self.assertFalse(detail["dismissed"])
 
     # ── budget ────────────────────────────────────────────────────────────────
 

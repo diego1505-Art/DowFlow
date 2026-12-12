@@ -13,7 +13,7 @@ The previous video batch ran its URLs one after another from the browser: a
 list.  Music started its own thread per click, so a Music download and a video
 batch fought for the same line without knowing about each other.  This core:
 
-* stores jobs and their items in SQLite (a restart resumes instead of losing),
+* stores jobs and their items in SQLite (a page reload never loses the list),
 * runs several items at once, bounded by one global semaphore,
 * retries an item with backoff instead of failing the whole list,
 * keeps finished items visible and ordered before the pending ones,
@@ -59,6 +59,8 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _SEMAPHORE: threading.BoundedSemaphore | None = None
 _SEMAPHORE_LIMIT = 0
 _RECOVERED = False
+# A job created before this moment belongs to a previous run of the app.
+_BOOT_TIME = time.time()
 # The engine offers up to 6 simultaneous downloads; 8 is a hard ceiling for
 # anything that asks for more later.
 _HARD_MAX_PARALLEL = 8
@@ -985,16 +987,25 @@ def start() -> None:
         if _DISPATCHER is not None and _DISPATCHER.is_alive():
             return
         _STOP.clear()
+    # Close the lists of the previous run before a worker can pick them up.
+    _recover_interrupted()
+    with _LOCK:
         _DISPATCHER = threading.Thread(
             target=_dispatch_loop, name="dowflow-download-core", daemon=True
         )
         _DISPATCHER.start()
-    _recover_interrupted()
     _WAKE.set()
 
 
 def _recover_interrupted() -> None:
-    """Put items left running by a killed process back in the queue."""
+    """Close the lists a previous run of the app left unfinished.
+
+    The queue used to pick up where it stopped, but a restart then brought the
+    old playlist back on every reopen and started it again.  A restart must
+    give a clean page instead: the leftover lists are closed and hidden, and
+    the files already downloaded stay on disk.  Lists created by this process
+    are never touched (``_BOOT_TIME``).
+    """
     global _RECOVERED
     with _LOCK:
         if _RECOVERED:
@@ -1004,21 +1015,36 @@ def _recover_interrupted() -> None:
     now = time.time()
     try:
         with _conn() as connection:
-            interrupted = connection.execute(
-                "SELECT COUNT(*) AS total FROM download_items WHERE state='running'"
+            old = connection.execute(
+                "SELECT COUNT(*) AS total FROM download_jobs WHERE created_at < ?",
+                (_BOOT_TIME,),
             ).fetchone()
-            if not interrupted or not int(interrupted["total"]):
+            if not old or not int(old["total"]):
                 return
             connection.execute(
-                "UPDATE download_items SET state='queued', speed=NULL, updated_at=? WHERE state='running'",
-                (now,),
+                """UPDATE download_items SET state='canceled', speed=NULL, updated_at=?
+                    WHERE state IN ('queued', 'running')
+                      AND job_id IN (
+                          SELECT id FROM download_jobs
+                           WHERE state IN ('queued', 'running', 'paused')
+                             AND created_at < ?)""",
+                (now, _BOOT_TIME),
             )
             connection.execute(
-                """UPDATE download_jobs SET state='queued', interrupted=1
-                    WHERE id IN (SELECT DISTINCT job_id FROM download_items WHERE state='queued')
-                      AND state='running'"""
+                """UPDATE download_jobs
+                      SET state='canceled', interrupted=1, finished_at=?
+                    WHERE state IN ('queued', 'running', 'paused')
+                      AND created_at < ?""",
+                (now, _BOOT_TIME),
             )
-        log.info("[core] recovered %s interrupted item(s)", int(interrupted["total"]))
+            # Every old list stays in the database but no longer comes back on
+            # the page: a restart opens on an empty queue, whatever the state.
+            connection.execute(
+                """UPDATE download_jobs SET dismissed=1
+                    WHERE created_at < ? AND dismissed=0""",
+                (_BOOT_TIME,),
+            )
+        log.info("[core] closed %s list(s) left by the previous run", int(old["total"]))
     except Exception as error:  # pragma: no cover - defensive
         log.warning("[core] recovery skipped: %s", error)
 

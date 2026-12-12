@@ -7906,7 +7906,7 @@ index 04f0029..aa03e78 100644
      );
 diff --git a/src/routes/Player/streamFormat.js b/src/routes/Player/streamFormat.js
 new file mode 100644
-index 0000000..6fd51a0
+index 0000000..371de9f
 --- /dev/null
 +++ b/src/routes/Player/streamFormat.js
 @@ -0,0 +1,161 @@
@@ -7922,7 +7922,7 @@ index 0000000..6fd51a0
 +// extension, so its real container is unknown; starting direct makes Chrome
 +// reject Matroska, HEVC or 10-bit files with MEDIA_ERR_SRC_NOT_SUPPORTED
 +// before any compatibility retry can run.
-+const STREAMING_FILE_PATTERN = /\/(?:streaming-server\/)?[a-f0-9]{40}\/\d+(?:$|[?#])/i;
++const STREAMING_FILE_PATTERN = /\/(?:streaming-server\/)?[a-f0-9]{40}\/-?\d+\/?(?:$|[?#])/i;
 +
 +const streamReleaseName = (stream) => {
 +    if (!stream || typeof stream !== 'object') {
@@ -9713,7 +9713,7 @@ index 5b4788b..6035802 100644
  };
 diff --git a/tests/streamFormat.spec.js b/tests/streamFormat.spec.js
 new file mode 100644
-index 0000000..bc10c4a
+index 0000000..2c15e6a
 --- /dev/null
 +++ b/tests/streamFormat.spec.js
 @@ -0,0 +1,270 @@
@@ -9820,19 +9820,19 @@ index 0000000..bc10c4a
 +        })).toBe(true);
 +    });
 +
-+    test('forces a raw torrent file even with a clean release name', () => {
++    test('forces every raw torrent file URL even with a clean release name', () => {
 +        // The Streaming Server URL has no extension, so the container is
 +        // unknown at load time. A Torrentio 1080p title is not proof of H.264:
 +        // Fate/Zero S01E01 from that list is a 10-bit HEVC MKV.
 +        const hash = '0062b4fecfd8509aa9e47b38750ccdc16bb77aee';
-+        expect(shouldForceTranscoding({
-+            url: `http://127.0.0.1:11470/${hash}/0`,
-+            description: 'Torrentio 1080p',
-+        })).toBe(true);
-+        expect(shouldForceTranscoding({
-+            url: `http://127.0.0.1:8765/streaming-server/${hash}/0?tr=tracker%3Audp%3A%2F%2Ftracker.opentrackr.org%3A1337`,
-+            description: '1080p BluRay x264 AAC',
-+        })).toBe(true);
++        for (const url of [
++            `http://127.0.0.1:11470/${hash}/0`,
++            `http://127.0.0.1:11470/${hash}/-1`,
++            `http://127.0.0.1:11470/${hash}/0/`,
++            `http://127.0.0.1:8765/streaming-server/${hash}/0?tr=tracker%3Audp%3A%2F%2Ftracker.opentrackr.org%3A1337`,
++        ]) {
++            expect(shouldForceTranscoding({ url, description: 'Torrentio 1080p' })).toBe(true);
++        }
 +    });
 +
 +    test('keeps an HLS URL out of a second transcoding pass', () => {

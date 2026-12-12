@@ -1010,43 +1010,50 @@ def _recover_interrupted() -> None:
     with _LOCK:
         if _RECOVERED:
             return
-        _RECOVERED = True
         _STOP_REQUESTS.clear()
     now = time.time()
+    total = 0
     try:
         with _conn() as connection:
             old = connection.execute(
                 "SELECT COUNT(*) AS total FROM download_jobs WHERE created_at < ?",
                 (_BOOT_TIME,),
             ).fetchone()
-            if not old or not int(old["total"]):
-                return
-            connection.execute(
-                """UPDATE download_items SET state='canceled', speed=NULL, updated_at=?
-                    WHERE state IN ('queued', 'running')
-                      AND job_id IN (
-                          SELECT id FROM download_jobs
-                           WHERE state IN ('queued', 'running', 'paused')
-                             AND created_at < ?)""",
-                (now, _BOOT_TIME),
-            )
-            connection.execute(
-                """UPDATE download_jobs
-                      SET state='canceled', interrupted=1, finished_at=?
-                    WHERE state IN ('queued', 'running', 'paused')
-                      AND created_at < ?""",
-                (now, _BOOT_TIME),
-            )
-            # Every old list stays in the database but no longer comes back on
-            # the page: a restart opens on an empty queue, whatever the state.
-            connection.execute(
-                """UPDATE download_jobs SET dismissed=1
-                    WHERE created_at < ? AND dismissed=0""",
-                (_BOOT_TIME,),
-            )
-        log.info("[core] closed %s list(s) left by the previous run", int(old["total"]))
+            total = int((old["total"] if old else 0) or 0)
+            if total:
+                connection.execute(
+                    """UPDATE download_items SET state='canceled', speed=NULL, updated_at=?
+                        WHERE state IN ('queued', 'running')
+                          AND job_id IN (
+                              SELECT id FROM download_jobs
+                               WHERE state IN ('queued', 'running', 'paused')
+                                 AND created_at < ?)""",
+                    (now, _BOOT_TIME),
+                )
+                connection.execute(
+                    """UPDATE download_jobs
+                          SET state='canceled', interrupted=1, finished_at=?
+                        WHERE state IN ('queued', 'running', 'paused')
+                          AND created_at < ?""",
+                    (now, _BOOT_TIME),
+                )
+                # Every old list stays in the database but no longer comes
+                # back on the page: a restart opens on an empty queue,
+                # whatever the state.
+                connection.execute(
+                    """UPDATE download_jobs SET dismissed=1
+                        WHERE created_at < ? AND dismissed=0""",
+                    (_BOOT_TIME,),
+                )
     except Exception as error:  # pragma: no cover - defensive
-        log.warning("[core] recovery skipped: %s", error)
+        # Keep the flag clear so the next start() retries: a database locked
+        # at boot must not leave the old playlist visible for the whole run.
+        log.warning("[core] recovery deferred: %s", error)
+        return
+    with _LOCK:
+        _RECOVERED = True
+    if total:
+        log.info("[core] closed %s list(s) left by the previous run", total)
 
 
 def _next_item() -> dict[str, Any] | None:
@@ -1061,9 +1068,13 @@ def _next_item() -> dict[str, Any] | None:
                 WHERE i.state = 'queued'
                   AND i.next_try_at <= ?
                   AND j.state IN ('queued', 'running')
+                  AND j.created_at >= ?
                 ORDER BY j.created_at ASC, i.position ASC
                 LIMIT 40""",
-            (now,),
+            # A list from a previous run never resumes.  Recovery closes it;
+            # this guard also keeps it from starting when that close could
+            # not run (database locked at boot).
+            (now, _BOOT_TIME),
         ).fetchall()
         if not rows:
             return None

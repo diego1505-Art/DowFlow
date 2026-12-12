@@ -746,11 +746,14 @@ class DownloadCoreTestCase(unittest.TestCase):
         self.assertIsNone(seen["dispatcher"])
         self.assertFalse(seen["alive"])
 
-    def test_local_server_boot_closes_the_old_list(self):
-        # The launcher serves /video from dowflow_local_server, not from
-        # app.run_server: this boot path must close the old lists too, or the
-        # previous playlist banner comes back on every relaunch.
-        from dowflow_local_server.__main__ import _start_download_queue
+    def test_local_server_run_closes_the_old_list_before_it_serves(self):
+        # The two earlier fixes worked in the core but never ran in the real
+        # launch path: the launcher starts dowflow_local_server, not
+        # app.run_server.  This test fails if that call site is removed.
+        import os
+
+        import app as legacy_app
+        from dowflow_local_server import __main__ as local_main
 
         job = download_core.enqueue(
             ["https://example.test/a"],
@@ -764,14 +767,37 @@ class DownloadCoreTestCase(unittest.TestCase):
                 "UPDATE download_jobs SET state='paused', created_at=? WHERE id=?",
                 (download_core._BOOT_TIME - 60, job["id"]),
             )
-
         download_core._RECOVERED = False
-        _start_download_queue()
 
-        detail = download_core.job_detail(job["id"])
-        self.assertEqual(detail["state"], "canceled")
-        self.assertTrue(detail["interrupted"])
-        self.assertTrue(detail["dismissed"])
+        keys = ("DOWFLOW_CENTRAL_MODE", "DOWFLOW_STREMIO_PUBLIC_URL")
+        saved = {key: os.environ.get(key) for key in keys}
+
+        def restore_env():
+            for key in keys:
+                if saved[key] is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = saved[key]
+
+        self.addCleanup(restore_env)
+        seen = {}
+
+        def stop_before_serving(*_args, **_kwargs):
+            seen["detail"] = download_core.job_detail(job["id"])
+            raise RuntimeError("stop before serving")
+
+        with patch.object(local_main, "_ensure_wsgi_bridge"), patch.object(
+            legacy_app, "_start_network_detection"
+        ), patch(
+            "dowflow_local_server.app.create_local_server",
+            side_effect=stop_before_serving,
+        ):
+            with self.assertRaises(RuntimeError):
+                local_main.run(port=1)
+
+        self.assertEqual(seen["detail"]["state"], "canceled")
+        self.assertTrue(seen["detail"]["interrupted"])
+        self.assertTrue(seen["detail"]["dismissed"])
 
     def test_restart_keeps_the_lists_created_by_this_run(self):
         job = download_core.enqueue(

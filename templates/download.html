@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DowFlow - Multi-Site Downloader</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20251120">
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
     {% if is_frozen %}
     <link rel="stylesheet" href="{{ url_for('static', filename='dependencies-loading.css') }}">
     {% endif %}
@@ -245,6 +245,11 @@
             opacity: 0.6;
             cursor: not-allowed;
             transform: none;
+        }
+
+        /* .btn sets display: inline-flex, so the hidden attribute needs a rule. */
+        .btn[hidden] {
+            display: none;
         }
 
         .btn-primary {
@@ -557,8 +562,8 @@
         }
 
         .batch-dialog {
-            width: min(820px, 100%);
-            max-height: min(860px, calc(100vh - 40px));
+            width: min(980px, 100%);
+            max-height: min(760px, calc(100vh - 40px));
             display: flex;
             flex-direction: column;
             gap: 16px;
@@ -572,7 +577,7 @@
         }
 
         .batch-dialog.with-options {
-            width: min(1100px, 100%);
+            width: min(1240px, 100%);
         }
 
         .batch-body {
@@ -653,12 +658,14 @@
 
         .batch-input {
             width: 100%;
-            min-height: 220px;
-            flex: 1;
-            resize: vertical;
+            min-height: 96px;
+            /* Grows into the room the Options panel adds, so the column never
+               ends with a dead gap under a short list. */
+            flex: 1 1 auto;
+            resize: none;
             border: 1px solid rgba(255, 255, 255, 0.12);
             border-radius: 18px;
-            padding: 14px 16px;
+            padding: 16px 18px;
             background: rgba(0, 0, 0, 0.38);
             color: #fff;
             font: 0.92rem/1.55 ui-monospace, "Cascadia Code", "Consolas", monospace;
@@ -700,6 +707,7 @@
         .batch-toolbar .btn-find:hover {
             background: rgba(201, 96, 52, 0.28);
         }
+
 
         .batch-options-panel {
             display: none;
@@ -1081,17 +1089,10 @@
             font-size: 0.84rem;
         }
 
-        /* The page sets `.btn { display: inline-flex }`, which beats the
-           browser's default [hidden] rule; hide the retry button explicitly. */
-        .queue-head-actions .btn[hidden],
-        .queue-head-actions .btn[hidden]:hover {
-            display: none;
-        }
-
         .queue-playlist {
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 6px;
             max-height: 380px;
             overflow: auto;
             padding: 6px;
@@ -1110,11 +1111,11 @@
 
         .queue-row {
             display: grid;
-            grid-template-columns: 120px minmax(0, 1fr) auto;
-            gap: 14px;
+            grid-template-columns: 88px minmax(0, 1fr) auto;
+            gap: 10px;
             align-items: center;
-            padding: 10px;
-            border-radius: 16px;
+            padding: 7px;
+            border-radius: 12px;
             background: rgba(255, 255, 255, 0.03);
             border: 1px solid transparent;
             transition: background 160ms ease, border-color 160ms ease;
@@ -1145,15 +1146,15 @@
 
         .queue-cover {
             position: relative;
-            width: 120px;
+            width: 88px;
             aspect-ratio: 16 / 9;
-            border-radius: 12px;
+            border-radius: 9px;
             overflow: hidden;
             background: linear-gradient(135deg, rgba(255, 60, 60, 0.25), rgba(0, 0, 0, 0.6));
             display: grid;
             place-items: center;
             color: rgba(255, 255, 255, 0.7);
-            font-size: 0.78rem;
+            font-size: 0.7rem;
             font-weight: 700;
         }
 
@@ -1166,7 +1167,7 @@
             display: grid;
             place-items: center;
             color: rgba(255, 255, 255, 0.42);
-            font-size: 1.7rem;
+            font-size: 1.3rem;
             font-weight: 700;
         }
 
@@ -1183,13 +1184,13 @@
         .queue-cover .queue-index {
             position: absolute;
             z-index: 2;
-            left: 6px;
-            bottom: 5px;
-            padding: 1px 6px;
+            left: 4px;
+            bottom: 4px;
+            padding: 0 5px;
             border-radius: 999px;
             background: rgba(0, 0, 0, 0.72);
             color: #fff;
-            font-size: 0.7rem;
+            font-size: 0.62rem;
             font-weight: 700;
         }
 
@@ -1197,14 +1198,14 @@
             min-width: 0;
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 2px;
         }
 
         .queue-title {
             color: #fff;
-            font-size: 0.95rem;
+            font-size: 0.84rem;
             font-weight: 600;
-            line-height: 1.3;
+            line-height: 1.25;
             display: -webkit-box;
             -webkit-line-clamp: 2;
             -webkit-box-orient: vertical;
@@ -1213,14 +1214,14 @@
 
         .queue-sub {
             color: rgba(255, 255, 255, 0.55);
-            font-size: 0.76rem;
+            font-size: 0.7rem;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
 
         .queue-bar {
-            height: 4px;
+            height: 3px;
             border-radius: 999px;
             background: rgba(255, 255, 255, 0.12);
             overflow: hidden;
@@ -1244,8 +1245,8 @@
             display: flex;
             flex-direction: column;
             align-items: flex-end;
-            gap: 4px;
-            font-size: 0.74rem;
+            gap: 2px;
+            font-size: 0.64rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.04em;
@@ -2099,7 +2100,7 @@ https://example.com/video..."
                             <button class="btn btn-secondary" type="button" id="importBatchFileBtn">Import .txt</button>
                             <input id="batchFileInput" type="file" accept=".txt,.list,.csv" hidden>
                             <button class="btn btn-secondary" type="button" id="urlOptionsBtn" title="Download engine and site options">Options</button>
-                            <button class="btn btn-secondary btn-find" type="button" id="fetchEpisodesBtn">Find episodes</button>
+                            <button class="btn btn-secondary btn-find" type="button" id="fetchEpisodesBtn" hidden title="Find the episodes and seasons of this anime">Find episodes</button>
                             <button class="btn btn-secondary" type="button" id="clearBatchBtn">Clear</button>
                         </div>
                         <div class="batch-toolbar-group">
@@ -2134,10 +2135,6 @@ https://example.com/video..."
                         <label class="engine-field">
                             Retries per item
                             <input type="number" id="engineRetries" min="0" max="5" step="1" value="2">
-                        </label>
-                        <label class="engine-field">
-                            Speed limit (KB/s, 0 = none)
-                            <input type="number" id="engineRateLimit" min="0" max="1000000" step="100" value="0">
                         </label>
                         <label class="engine-field">
                             Start paused
@@ -2274,7 +2271,6 @@ https://example.com/video..."
         const autoplayToggle = document.getElementById("autoplayToggle");
         const engineParallel = document.getElementById("engineParallel");
         const engineRetries = document.getElementById("engineRetries");
-        const engineRateLimit = document.getElementById("engineRateLimit");
         const engineStartPaused = document.getElementById("engineStartPaused");
         const PREVIEWABLE_EXTENSIONS = new Set(["mp4", "webm", "ogv", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"]);
 
@@ -2531,6 +2527,8 @@ https://example.com/video..."
             batchModal.classList.toggle("visible", visible);
             batchModal.setAttribute("aria-hidden", visible ? "false" : "true");
             if (visible) {
+                syncFetchEpisodesButton();
+                growBatchInput();
                 batchUrls.focus();
             }
         }
@@ -2583,6 +2581,101 @@ https://example.com/video..."
             }
             const matches = first.match(/https?:\/\/[^\s"'<>]+/i);
             return matches ? matches[0].replace(/[),.;]+$/, "") : first;
+        }
+
+        // Only anime links have episodes and seasons to find.
+        const ANIME_HOST_PATTERN = /(^|\.)franime\.fr$/i;
+
+        function isAnimeBatchUrl(value) {
+            if (!value) {
+                return false;
+            }
+            try {
+                return ANIME_HOST_PATTERN.test(new URL(value).hostname);
+            } catch (error) {
+                return false;
+            }
+        }
+
+        // "Find episodes" is useless for a plain video: keep it out of the
+        // toolbar and put it back only when an anime link is on the first line.
+        function syncFetchEpisodesButton() {
+            const anime = isAnimeBatchUrl(getFirstBatchUrl());
+            fetchEpisodesBtn.hidden = !anime;
+            fetchEpisodesBtn.disabled = !anime;
+        }
+
+        const BATCH_INPUT_MIN_HEIGHT = 96;
+        const BATCH_INPUT_MAX_HEIGHT = 300;
+
+        // Grow the URL box with its list: an empty box must not leave 300 px of
+        // dead space, and a real playlist must still get room to breathe.
+        function growBatchInput() {
+            // Measure without the flex stretch, or a taller dialog would make
+            // the next measurement ratchet the box up for good.
+            batchUrls.style.flex = "none";
+            batchUrls.style.height = "auto";
+            const wanted = Math.min(
+                BATCH_INPUT_MAX_HEIGHT,
+                Math.max(BATCH_INPUT_MIN_HEIGHT, batchUrls.scrollHeight + 2)
+            );
+            batchUrls.style.flex = "";
+            batchUrls.style.height = `${wanted}px`;
+        }
+
+        let batchPrefilledJobId = "";
+
+        // URLs of the list that is running right now, so a second list cannot
+        // download the same files again.
+        async function activeQueueUrls() {
+            const job = queueState.job;
+            if (!job || FINISHED_QUEUE_STATES.has(job.state)) {
+                return new Set();
+            }
+            const detailed = queueState.detail && queueState.detail.id === job.id
+                ? queueState.detail
+                : await ensureQueueDetail(job);
+            return new Set(
+                ((detailed && detailed.items) || [])
+                    .filter((item) => item && !item.local && item.url)
+                    .map((item) => item.url)
+            );
+        }
+
+        // Opened during a download: show the list that is running instead of an
+        // empty box. Whatever the user already typed is kept.
+        async function fillBatchFromRunningList() {
+            try {
+                const job = queueState.job;
+                if (
+                    batchUrls.value.trim()
+                    || !job
+                    || FINISHED_QUEUE_STATES.has(job.state)
+                    || batchPrefilledJobId === job.id
+                ) {
+                    return;
+                }
+                const detailed = queueState.detail && queueState.detail.id === job.id
+                    ? queueState.detail
+                    : await ensureQueueDetail(job);
+                // The fetch takes time: keep anything typed in the meantime.
+                if (!detailed || batchUrls.value.trim()) {
+                    return;
+                }
+                const urls = (detailed.items || [])
+                    .filter((item) => item && !item.local && item.url)
+                    .sort((a, b) => (a.position || 0) - (b.position || 0))
+                    .map((item) => item.url);
+                if (!urls.length) {
+                    return;
+                }
+                batchPrefilledJobId = job.id;
+                batchUrls.value = urls.join("\n");
+                syncFetchEpisodesButton();
+                addBatchResult(`From the download in progress: ${urls.length} URL(s).`, "ok");
+            } finally {
+                growBatchInput();
+            }
         }
 
         function setUrlOptionsPanelVisible(visible) {
@@ -2786,7 +2879,7 @@ https://example.com/video..."
             } catch (error) {
                 addBatchResult(`Network error: ${error.message}`, "fail");
             } finally {
-                fetchEpisodesBtn.disabled = false;
+                syncFetchEpisodesButton();
                 applyUrlOptionsBtn.disabled = false;
                 urlOptionsBtn.disabled = false;
             }
@@ -2904,11 +2997,18 @@ https://example.com/video..."
         syncAutoplayButton();
 
         function readEngineOptions() {
-            const defaults = { parallel: 2, retries: 2, ratelimit: 0, start_paused: false };
+            const defaults = { parallel: 2, retries: 2, start_paused: false };
             try {
                 const saved = JSON.parse(localStorage.getItem(ENGINE_STORAGE_KEY) || "{}");
                 if (saved && typeof saved === "object") {
                     Object.assign(defaults, saved);
+                    // The speed limit is gone for good: drop it from the saved
+                    // settings too, so an old value cannot come back later.
+                    delete defaults.ratelimit;
+                    if ("ratelimit" in saved) {
+                        delete saved.ratelimit;
+                        localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(saved));
+                    }
                 }
             } catch (error) {
                 // A corrupt entry must never block a download.
@@ -2920,7 +3020,6 @@ https://example.com/video..."
             const options = {
                 parallel: Math.max(1, Math.min(6, Number(engineParallel.value) || 2)),
                 retries: Math.max(0, Math.min(5, Number(engineRetries.value) || 0)),
-                ratelimit: Math.max(0, Number(engineRateLimit.value) || 0),
                 start_paused: Boolean(engineStartPaused.checked)
             };
             try {
@@ -2935,7 +3034,6 @@ https://example.com/video..."
             const options = readEngineOptions();
             engineParallel.value = options.parallel;
             engineRetries.value = options.retries;
-            engineRateLimit.value = options.ratelimit;
             engineStartPaused.checked = Boolean(options.start_paused);
         }
 
@@ -3581,9 +3679,19 @@ https://example.com/video..."
         }
 
         async function runBatchDownload() {
-            const urls = parseBatchUrls(batchUrls.value);
-            if (urls.length === 0) {
+            const parsedUrls = parseBatchUrls(batchUrls.value);
+            if (parsedUrls.length === 0) {
                 addBatchResult("No valid URL in the list.", "fail");
+                return;
+            }
+
+            // The box can hold the list that is already running (it is
+            // prefilled when the window opens): never download it twice.
+            const runningUrls = await activeQueueUrls();
+            const urls = parsedUrls.filter((url) => !runningUrls.has(url));
+            const skipped = parsedUrls.length - urls.length;
+            if (urls.length === 0) {
+                addBatchResult("These URLs are already in the running list.", "fail");
                 return;
             }
 
@@ -3592,6 +3700,9 @@ https://example.com/video..."
             downloadBtn.disabled = true;
             batchResults.innerHTML = "";
             batchResults.classList.remove("visible");
+            if (skipped) {
+                addBatchResult(`${skipped} URL(s) already in the running list were skipped.`, "ok");
+            }
             showProgress();
             setProgress(0);
             updateStatus(`Queuing ${urls.length} URL(s)…`, "loading");
@@ -3615,7 +3726,6 @@ https://example.com/video..."
                         adaptive_quality: adaptiveQualityToggle.checked,
                         parallel: engine.parallel,
                         retries: engine.retries,
-                        ratelimit: engine.ratelimit * 1024,
                         start_paused: engine.start_paused
                     })
                 });
@@ -4296,7 +4406,10 @@ https://example.com/video..."
             syncLocalPlaylistBanner();
         });
         void refreshDownloadFolder();
-        openBatchBtn.addEventListener("click", () => setBatchModalVisible(true));
+        openBatchBtn.addEventListener("click", () => {
+            setBatchModalVisible(true);
+            void fillBatchFromRunningList();
+        });
         closeBatchBtn.addEventListener("click", () => setBatchModalVisible(false));
         importBatchFileBtn.addEventListener("click", () => batchFileInput.click());
         batchFileInput.addEventListener("change", async () => {
@@ -4307,6 +4420,8 @@ https://example.com/video..."
 
             try {
                 batchUrls.value = await file.text();
+                syncFetchEpisodesButton();
+                growBatchInput();
                 batchResults.innerHTML = "";
                 batchResults.classList.remove("visible");
                 updateStatus(`List imported: ${file.name}`, "success");
@@ -4318,6 +4433,8 @@ https://example.com/video..."
         });
         clearBatchBtn.addEventListener("click", () => {
             batchUrls.value = "";
+            syncFetchEpisodesButton();
+            growBatchInput();
             batchResults.innerHTML = "";
             batchResults.classList.remove("visible");
             currentUrlOptionsProfile = null;
@@ -4335,9 +4452,16 @@ https://example.com/video..."
         });
 
         applyUrlOptionsBtn.addEventListener("click", expandFirstUrl);
-        fetchEpisodesBtn.addEventListener("click", expandFirstUrl);
+        fetchEpisodesBtn.addEventListener("click", () => {
+            if (!isAnimeBatchUrl(getFirstBatchUrl())) {
+                return;
+            }
+            expandFirstUrl();
+        });
         startBatchBtn.addEventListener("click", runBatchDownload);
         batchUrls.addEventListener("input", () => {
+            syncFetchEpisodesButton();
+            growBatchInput();
             const firstUrl = getFirstBatchUrl();
             if (firstUrl !== urlOptionsLoadedFor) {
                 currentUrlOptionsProfile = null;

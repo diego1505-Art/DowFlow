@@ -68,9 +68,15 @@ body {
 .panel-header { border-bottom-color: var(--dw-border) !important; padding-bottom: 15px !important; margin-bottom: 16px !important; }
 .panel-header h3 { font-size: 1.05rem !important; }
 .field-label, .status, .feature p, .download-folder-path, .local-file-name { color: var(--dw-muted) !important; }
-input, select, textarea, .format-select, .language-select, .field-group input {
+input, select, .format-select, .language-select, .field-group input {
   min-height: 42px !important; background: #0c1015 !important; border: 1px solid var(--dw-border) !important;
   border-radius: 7px !important; color: var(--dw-text) !important; box-shadow: none !important;
+}
+/* Textareas keep the theme colors but choose their own height and radius:
+   a 42px min-height would flatten the batch and playlist URL boxes. */
+textarea {
+  background: #0c1015 !important; border: 1px solid var(--dw-border) !important;
+  color: var(--dw-text) !important; box-shadow: none !important;
 }
 input:focus, select:focus, textarea:focus { border-color: var(--dw-red) !important; outline: 2px solid rgba(229, 9, 20, .16) !important; }
 .btn, button, .action-button, .primary-button, .ghost-button, .pill-toggle {

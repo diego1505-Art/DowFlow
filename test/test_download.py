@@ -83,6 +83,12 @@ class BotCheckLockedChromeYoutubeDL(FakeYoutubeDL):
 class DownloadStabilityTests(unittest.TestCase):
     def setUp(self):
         FakeYoutubeDL.instances.clear()
+        # These tests check how the tier reaches yt-dlp.  Keep one transfer so
+        # the core's default share does not divide the tier; the sharing tests
+        # patch this helper themselves.
+        transfers = patch.object(playlist, "_simultaneous_transfers", return_value=1)
+        transfers.start()
+        self.addCleanup(transfers.stop)
         # Keep the developer's real cookie exports out of these tests; the
         # default paths live under %APPDATA% and would otherwise change which
         # file _resolve_cookie_file() picks.
@@ -377,6 +383,53 @@ class DownloadStabilityTests(unittest.TestCase):
 
         self.assertEqual(jobs.get_job(job_id)["message"], "Fast mode (aria2c)")
 
+    def test_two_downloads_share_the_connection_tier(self):
+        # Two transfers on a 4 Mbps line: four sockets in total, so two each.
+        # Before this split, each transfer could open the whole tier (eight).
+        with patch.object(
+            playlist, "_simultaneous_transfers", return_value=2
+        ), patch.object(playlist, "get_connection_tier", return_value=4), patch.object(
+            playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL
+        ), tempfile.TemporaryDirectory() as output:
+            playlist._ydlp_download(
+                "https://www.instagram.com/reel/example/",
+                output_path=output,
+                quality="720p",
+            )
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertEqual(options["concurrent_fragment_downloads"], 2)
+
+    def test_two_downloads_share_the_aria2c_splits(self):
+        with patch.object(
+            playlist, "_simultaneous_transfers", return_value=2
+        ), patch.object(playlist, "get_connection_tier", return_value=4), patch.object(
+            playlist.shutil,
+            "which",
+            side_effect=lambda name: "aria2c.exe" if name == "aria2c" else None,
+        ), patch.object(playlist.yt_dlp, "YoutubeDL", FakeYoutubeDL), tempfile.TemporaryDirectory() as output:
+            playlist._ydlp_download(
+                "https://cdn.example.test/video.mp4",
+                output_path=output,
+                quality="best",
+            )
+
+        options = FakeYoutubeDL.instances[-1].options
+        self.assertEqual(options["external_downloader"], "aria2c")
+        self.assertIn("--split=2", options["external_downloader_args"])
+        self.assertIn(
+            "--max-connection-per-server=2", options["external_downloader_args"]
+        )
+
+    def test_startup_reports_four_sockets_on_a_four_mbps_line(self):
+        with patch.object(
+            playlist, "_CONNECTION_TIER_DETECTED", False
+        ), patch.object(playlist, "_CONNECTION_TIER", 16), patch.object(
+            playlist, "CONNECTIONS_OVERRIDE", ""
+        ), patch.object(playlist, "_MEASURED_SPEED_MBPS", 0.0):
+            self.assertEqual(playlist.detect_connection_tier(4.32), 4)
+            self.assertAlmostEqual(playlist.get_measured_speed_mbps(), 4.32)
+
     def test_auto_max_starts_at_720p_on_a_slow_connection(self):
         with patch.object(
             playlist.shutil,
@@ -396,9 +449,8 @@ class DownloadStabilityTests(unittest.TestCase):
         options = FakeYoutubeDL.instances[-1].options
         self.assertEqual(options["format_sort"], ["res:720"])
         # A slow link keeps the native downloader: aria2c reports no progress
-        # at all, and the connection tier caps both techniques at two sockets.
-        # Native fragments are as fast and keep the queue row, the ETA and
-        # Pause alive for the minutes the transfer takes.
+        # at all.  Native fragments are as fast and keep the queue row, the ETA
+        # and Pause alive for the minutes the transfer takes.
         self.assertNotIn("external_downloader", options)
         self.assertNotIn("external_downloader_args", options)
         self.assertEqual(options["concurrent_fragment_downloads"], 16)

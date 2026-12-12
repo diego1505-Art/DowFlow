@@ -633,10 +633,10 @@ DOWFLOW_COOKIES_DIR = Path(
 )
 
 # ── Performance: number of parallel connections ──────────────────────────────
-# Tier selected at startup based on CPU cores and measured network speed:
-# 8 / 16 / 32 / 64 / 128. More connections improve throughput for large files
-# without overwhelming a modest machine.
-# Force a specific value: set DOWFLOW_CONNECTIONS=64
+# Total socket budget selected at startup from CPU cores and measured network
+# speed (2 to 16).  Simultaneous transfers share it, so two downloads on a
+# 4 Mbps line use two sockets each instead of four each.
+# Force a total value: set DOWFLOW_CONNECTIONS=16
 CONNECTIONS_OVERRIDE = os.environ.get("DOWFLOW_CONNECTIONS", "").strip()
 
 # Proxy settings (Optional)

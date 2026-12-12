@@ -186,19 +186,21 @@ def find_chrome_binary() -> Path | None:
 
 
 # ── Parallel connection tiers ────────────────────────────────────────────────
-# Connections are useful only while the line still has room: splitting a file
-# across eight sockets on a 3 Mbps link made downloads slower and tripped
-# YouTube's per-IP throttling.  The tier now follows the measured bandwidth and
-# uses the CPU only as an upper bound.
+# The tier is the total socket budget for the line: it feeds yt-dlp's native
+# HLS/DASH fragment threads and aria2c splits, and simultaneous transfers
+# share it (see ``split_connection_tier``).  A plain HTTP file still uses one
+# socket per stream, so the tier cannot push that transfer above the line.
+# Two sockets below 3 Mbps, four from 3 to 12 Mbps, then more on faster links;
+# the CPU only caps the result.
 _CONNECTION_TIERS = (2, 4, 6, 8, 12, 16)
 
 
 def pick_connection_tier(cores: int, speed_mbps: float) -> int:
-    """Choose how many parallel connections one transfer may open.
+    """Choose the total socket budget for the measured line.
 
-    The value is bounded by the measured link (about one connection per
-    2-4 Mbps) and by the number of logical cores, so a fast machine on a slow
-    line no longer opens 8-128 sockets that queue behind each other.
+    The socket count grows in steps with the measured link and is bounded by
+    the number of logical cores, so a fast machine on a slow line no longer
+    opens sockets that queue behind each other.
     """
     if cores <= 2:
         cpu_cap = 2
@@ -214,7 +216,7 @@ def pick_connection_tier(cores: int, speed_mbps: float) -> int:
     if speed_mbps <= 0:
         # Unknown speed: stay conservative instead of saturating the line.
         return min(cpu_cap, 8)
-    if speed_mbps < 5:
+    if speed_mbps < 3:
         net_connections = 2
     elif speed_mbps < 12:
         net_connections = 4
@@ -227,6 +229,21 @@ def pick_connection_tier(cores: int, speed_mbps: float) -> int:
     else:
         net_connections = 16
     return max(1, min(cpu_cap, net_connections))
+
+
+def split_connection_tier(tier: int, transfers: int) -> int:
+    """Share the line's socket budget between transfers that run together.
+
+    Two downloads on a 4 Mbps line must not open eight sockets: each gets half
+    of the tier.  One socket is the floor, because every transfer needs at
+    least one connection.
+    """
+    try:
+        total = max(1, int(tier))
+        share = max(1, int(transfers))
+    except (TypeError, ValueError):
+        return 1
+    return max(1, total // share)
 
 
 # ── Proxy pool (free, validated on demand) ───────────────────────────────────
@@ -312,5 +329,6 @@ __all__ = [
     "is_http_url",
     "pick_connection_tier",
     "pick_proxy",
+    "split_connection_tier",
     "yt_dlp_runtime_options",
 ]

@@ -214,12 +214,12 @@ def _requested_parallel() -> int:
 
 
 def effective_parallel() -> int:
-    """Return how many transfers may really run at the same time.
+    """Return how many transfers the active jobs ask to run at the same time.
 
     "Simultaneous downloads" is a request, not a hint: a list that asks for 4
-    runs 4.  The measured line only supplies the default for a job that did
-    not choose a number, so a slow speed sample can no longer silently cap the
-    setting the user picked.
+    runs up to 4.  The line's socket budget caps the real count in
+    ``connection_slots``, so a slow line never opens fewer than one socket per
+    transfer.
     """
     configured = os.environ.get("DOWFLOW_DOWNLOAD_PARALLEL", "").strip()
     if configured.isdigit() and int(configured) > 0:
@@ -227,9 +227,29 @@ def effective_parallel() -> int:
     return max(parallel_limit(), min(_HARD_MAX_PARALLEL, _requested_parallel()))
 
 
+def connection_slots() -> int:
+    """Return how many transfers may run at once within the line's socket budget.
+
+    One socket is the floor for each transfer, so a line budget of four
+    sockets runs at most four transfers.  Without this cap, a job that asks
+    for six simultaneous downloads would open six sockets on a four-socket
+    line.  The share uses the slot limit, not the running count: the answer is
+    the same whichever transfer asks first, so two transfers that start
+    together cannot each claim the whole tier.
+    """
+    transfers = max(1, effective_parallel())
+    try:
+        from playlist import get_connection_tier
+
+        tier = max(1, int(get_connection_tier()))
+    except Exception:
+        return transfers
+    return max(1, min(transfers, tier))
+
+
 def _semaphore() -> threading.BoundedSemaphore:
     global _SEMAPHORE, _SEMAPHORE_LIMIT
-    limit = effective_parallel()
+    limit = connection_slots()
     with _LOCK:
         if _SEMAPHORE is None or limit != _SEMAPHORE_LIMIT:
             _SEMAPHORE = threading.BoundedSemaphore(limit)
@@ -1490,6 +1510,7 @@ __all__ = [
     "add_local_items",
     "append_items",
     "cancel_job",
+    "connection_slots",
     "dismiss_job",
     "effective_parallel",
     "enqueue",

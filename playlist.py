@@ -28,7 +28,13 @@ from config import (
 from database import download_finish, download_start
 from downloader.strategy_selector import MediaInfo, StrategySelector
 from logger import get_logger
-from utils import _resolve_ffmpeg_dir, pick_connection_tier, pick_proxy, yt_dlp_runtime_options
+from utils import (
+    _resolve_ffmpeg_dir,
+    pick_connection_tier,
+    pick_proxy,
+    split_connection_tier,
+    yt_dlp_runtime_options,
+)
 
 log = get_logger("playlist")
 
@@ -366,7 +372,7 @@ _MEASURED_SPEED_MBPS = 0.0
 
 
 def get_connection_tier() -> int:
-    """Return the current connection tier (8/16/32/64/128)."""
+    """Return the line's total socket budget (2 to 16 sockets)."""
     return _CONNECTION_TIER
 
 
@@ -375,12 +381,37 @@ def get_measured_speed_mbps() -> float:
     return _MEASURED_SPEED_MBPS
 
 
+def _simultaneous_transfers() -> int:
+    """Return how many transfers share the line, from the download core.
+
+    The core owns the shared slot budget.  It is imported lazily so a direct
+    call still works when the core cannot start, and the fallback keeps the
+    old behaviour of one transfer.
+    """
+    try:
+        from download_core import connection_slots
+
+        return max(1, int(connection_slots()))
+    except Exception:
+        return 1
+
+
+def connections_for_transfer() -> int:
+    """Return the socket share one transfer may use on the measured line.
+
+    Every download path uses it, so a Franime or browser-fallback transfer
+    cannot open its own fixed 16 sockets next to a yt-dlp one.
+    """
+    return split_connection_tier(get_connection_tier(), _simultaneous_transfers())
+
+
 def detect_connection_tier(speed_mbps: float | None = None, force: bool = False) -> int:
     """Detect machine capacity and set the connection tier.
 
-    Combine CPU capacity (logical cores) and network speed to choose a tier of
-    8/16/32/64/128 without overwhelming the machine. Override with the
-    DOWFLOW_CONNECTIONS environment variable.
+    Combine CPU capacity (logical cores) and network speed to choose a total
+    budget of 2 to 16 sockets without overwhelming the line or the machine.
+    Override with the DOWFLOW_CONNECTIONS environment variable; the override
+    is a total budget too, shared by simultaneous transfers.
     """
     global _CONNECTION_TIER, _CONNECTION_TIER_DETECTED, _MEASURED_SPEED_MBPS
     if _CONNECTION_TIER_DETECTED and not force:
@@ -1213,8 +1244,13 @@ def _ydlp_download(
         log.info("[proxy] Trafic via %s", proxy_url.split("@")[-1])
 
     connection_tier = get_connection_tier()
+    # The tier is the budget for the whole line, not for one transfer.  The
+    # core reports how many transfers share it, so two downloads on a 4 Mbps
+    # line open two sockets each instead of four each (eight in total).
+    simultaneous_transfers = _simultaneous_transfers()
+    transfer_connections = split_connection_tier(connection_tier, simultaneous_transfers)
     media_info = MediaInfo.infer_from_url(url)
-    strategy = StrategySelector(fragment_connections=connection_tier).choose(media_info)
+    strategy = StrategySelector(fragment_connections=transfer_connections).choose(media_info)
     strategy_options = strategy.yt_dlp_options()
     aria2c_path = shutil.which("aria2c")
     # A direct URL has one format, so there is no lower rendition to switch to.
@@ -1241,9 +1277,9 @@ def _ydlp_download(
     is_youtube_live = _is_youtube_live_url(url)
     # aria2c never reports bytes (no summary, no readout), so its row stays at
     # "STARTING" for the whole transfer.  On a slow link that wait is minutes.
-    # The connection tier already caps turbo at two sockets there, so the
-    # native downloader is as fast and keeps progress, speed, remaining time and
-    # Pause alive.  Fast links and direct files keep the turbo path.
+    # The native fragment downloader is as fast there and keeps progress, speed,
+    # remaining time and Pause alive.  Fast links and direct files keep the
+    # turbo path.
     slow_link = 0 < measured_speed < _SLOW_LINK_MBPS
     use_turbo = bool(aria2c_path) and download_type == "video" and not interruptible and (
         strategy.name == "yt-dlp-mono"
@@ -1254,7 +1290,7 @@ def _ydlp_download(
             and (not monitor_adaptive or start_quality != quality)
         )
     )
-    aria_connections = min(max(1, connection_tier), 16) if use_turbo else 0
+    aria_connections = min(max(1, transfer_connections), 16) if use_turbo else 0
 
     def build_ydl_opts(quality_key: str, force_native: bool = False) -> dict[str, Any]:
         """Build yt-dlp options for a quality level, rebuilding them on each retry."""
@@ -1368,9 +1404,23 @@ def _ydlp_download(
     adaptive_note: str | None = auto_quality_note
 
     if use_turbo:
-        log.info("[turbo] aria2c active (up to x%d connections)", aria_connections)
+        log.info(
+            "[turbo] aria2c active (up to x%d of the x%d line budget)",
+            aria_connections,
+            connection_tier,
+        )
     elif strategy.name == "yt-dlp-fragments":
-        log.info("[strategy] native yt-dlp fragments active (x%d)", connection_tier)
+        sharing = (
+            f"; up to {simultaneous_transfers} transfers share the line"
+            if simultaneous_transfers > 1
+            else ""
+        )
+        log.info(
+            "[strategy] native yt-dlp fragments active (x%d of x%d%s)",
+            transfer_connections,
+            connection_tier,
+            sharing,
+        )
     else:
         log.info("[strategy] native yt-dlp mono-connection active for direct media")
 

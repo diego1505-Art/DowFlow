@@ -331,12 +331,20 @@ def download_with_browser(url: str, output_path: str = "downloads",
     has_ffmpeg = bool(ffmpeg_dir) or (bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe")))
 
     def build_opts() -> dict[str, Any]:
+        # Share the line's socket budget with any other transfer.
+        fragment_connections = 1
+        try:
+            from playlist import connections_for_transfer
+
+            fragment_connections = connections_for_transfer()
+        except Exception:
+            pass
         opts: dict[str, Any] = {
             "format":   _build_video_format(quality) if download_type != "audio" else "bestaudio/best",
             "outtmpl":  os.path.join(output_path, f"{slug}.%(ext)s"),
             "quiet":    False,
             "noplaylist": True,
-            "concurrent_fragment_downloads": 16,
+            "concurrent_fragment_downloads": fragment_connections,
             "retries":  10,
             "fragment_retries": 10,
             "http_chunk_size": 10 * 1024 * 1024,

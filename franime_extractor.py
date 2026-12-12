@@ -597,11 +597,20 @@ def _download_stream(stream_url: str, player_name: str, page_url: str,
         ffmpeg_exe = os.path.join(ffmpeg_dir, "ffmpeg.exe")
         ffprobe_exe = os.path.join(ffmpeg_dir, "ffprobe.exe")
 
+    # Share the line's socket budget with any other transfer.
+    fragment_connections = 1
+    try:
+        from playlist import connections_for_transfer
+
+        fragment_connections = connections_for_transfer()
+    except Exception:
+        pass
+
     ydl_opts: dict[str, Any] = {
         "quiet": False,
         "no_warnings": True,
         "noplaylist": True,
-        "concurrent_fragment_downloads": 16,
+        "concurrent_fragment_downloads": fragment_connections,
         "retries": 10,
         "fragment_retries": 10,
         "proxy": proxy_url,

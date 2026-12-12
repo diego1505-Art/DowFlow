@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import database
 import download_core
+import utils
 
 
 class DownloadCoreTestCase(unittest.TestCase):
@@ -640,6 +641,54 @@ class DownloadCoreTestCase(unittest.TestCase):
                 self.assertEqual(limit, expected, f"speed {speed} Mbps")
                 self.assertGreaterEqual(limit, 1)
                 self.assertLessEqual(limit, 4)
+
+    def test_connection_tier_doubles_on_a_four_mbps_link(self):
+        # The startup log reported x2 on a measured 4.3 Mbps line; this band
+        # now opens four sockets instead of two.
+        self.assertEqual(utils.pick_connection_tier(18, 4.32), 4)
+        self.assertEqual(utils.pick_connection_tier(18, 3.5), 4)
+
+    def test_connection_tier_keeps_the_other_bands(self):
+        self.assertEqual(utils.pick_connection_tier(18, 1.0), 2)
+        self.assertEqual(utils.pick_connection_tier(18, 10.0), 4)
+        self.assertEqual(utils.pick_connection_tier(18, 40.0), 8)
+        self.assertEqual(utils.pick_connection_tier(18, 400.0), 16)
+        self.assertEqual(utils.pick_connection_tier(4, 400.0), 4)
+        self.assertEqual(utils.pick_connection_tier(2, 400.0), 2)
+        # An unknown speed keeps the older, more generous default.
+        self.assertEqual(utils.pick_connection_tier(18, 0.0), 8)
+
+    def test_simultaneous_downloads_share_the_connection_tier(self):
+        # Two transfers on a 4 Mbps line get two sockets each, not four each.
+        tier = utils.pick_connection_tier(18, 4.32)
+        self.assertEqual(tier, 4)
+        self.assertEqual(utils.split_connection_tier(tier, 1), 4)
+        self.assertEqual(utils.split_connection_tier(tier, 2), 2)
+        self.assertEqual(utils.split_connection_tier(tier, 2) * 2, tier)
+        self.assertEqual(utils.split_connection_tier(16, 3), 5)
+        # One socket is the floor for each transfer.
+        self.assertEqual(utils.split_connection_tier(2, 4), 1)
+        self.assertEqual(utils.split_connection_tier(0, 2), 1)
+
+    def test_connection_slots_follow_the_transfer_budget(self):
+        with patch.object(download_core, "effective_parallel", return_value=2):
+            self.assertEqual(download_core.connection_slots(), 2)
+        with patch.object(download_core, "effective_parallel", return_value=0):
+            self.assertEqual(download_core.connection_slots(), 1)
+
+    def test_connection_slots_never_go_above_the_line_tier(self):
+        # Six simultaneous transfers on a four-socket line: four run, each
+        # with one socket.  A fast line keeps the requested count.
+        import playlist
+
+        with patch.object(
+            download_core, "effective_parallel", return_value=6
+        ), patch.object(playlist, "get_connection_tier", return_value=4):
+            self.assertEqual(download_core.connection_slots(), 4)
+        with patch.object(
+            download_core, "effective_parallel", return_value=4
+        ), patch.object(playlist, "get_connection_tier", return_value=16):
+            self.assertEqual(download_core.connection_slots(), 4)
 
     def test_parallel_limit_can_be_forced(self):
         with patch.dict("os.environ", {"DOWFLOW_DOWNLOAD_PARALLEL": "1"}):

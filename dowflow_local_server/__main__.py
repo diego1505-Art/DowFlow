@@ -64,6 +64,23 @@ def _ensure_wsgi_bridge() -> None:
         raise ImportError("a2wsgi is still missing after installation")
 
 
+def _start_download_queue() -> None:
+    """Start the download queue before a page can restore an old list.
+
+    ``app.run_server`` starts the queue in the legacy entry point, but this
+    server serves ``/video`` itself.  Without this call the lists left by a
+    previous run were never closed, so the old playlist banner came back on
+    every launch and the dispatcher never ran.  The call is safe when the
+    queue already started: it only returns.
+    """
+    try:
+        import download_core
+
+        download_core.start()
+    except Exception as exc:  # a broken queue must not stop the server
+        LOGGER.warning("Download queue unavailable: %s", exc)
+
+
 def _warm_film_engines() -> None:
     """Start the Movies / Series stack with the server, not with a page.
 
@@ -201,6 +218,9 @@ def quiet_client_disconnects(loop) -> None:
 
 def run(host: str | None = None, port: int | None = None) -> None:
     _ensure_wsgi_bridge()
+    # Close the lists of the previous run and start the dispatcher before any
+    # page is served: a relaunch must open on a clean queue.
+    _start_download_queue()
     # A frozen central server is the process that serves /video and reports
     # /api/dependencies/progress.  Start the verifier here, before the UI
     # opens: doing it only in the legacy Flask entry point left the video

@@ -746,6 +746,33 @@ class DownloadCoreTestCase(unittest.TestCase):
         self.assertIsNone(seen["dispatcher"])
         self.assertFalse(seen["alive"])
 
+    def test_local_server_boot_closes_the_old_list(self):
+        # The launcher serves /video from dowflow_local_server, not from
+        # app.run_server: this boot path must close the old lists too, or the
+        # previous playlist banner comes back on every relaunch.
+        from dowflow_local_server.__main__ import _start_download_queue
+
+        job = download_core.enqueue(
+            ["https://example.test/a"],
+            options={"start_paused": True},
+            runner=self.runner(),
+        )
+        download_core.shutdown()
+        download_core._DISPATCHER = None
+        with database._conn() as connection:
+            connection.execute(
+                "UPDATE download_jobs SET state='paused', created_at=? WHERE id=?",
+                (download_core._BOOT_TIME - 60, job["id"]),
+            )
+
+        download_core._RECOVERED = False
+        _start_download_queue()
+
+        detail = download_core.job_detail(job["id"])
+        self.assertEqual(detail["state"], "canceled")
+        self.assertTrue(detail["interrupted"])
+        self.assertTrue(detail["dismissed"])
+
     def test_restart_keeps_the_lists_created_by_this_run(self):
         job = download_core.enqueue(
             ["https://example.test/a"],

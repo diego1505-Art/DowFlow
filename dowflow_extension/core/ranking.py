@@ -16,7 +16,8 @@ from ..delivery.config import QUALITY_RESOLUTIONS, PreferencesConfig
 from ..engines.normalize import dedup_key
 
 _RESOLUTION = re.compile(
-    r"(?<!\d)(2160|1440|1080|720|576|480|360)p(?!\d)"
+    # Russian releases often write 1080р with a Cyrillic р instead of p.
+    r"(?<!\d)(2160|1440|1080|720|576|480|360)[pр](?!\d)"
     r"|(?<!\w)(4k|uhd|full\s?hd|fhd)(?!\w)",
     re.IGNORECASE,
 )
@@ -386,6 +387,118 @@ def _merge_engines(target: dict, source: Mapping[str, Any]) -> None:
         current_idx = target.get("fileIdx")
         if not isinstance(current_idx, int) or current_idx <= 0:
             target["fileIdx"] = source_idx
+
+
+# Nominal bitrate, in Mbps, needed for a stable playback of each resolution.
+# The values leave a small margin: a 3.5 Mbps line cannot sustain a 1080p
+# WEB-DL (about 5 Mbps), while 720p (about 3 Mbps) still fits.
+_RESOLUTION_BITRATES: tuple[tuple[int, float], ...] = (
+    (2160, 15.0),
+    (1440, 9.0),
+    (1080, 5.0),
+    (720, 3.0),
+    (576, 2.0),
+    (480, 1.0),
+    (360, 0.5),
+)
+
+
+def resolution_for_speed(speed_mbps: float | None) -> int | None:
+    """Return the highest resolution the measured line can sustain.
+
+    ``None`` means the speed is unknown and no quality should be preferred.
+    """
+    try:
+        speed = float(speed_mbps or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if speed <= 0:
+        return None
+    for resolution, required in _RESOLUTION_BITRATES:
+        if speed >= required:
+            return resolution
+    return 360
+
+
+def order_streams_for_connection(
+    streams: list[dict],
+    speed_mbps: float | None,
+    *,
+    preferred_quality: str = "auto",
+) -> list[dict]:
+    """Keep only sources the measured connection can play without starving.
+
+    The player streams the source bitrate as-is; a 1080p torrent on a slow line
+    fills the buffer slower than playback, then the buffer empties and Stremio
+    restarts or stops the stream.  The normal ranking voluntarily rewards 4K and
+    1080p, and the web fork's auto-play picks the best seeded source, so merely
+    moving 720p to the top is not enough: the heavy sources are removed when a
+    sustainable one exists.  If nothing fits, the lightest high resolution is
+    kept and labelled, so the user can still play something.  An explicit user
+    quality is never overridden.
+    """
+    if preferred_quality != "auto":
+        return list(streams)
+    target = resolution_for_speed(speed_mbps)
+    if target is None:
+        return list(streams)
+
+    items: list[tuple[int, int | None, bool, dict]] = []
+    for index, stream in enumerate(streams):
+        if not isinstance(stream, dict):
+            continue
+        text = _stream_text(stream)
+        items.append((index, _resolution(text), bool(_HEVC.search(text)), stream))
+
+    stable = [item for item in items if item[1] is not None and item[1] <= target]
+    if stable:
+        # HEVC needs a software/PHP transcode here, while H.264 direct plays in
+        # the WebView.  Keep HEVC only when no H.264 version exists at the
+        # target resolution.
+        non_hevc_target = any(
+            resolution == target and not hevc
+            for _index, resolution, hevc, _stream in stable
+        )
+        kept = [
+            item
+            for item in stable
+            if not (non_hevc_target and item[1] == target and item[2])
+        ]
+        kept.sort(
+            key=lambda item: (
+                0 if item[1] == target else 1,
+                -int(item[1]) if item[1] is not None else 0,
+                item[0],
+            )
+        )
+        return [item[3] for item in kept]
+
+    # Nothing fits: keep the lightest high resolution (a 1080p source is less
+    # likely to starve than a 4K one), drop the heavier ones, and label what
+    # remains.  Direct/unknown links stay first and unlabelled.
+    high = [item for item in items if item[1] is not None]
+    unknown = [item for item in items if item[1] is None]
+    if high:
+        lowest = min(int(item[1]) for item in high if item[1] is not None)
+        high = [item for item in high if item[1] == lowest]
+        non_hevc = any(not item[2] for item in high)
+        if non_hevc:
+            high = [item for item in high if not item[2]]
+        high.sort(key=lambda item: (int(item[1]), item[0]))
+    ordered = [*unknown, *high]
+
+    labelled: list[dict] = []
+    for _index, resolution, _hevc, stream in ordered:
+        if resolution is not None and resolution > target:
+            title = stream.get("title") or stream.get("description")
+            if isinstance(title, str):
+                prepared = dict(stream)
+                # Do not write the target resolution here: the web fork groups
+                # streams by the first resolution marker it finds in the title.
+                prepared["title"] = f"{title}\n⚠ connexion lente"
+                stream = prepared
+        labelled.append(stream)
+    return labelled
 
 
 def rank_streams(

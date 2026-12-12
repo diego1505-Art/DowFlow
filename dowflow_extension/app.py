@@ -35,7 +35,7 @@ from .catalog import (
     path_is_allowed,
     stream_item,
 )
-from .core import UnifiedSearch
+from .core import UnifiedSearch, order_streams_for_connection
 from .core.cache import TTLCache
 from .core.reliability import ReliabilityStore
 from .delivery import (
@@ -1059,6 +1059,35 @@ def _local_stream(request: Request, item) -> dict:
     }
 
 
+def _stremio_stream(stream: dict) -> dict:
+    """Return one stream object that Stremio can parse.
+
+    Stremio reads ``title`` as an alias of ``description``.  A stream that
+    carries both makes its JSON parser fail with a duplicate field, and the
+    whole addon group then disappears from the source list.  The label is
+    therefore kept in ``title`` only, which every Stremio version understands.
+    """
+    prepared = dict(stream)
+    description = prepared.pop("description", None)
+    if "title" not in prepared and isinstance(description, str):
+        prepared["title"] = description
+    return prepared
+
+
+def _stremio_streams(streams: list[dict]) -> list[dict]:
+    return [_stremio_stream(stream) for stream in streams]
+
+
+def _measured_connection_speed() -> float:
+    """Return the startup network measurement, shared with the downloader."""
+    try:
+        from download_core import _measured_speed_mbps
+
+        return float(_measured_speed_mbps() or 0.0)
+    except Exception:
+        return 0.0
+
+
 def _checked(value: object) -> str:
     return "checked" if value else ""
 
@@ -1691,7 +1720,7 @@ def create_app(
             item = stream_item(load_items(settings.db_path), media_type, item_id)
             streams = [_local_stream(request, item)] if item is not None else []
             return JSONResponse(
-                {"streams": streams},
+                {"streams": _stremio_streams(streams)},
                 headers={"Cache-Control": "no-store"},
             )
 
@@ -1700,10 +1729,17 @@ def create_app(
         # slow enough for the app to drop the whole addon group, so the ranked
         # list is cut to the configured number of streams.
         limit = max(1, int(settings.max_streams))
+        speed_mbps = _measured_connection_speed()
+        preferences = getattr(request.app.state.unified, "preferences", None)
+        preferred_quality = getattr(preferences, "preferred_quality", "auto")
         partial = True
         try:
             result = await request.app.state.unified.search(media_type, item_id)
-            streams = result["streams"][:limit]
+            streams = order_streams_for_connection(
+                result["streams"],
+                speed_mbps,
+                preferred_quality=preferred_quality,
+            )[:limit]
             partial = bool((result.get("meta") or {}).get("partial"))
         except Exception as exc:
             LOGGER.warning("Unified search failed for %s/%s: %s", media_type, item_id, exc)
@@ -1718,13 +1754,17 @@ def create_app(
                 result = await request.app.state.unified.search(
                     media_type, item_id, bypass_cache=True
                 )
-                streams = result["streams"][:limit]
+                streams = order_streams_for_connection(
+                    result["streams"],
+                    speed_mbps,
+                    preferred_quality=preferred_quality,
+                )[:limit]
             except Exception as exc:
                 LOGGER.warning(
                     "Unified search retry failed for %s/%s: %s", media_type, item_id, exc
                 )
         return JSONResponse(
-            {"streams": streams},
+            {"streams": _stremio_streams(streams)},
             headers={"Cache-Control": "no-store"},
         )
 

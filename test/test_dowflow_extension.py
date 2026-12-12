@@ -270,3 +270,52 @@ def test_stream_answers_at_once_when_no_source_exists(
     assert response.status_code == 200
     assert response.json() == {"streams": []}
     assert len(fake.calls) == 1
+
+
+def test_stremio_streams_never_carry_two_label_fields() -> None:
+    """Stremio aliases ``title`` to ``description``.
+
+    A stream that carries both fails its JSON parser with a duplicate field,
+    and the whole addon group then disappears from the source list.
+    """
+    from dowflow_extension.app import _stremio_streams
+
+    prepared = _stremio_streams(
+        [
+            {"name": "a", "infoHash": "a" * 40, "title": "Label", "description": "Label"},
+            {"name": "b", "infoHash": "b" * 40, "description": "Only description"},
+            {"name": "c", "infoHash": "c" * 40, "title": "Only title"},
+        ]
+    )
+    assert all("description" not in stream for stream in prepared)
+    assert prepared[0]["title"] == "Label"
+    assert prepared[1]["title"] == "Only description"
+    assert prepared[2]["title"] == "Only title"
+
+
+class _StreamSearch:
+    def __init__(self, streams: list[dict]) -> None:
+        self.streams = streams
+
+    async def search(self, media_type: str, item_id: str, *, bypass_cache: bool = False):
+        return {"streams": self.streams, "meta": {"partial": False}}
+
+
+def test_stream_route_returns_a_stremio_parseable_payload(tmp_path: Path) -> None:
+    db = _db(tmp_path / "dowflow.db", [])
+    client = TestClient(create_app(_settings(db)))
+    client.app.state.unified = _StreamSearch(
+        [
+            {
+                "name": "DowFlow · Comet · 1080p",
+                "title": "Movie.2026.1080p",
+                "description": "Movie.2026.1080p",
+                "infoHash": "a" * 40,
+                "fileIdx": 0,
+            }
+        ]
+    )
+    payload = client.get("/stream/movie/tt1234567.json").json()
+    assert len(payload["streams"]) == 1
+    assert "description" not in payload["streams"][0]
+    assert payload["streams"][0]["title"] == "Movie.2026.1080p"

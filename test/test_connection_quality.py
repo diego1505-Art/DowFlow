@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from dowflow_extension.app import create_app
 from dowflow_extension.core.ranking import (
+    extract_features,
     order_streams_for_connection,
+    rank_streams,
     resolution_for_speed,
 )
 from dowflow_extension.delivery import PreferencesConfig
@@ -119,6 +121,46 @@ def test_description_only_stream_is_still_labelled() -> None:
     ordered = order_streams_for_connection([stream], 3.49)
 
     assert ordered[0]["title"] == "Clayface.2026.1080p.WEB-DL\n⚠ connexion lente"
+
+
+def _ranked(names: list[tuple[str, str]], preferences: PreferencesConfig | None = None) -> list[str]:
+    streams = [
+        {
+            "name": name,
+            "url": f"https://cdn.example/{index}.mkv",
+            "behaviorHints": {"filename": filename, "videoSize": 4 * 1024**3},
+        }
+        for index, (name, filename) in enumerate(names)
+    ]
+    return [stream["name"] for stream in rank_streams(streams, preferences or PreferencesConfig())]
+
+
+def test_codec_detection_accepts_spaces_and_dashes() -> None:
+    for title in ("Movie.2026.1080p.H 264", "Movie.2026.H-264", "Movie.H264"):
+        assert extract_features({"title": title}).codec == "h264"
+    for title in ("Movie.2026.1080p.H 265", "Movie.2026.H-265", "Movie.HEVC"):
+        assert extract_features({"title": title}).codec == "hevc"
+
+
+def test_h264_outranks_hevc_10bit_for_web_playback() -> None:
+    names = [
+        ("HEVC", "Fate.Zero.S01E01.VOSTFR.1080p.10bits.x265.AAC.mkv"),
+        ("H264", "Fate.Zero.S01E01.VOSTFR.1080p.H 264.AAC.mkv"),
+    ]
+
+    assert _ranked(names)[0] == "H264"
+    # A stored prefer_hevc=true must not push the slow software transcode back
+    # on top: the WebView cannot decode HEVC at all.
+    assert _ranked(names, PreferencesConfig(prefer_hevc=True))[0] == "H264"
+
+
+def test_4k_hdr_hevc_does_not_outrank_1080p_h264() -> None:
+    names = [
+        ("4K", "Movie.2026.2160p.DV.HDR.10bit.HEVC.mkv"),
+        ("1080p", "Movie.2026.1080p.H 264.mkv"),
+    ]
+
+    assert _ranked(names)[0] == "1080p"
 
 
 class _Search:

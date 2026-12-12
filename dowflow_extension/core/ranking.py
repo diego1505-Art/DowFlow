@@ -23,9 +23,13 @@ _RESOLUTION = re.compile(
 )
 _HDR = re.compile(r"(?<!\w)(hdr10\+?|hdr10|hdr|hlg)(?!\w)", re.IGNORECASE)
 _DV = re.compile(r"(?<!\w)(dolby\s*vision|dovi|dv)(?!\w)", re.IGNORECASE)
-_HEVC = re.compile(r"(?<!\w)(hevc|h\.?265|x265)(?!\w)", re.IGNORECASE)
+_HEVC = re.compile(r"(?<!\w)(hevc|h[ .-]?265|x265)(?!\w)", re.IGNORECASE)
 _AV1 = re.compile(r"(?<!\w)(av1)(?!\w)", re.IGNORECASE)
-_H264 = re.compile(r"(?<!\w)(h\.?264|x264|avc)(?!\w)", re.IGNORECASE)
+_H264 = re.compile(r"(?<!\w)(h[ .-]?264|x264|avc)(?!\w)", re.IGNORECASE)
+_TEN_BIT = re.compile(r"(?<!\w)(10[ .-]?bits?|10bit)(?!\w)", re.IGNORECASE)
+_MULTI_AUDIO = re.compile(
+    r"(?<!\w)(multi(?:-?audio)?|dual(?:[ -]?audio)?)(?!\w)", re.IGNORECASE
+)
 _SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(tib|tb|gio|go|gib|gb|mio|mo|mib|mb)\b", re.IGNORECASE)
 _CACHED = re.compile(r"(?<!\w)(cached?|cache|instant|⚡)(?!\w)", re.IGNORECASE)
 
@@ -48,6 +52,7 @@ class StreamFeatures:
     hdr: bool = False
     dolby_vision: bool = False
     codec: str = ""
+    ten_bit: bool = False
     audio_languages: set[str] = field(default_factory=set)
     subtitle_languages: set[str] = field(default_factory=set)
     size_bytes: int | None = None
@@ -108,7 +113,7 @@ def _size(text: str, stream: Mapping[str, Any]) -> int | None:
 
 def _languages(text: str) -> set[str]:
     found = {code for code, pattern in _LANGUAGES.items() if pattern.search(text)}
-    if re.search(r"(?<!\w)multi(?:-?audio)?(?!\w)", text, re.IGNORECASE):
+    if _MULTI_AUDIO.search(text):
         found.add("multi")
     return found
 
@@ -135,6 +140,7 @@ def extract_features(stream: Mapping[str, Any]) -> StreamFeatures:
             if _H264.search(text)
             else ""
         ),
+        ten_bit=bool(_TEN_BIT.search(text)),
         audio_languages=_languages(text),
         subtitle_languages=subtitles,
         size_bytes=_size(text, stream),
@@ -203,16 +209,35 @@ def score_stream(
     }.get(features.resolution or 0, 22.0)
     score += _quality_bonus(features.resolution, preferences.preferred_quality)
 
-    if preferences.prefer_hdr and features.hdr:
+    # HDR and Dolby Vision are not shown through the web player's SDR HLS
+    # output. They still cost the HEVC software encode, so they only add value
+    # for a codec the player can use.
+    if preferences.prefer_hdr and features.hdr and features.codec != "hevc":
         score += 8.0
-    if preferences.prefer_dolby_vision and features.dolby_vision:
+    if (
+        preferences.prefer_dolby_vision
+        and features.dolby_vision
+        and features.codec != "hevc"
+    ):
         score += 12.0
-    if preferences.prefer_hevc and features.codec == "hevc":
-        score += 6.0
+    if features.codec == "hevc":
+        # The player is Chromium (WebView2) and cannot decode HEVC: every HEVC
+        # torrent is transcoded in software, which lags on a 1080p 10-bit file.
+        # A source the player can decode natively starts faster and keeps
+        # every audio track. An explicit prefer_hevc only breaks ties; it must
+        # not outweigh the conversion cost.
+        score -= 8.0
+        if features.ten_bit:
+            score -= 4.0
+        if (features.resolution or 0) >= 2160:
+            # A 4K HEVC encode is the slowest case for a software transcode.
+            score -= 12.0
+        if preferences.prefer_hevc:
+            score += 2.0
     elif features.codec == "av1":
-        score += 3.0
+        score += 1.0
     elif features.codec == "h264":
-        score += 2.0
+        score += 4.0
 
     audio = features.audio_languages
     if preferences.preferred_audio_languages:

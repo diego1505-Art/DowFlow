@@ -921,7 +921,7 @@ class PreferencesConfig:
     preferred_subtitles: tuple[str, ...] = ()
     prefer_hdr: bool = True
     prefer_dolby_vision: bool = True
-    prefer_hevc: bool = True
+    prefer_hevc: bool = False
     max_results: int = 200
     cache_enabled: bool = False
     cache_ttl: int = 60

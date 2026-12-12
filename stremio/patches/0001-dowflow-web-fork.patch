@@ -7906,10 +7906,10 @@ index 04f0029..aa03e78 100644
      );
 diff --git a/src/routes/Player/streamFormat.js b/src/routes/Player/streamFormat.js
 new file mode 100644
-index 0000000..2373b0f
+index 0000000..6fd51a0
 --- /dev/null
 +++ b/src/routes/Player/streamFormat.js
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,161 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +const CONTAINER_PATTERN = /\.(?:mkv|avi|wmv|flv|m2ts|ts)(?=$|[^a-z0-9])/i;
@@ -7917,6 +7917,12 @@ index 0000000..2373b0f
 +const HDR_PATTERN = /\b(?:dv|dovi|dolby[ .-]?vision|hdr10|hdr)\b/i;
 +const UHD_PATTERN = /\b(?:4k|2160p)\b/i;
 +const HLS_PATTERN = /\.m3u8(?:$|[?#])/i;
++// A raw torrent file served by the Streaming Server: /<infoHash>/<fileIdx>,
++// optionally behind the DowFlow proxy (/streaming-server/...). The URL has no
++// extension, so its real container is unknown; starting direct makes Chrome
++// reject Matroska, HEVC or 10-bit files with MEDIA_ERR_SRC_NOT_SUPPORTED
++// before any compatibility retry can run.
++const STREAMING_FILE_PATTERN = /\/(?:streaming-server\/)?[a-f0-9]{40}\/\d+(?:$|[?#])/i;
 +
 +const streamReleaseName = (stream) => {
 +    if (!stream || typeof stream !== 'object') {
@@ -7991,6 +7997,14 @@ index 0000000..2373b0f
 +    // HLS conversion would proxy the playlist instead of playing it.
 +    if (typeof stream.url === 'string' && HLS_PATTERN.test(stream.url)) {
 +        return false;
++    }
++
++    // The Streaming Server exposes a torrent as /<infoHash>/<fileIdx>. Its
++    // file name is not in the Ready content, so a Torrentio entry with the
++    // right title still reaches the browser as an extensionless URL. Always
++    // start that URL through the transcoder.
++    if (typeof stream.url === 'string' && STREAMING_FILE_PATTERN.test(stream.url)) {
++        return true;
 +    }
 +
 +    const releaseName = streamReleaseName(stream);
@@ -9699,10 +9713,10 @@ index 5b4788b..6035802 100644
  };
 diff --git a/tests/streamFormat.spec.js b/tests/streamFormat.spec.js
 new file mode 100644
-index 0000000..4a67878
+index 0000000..bc10c4a
 --- /dev/null
 +++ b/tests/streamFormat.spec.js
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,270 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +const {
@@ -9803,6 +9817,21 @@ index 0000000..4a67878
 +    test('forces a direct URL whose release metadata is unavailable', () => {
 +        expect(shouldForceTranscoding({
 +            url: 'https://cdn.example/unknown-file',
++        })).toBe(true);
++    });
++
++    test('forces a raw torrent file even with a clean release name', () => {
++        // The Streaming Server URL has no extension, so the container is
++        // unknown at load time. A Torrentio 1080p title is not proof of H.264:
++        // Fate/Zero S01E01 from that list is a 10-bit HEVC MKV.
++        const hash = '0062b4fecfd8509aa9e47b38750ccdc16bb77aee';
++        expect(shouldForceTranscoding({
++            url: `http://127.0.0.1:11470/${hash}/0`,
++            description: 'Torrentio 1080p',
++        })).toBe(true);
++        expect(shouldForceTranscoding({
++            url: `http://127.0.0.1:8765/streaming-server/${hash}/0?tr=tracker%3Audp%3A%2F%2Ftracker.opentrackr.org%3A1337`,
++            description: '1080p BluRay x264 AAC',
 +        })).toBe(true);
 +    });
 +

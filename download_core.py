@@ -166,11 +166,11 @@ def _measured_speed_mbps() -> float:
 
 
 def parallel_limit() -> int:
-    """Return how many items may transfer at the same time.
+    """Return the default number of items that transfer at the same time.
 
-    A slow line gains nothing from more sockets: on the 3.1 Mbps connection
-    measured in the field, eight aria2c connections were slower than two and
-    tripped YouTube's throttling.  Speed decides the budget; cores only cap it.
+    This is only the default of a job that did not choose a number: the
+    "Simultaneous downloads" setting always wins (see ``effective_parallel``).
+    A slow line gains nothing from more sockets, so the default stays low.
     """
     configured = os.environ.get("DOWFLOW_DOWNLOAD_PARALLEL", "").strip()
     if configured.isdigit() and int(configured) > 0:
@@ -193,7 +193,12 @@ def parallel_limit() -> int:
 
 
 def _requested_parallel() -> int:
-    """Return the highest simultaneous-download count an active job asks for."""
+    """Return how many transfers the active jobs ask for in total.
+
+    Two lists share the machine: a one-file list next to a five-file list
+    needs six slots, not five.  A single job still gets exactly its own
+    setting.
+    """
     global _DEMAND_CACHE
     now = time.monotonic()
     cached_at, cached_value = _DEMAND_CACHE
@@ -203,7 +208,7 @@ def _requested_parallel() -> int:
     try:
         with _conn() as connection:
             row = connection.execute(
-                """SELECT MAX(parallel) AS wanted FROM download_jobs
+                """SELECT COALESCE(SUM(parallel), 0) AS wanted FROM download_jobs
                     WHERE state IN ('queued', 'running')"""
             ).fetchone()
         value = int((row["wanted"] if row else 0) or 0)
@@ -217,9 +222,9 @@ def effective_parallel() -> int:
     """Return how many transfers the active jobs ask to run at the same time.
 
     "Simultaneous downloads" is a request, not a hint: a list that asks for 4
-    runs up to 4.  The line's socket budget caps the real count in
-    ``connection_slots``, so a slow line never opens fewer than one socket per
-    transfer.
+    runs 4, and two lists add their counts.  The line's socket budget is shared
+    between those transfers by ``utils.split_connection_tier``, so each one
+    keeps at least one socket instead of being blocked.
     """
     configured = os.environ.get("DOWFLOW_DOWNLOAD_PARALLEL", "").strip()
     if configured.isdigit() and int(configured) > 0:
@@ -228,23 +233,15 @@ def effective_parallel() -> int:
 
 
 def connection_slots() -> int:
-    """Return how many transfers may run at once within the line's socket budget.
+    """Return how many transfers may run at once.
 
-    One socket is the floor for each transfer, so a line budget of four
-    sockets runs at most four transfers.  Without this cap, a job that asks
-    for six simultaneous downloads would open six sockets on a four-socket
-    line.  The share uses the slot limit, not the running count: the answer is
-    the same whichever transfer asks first, so two transfers that start
-    together cannot each claim the whole tier.
+    The "Simultaneous downloads" setting is the number of files in parallel,
+    so it must be honoured: asking for five files runs five files even when
+    the line's socket budget is four.  The budget is shared between them by
+    ``utils.split_connection_tier`` (one socket each at worst), so the count
+    never multiplies the sockets of one transfer.
     """
-    transfers = max(1, effective_parallel())
-    try:
-        from playlist import get_connection_tier
-
-        tier = max(1, int(get_connection_tier()))
-    except Exception:
-        return transfers
-    return max(1, min(transfers, tier))
+    return max(1, effective_parallel())
 
 
 def _semaphore() -> threading.BoundedSemaphore:
@@ -1131,7 +1128,15 @@ def _dispatch_once() -> bool:
     """Start as many items as the budget allows; return True when one ran."""
     _settle_idle_jobs()
     started = False
+    # A new limit builds a new semaphore with all its permits, while running
+    # transfers still hold permits of the old one.  Count the live workers so
+    # two lists (or a list next to Music) never exceed the shared budget.
+    limit = max(1, connection_slots())
     while True:
+        with _LOCK:
+            live = sum(1 for thread in _ITEM_THREADS.values() if thread.is_alive())
+        if live >= limit:
+            return started
         semaphore = _semaphore()
         if not semaphore.acquire(blocking=False):
             return started

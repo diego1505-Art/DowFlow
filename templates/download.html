@@ -3410,9 +3410,15 @@ https://example.com/video..."
             return row;
         }
 
-        // Clicking a finished row plays it, like YouTube; the caller can load
-        // without starting (the end-of-list fill does).
+        // Ids already sent to the player, so a finished item never plays twice.
+        let autoPlayJobId = "";
+        let autoPlayDoneIds = new Set();
+
+        // Clicking a finished row plays it, like YouTube.
         function playQueuedItem(item, autoPlay = true, owner = "queue") {
+            if (item.id) {
+                autoPlayDoneIds.add(item.id);
+            }
             const extension = (item.relative_path || "").split(".").pop().toLowerCase();
             if (!item.local && !PREVIEWABLE_EXTENSIONS.has(extension)) {
                 updateStatus(`${item.relative_path || item.title} is saved but cannot play in the browser.`, "info");
@@ -3446,6 +3452,47 @@ https://example.com/video..."
                     });
                 }
             }
+        }
+
+        // A video that just finished downloading starts playing on its own
+        // while the rest of the list keeps downloading.  It never cuts a video
+        // the user is watching, and items already done on page load stay quiet.
+        function playNewFinishedItem(job) {
+            if (!job || !Array.isArray(job.items)) {
+                return;
+            }
+            const done = job.items.filter(
+                (item) => item.state === "done" && !item.local && item.media_url && dataPlayable(item)
+            );
+            if (job.id !== autoPlayJobId) {
+                autoPlayJobId = job.id;
+                autoPlayDoneIds = new Set(done.map((item) => item.id));
+                return;
+            }
+            const fresh = done
+                .slice()
+                .sort((a, b) => (a.position || 0) - (b.position || 0))
+                .find((item) => !autoPlayDoneIds.has(item.id));
+            if (!fresh) {
+                return;
+            }
+            if (!autoplayNext || job.state === "canceled") {
+                autoPlayDoneIds = new Set(done.map((item) => item.id));
+                return;
+            }
+            if (batchModal.classList.contains("visible") || !playerIsIdle()) {
+                // Keep it fresh: it plays as soon as the player is free, even
+                // when the window stays open for a while.
+                return;
+            }
+            autoPlayDoneIds = new Set(done.map((item) => item.id));
+            playQueuedItem(fresh, true);
+            updateStatus(`Playing ${fresh.title || fresh.relative_path}.`, "success");
+        }
+
+        // The player is free when it never loaded, or when it reached the end.
+        function playerIsIdle() {
+            return !videoPlayer.src || videoPlayer.ended;
         }
 
         function nextPlayableItem() {
@@ -3611,6 +3658,7 @@ https://example.com/video..."
                 queueState.failures = 0;
                 queueState.detail = data.job;
                 renderQueue(data.job);
+                playNewFinishedItem(data.job);
                 if (FINISHED_QUEUE_STATES.has(data.job.state)) {
                     stopQueuePolling();
                     finishQueue(data.job);
@@ -3649,7 +3697,7 @@ https://example.com/video..."
                 (item) => item.state === "done" && !item.local && dataPlayable(item)
             );
             if (firstDone && autoplayNext && !videoPlayer.src && job.state !== "canceled") {
-                playQueuedItem(firstDone, false);
+                playQueuedItem(firstDone, true);
             }
         }
 

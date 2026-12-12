@@ -1323,6 +1323,9 @@ def _ydlp_download(
             "prefer_ffmpeg": has_ffmpeg,
             "merge_output_format": merge_output_format,
             "noplaylist": True,
+            # Guard, not a new feature: yt-dlp already defaults to True.  It
+            # resumes the .part file after Pause instead of starting over.
+            "continuedl": True,
             "retries": 10, # Use 10 retries for all sites.
             "fragment_retries": 10,
             "file_access_retries": 5,

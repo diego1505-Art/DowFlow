@@ -7,6 +7,7 @@ fake runner stands in for ``download_media`` and returns a file path.
 from __future__ import annotations
 
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -446,6 +447,68 @@ class DownloadCoreTestCase(unittest.TestCase):
         self.assertLess(item["progress"], 100.0)
         self.assertEqual(item["attempts"], 0)
 
+    def test_resume_continues_without_redoing_the_finished_items(self):
+        """Pause mid-list then Resume: the list continues where it stopped.
+
+        The paused item comes back once (its partial file resumes), and the
+        items already downloaded never run again.
+        """
+
+        def runner(url, options, progress):
+            self.calls.append(url)
+            name = url.rsplit("/", 1)[-1]
+            if name == "b":
+                for step in range(400):
+                    progress(
+                        {
+                            "status": "downloading",
+                            "downloaded_bytes": step,
+                            "total_bytes": 400,
+                        }
+                    )
+                    time.sleep(0.01)
+            return {
+                "filepath": str(Path(self._temporary.name) / f"{name}.mp4"),
+                "relative_path": f"{name}.mp4",
+            }
+
+        job = download_core.enqueue(
+            [
+                "https://example.test/a",
+                "https://example.test/b",
+                "https://example.test/c",
+            ],
+            options={"parallel": 1},
+            runner=runner,
+        )
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_detail(job["id"])["counts"]["running"] == 1
+            )
+        )
+        self.assertTrue(
+            self.wait_for(lambda: "https://example.test/a" in self.calls)
+        )
+
+        self.assertTrue(download_core.pause_job(job["id"]))
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_detail(job["id"])["counts"]["running"] == 0,
+                timeout=4.0,
+            )
+        )
+        self.assertTrue(download_core.resume_job(job["id"]))
+        self.assertTrue(
+            self.wait_for(
+                lambda: download_core.job_summary(job["id"])["state"] == "done",
+                timeout=15.0,
+            )
+        )
+
+        self.assertEqual(self.calls.count("https://example.test/a"), 1)
+        self.assertEqual(self.calls.count("https://example.test/b"), 2)
+        self.assertEqual(self.calls.count("https://example.test/c"), 1)
+
     def test_cancel_keeps_the_files_already_downloaded(self):
         job = download_core.enqueue(
             ["https://example.test/a", "https://example.test/b"],
@@ -676,19 +739,100 @@ class DownloadCoreTestCase(unittest.TestCase):
         with patch.object(download_core, "effective_parallel", return_value=0):
             self.assertEqual(download_core.connection_slots(), 1)
 
-    def test_connection_slots_never_go_above_the_line_tier(self):
-        # Six simultaneous transfers on a four-socket line: four run, each
-        # with one socket.  A fast line keeps the requested count.
-        import playlist
+    def test_connection_slots_follow_the_simultaneous_downloads_setting(self):
+        # Six files at once must run six files, even on a four-socket line:
+        # the socket budget is shared, it does not block the fifth file.
+        with patch.object(download_core, "effective_parallel", return_value=6):
+            self.assertEqual(download_core.connection_slots(), 6)
+        with patch.object(download_core, "effective_parallel", return_value=5):
+            self.assertEqual(download_core.connection_slots(), 5)
 
-        with patch.object(
-            download_core, "effective_parallel", return_value=6
-        ), patch.object(playlist, "get_connection_tier", return_value=4):
-            self.assertEqual(download_core.connection_slots(), 4)
-        with patch.object(
-            download_core, "effective_parallel", return_value=4
-        ), patch.object(playlist, "get_connection_tier", return_value=16):
-            self.assertEqual(download_core.connection_slots(), 4)
+    def test_simultaneous_downloads_setting_runs_that_many_files(self):
+        """Five files at once must run five transfers, whatever the line tier."""
+        release = threading.Event()
+        running = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def blocking_runner(url, options, progress):
+            with lock:
+                running["now"] += 1
+                running["max"] = max(running["max"], running["now"])
+            release.wait(5.0)
+            with lock:
+                running["now"] -= 1
+            name = url.rsplit("/", 1)[-1]
+            return {
+                "filepath": str(Path(self._temporary.name) / f"{name}.mp4"),
+                "relative_path": f"{name}.mp4",
+            }
+
+        job = download_core.enqueue(
+            [f"https://example.test/{index}" for index in range(6)],
+            options={"parallel": 5},
+            runner=blocking_runner,
+        )
+        try:
+            started = self.wait_for(lambda: running["max"] >= 5, timeout=6.0)
+            self.assertTrue(started, f"only {running['max']} transfers started")
+            time.sleep(0.4)
+            self.assertEqual(running["max"], 5)
+        finally:
+            release.set()
+        done = self.wait_for(
+            lambda: download_core.job_summary(job["id"])["state"] == "done",
+            timeout=15.0,
+        )
+        self.assertTrue(done)
+
+    def test_two_lists_never_exceed_the_shared_budget(self):
+        """A 3-file list running next to a 6-file list stays at eight at most.
+
+        A new limit builds a new semaphore with all its permits, so the
+        dispatcher must also count the transfers that are already running.
+        """
+        release = threading.Event()
+        running = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def blocking_runner(url, options, progress):
+            with lock:
+                running["now"] += 1
+                running["max"] = max(running["max"], running["now"])
+            release.wait(10.0)
+            with lock:
+                running["now"] -= 1
+            name = url.rsplit("/", 1)[-1]
+            return {
+                "filepath": str(Path(self._temporary.name) / f"{name}.mp4"),
+                "relative_path": f"{name}.mp4",
+            }
+
+        first = download_core.enqueue(
+            [f"https://example.test/a{index}" for index in range(3)],
+            options={"parallel": 3},
+            runner=blocking_runner,
+        )
+        self.assertTrue(self.wait_for(lambda: running["now"] >= 3, timeout=6.0))
+        second = download_core.enqueue(
+            [f"https://example.test/b{index}" for index in range(6)],
+            options={"parallel": 6},
+            runner=blocking_runner,
+        )
+        try:
+            started = self.wait_for(lambda: running["max"] >= 8, timeout=10.0)
+            self.assertTrue(started, f"only {running['max']} transfers started")
+            time.sleep(0.4)
+            self.assertLessEqual(running["max"], 8)
+        finally:
+            release.set()
+        for job in (first, second):
+            self.assertTrue(
+                self.wait_for(
+                    lambda job=job: download_core.job_summary(job["id"])["state"]
+                    == "done",
+                    timeout=20.0,
+                )
+            )
 
     def test_parallel_limit_can_be_forced(self):
         with patch.dict("os.environ", {"DOWFLOW_DOWNLOAD_PARALLEL": "1"}):

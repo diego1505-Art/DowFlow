@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import yt_dlp
 
@@ -326,45 +326,63 @@ _SPEED_TEST_URLS = (
 )
 
 
+# A sample lasts a fixed slice and stops at 5 MB: the byte count over the
+# elapsed time is the speed, so a slow line reports what it really carries
+# instead of waiting for a full 5 MB it will never receive.
+SPEED_SAMPLE_SECONDS = 4.0
+SPEED_SAMPLE_BYTES = 5 * 1024 * 1024
+SPEED_SAMPLE_MINIMUM = 64 * 1024
+# Cloudflare answers 403 to "Python-urllib", so the first endpoint always
+# failed and only the slow ones were measured (0.3 Mbps on a 4 Mbps line).
+SPEED_SAMPLE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+
+
+def _sample_speed_mbps(url: str, budget: float) -> float:
+    """Speed of one sample in Mbps, or 0 when no byte arrived in the slice."""
+    start = time.monotonic()
+    received = 0
+    request = Request(url, headers={"User-Agent": SPEED_SAMPLE_USER_AGENT})
+    try:
+        with urlopen(request, timeout=budget) as resp:
+            while time.monotonic() - start < budget and received < SPEED_SAMPLE_BYTES:
+                block = resp.read(64 * 1024)
+                if not block:
+                    break
+                received += len(block)
+    except Exception:
+        # A timeout after some bytes still measured those bytes.
+        pass
+    if received < SPEED_SAMPLE_MINIMUM:
+        return 0.0
+    elapsed = max(time.monotonic() - start, 0.001)
+    return received * 8.0 / (elapsed * 1_000_000.0)
+
+
 def _measure_network_speed_mbps(url: str | None = None, timeout_seconds: float = 8.0) -> float:
-    """Measure real network speed (about 5 MB) to select an appropriate quality.
+    """Measure real network speed to select an appropriate quality.
 
     Two different endpoints can differ by a factor of three on the same line:
     one throttled CDN measured 1.27 Mbps on a link that sustained about
-    4 Mbps, and that single sample then capped both the quality and the number
-    of simultaneous downloads.  Therefore keep the best of two samples.
+    4 Mbps.  Keep the best of up to three samples, each limited to a fixed
+    time slice: when the first endpoint was slow, the old code let it use the
+    whole budget and never tried the others, so the same line measured 0.3,
+    0.5 and 2.8 Mbps on three launches.
     """
     candidates = (url,) if url else _SPEED_TEST_URLS
-    deadline = time.monotonic() + 15.0
+    slice_seconds = min(max(1.0, timeout_seconds), SPEED_SAMPLE_SECONDS)
     best = 0.0
     samples = 0
     for candidate in candidates:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        start = time.time()
-        chunk = b""
-        try:
-            with urlopen(candidate, timeout=min(timeout_seconds, remaining)) as resp:
-                # Read a representative sample (5 MB) to avoid misleading results
-                # from small files such as favicons that do not reflect bandwidth.
-                # Read it in blocks: one ``read(5 MB)`` raises on a slow line and
-                # throws away every byte already received, which reported 0.3
-                # Mbps on a 2 Mbps link and then capped quality and downloads.
-                while len(chunk) < 5 * 1024 * 1024:
-                    block = resp.read(64 * 1024)
-                    if not block:
-                        break
-                    chunk += block
-        except Exception:
-            pass
-        if not chunk:
+        speed = _sample_speed_mbps(candidate, slice_seconds)
+        if speed <= 0:
             continue
-        elapsed = max(time.time() - start, 0.001)
         samples += 1
-        best = max(best, len(chunk) * 8.0 / (elapsed * 1000000.0))
-        # A fast sample already proves the link; a slow one gets a second try.
-        if best >= 20.0 or samples >= 2:
+        best = max(best, speed)
+        # A fast sample already proves the link; a slow one gets more tries.
+        if best >= 20.0 or samples >= 3:
             break
     return best
 

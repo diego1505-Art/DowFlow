@@ -160,6 +160,21 @@ def stremio_web_dir() -> Path | None:
     return None
 
 
+def _packaged_stremio_bundle() -> bool:
+    """True when this build ships the prebuilt Stremio player.
+
+    The installed editions serve ``_internal/stremio/build`` from the central
+    server and ship no ``films/`` checkout, so the folder check alone would
+    report the player as missing.
+    """
+    if not IS_FROZEN:
+        return False
+    bundle = getattr(sys, "_MEIPASS", "")
+    if not bundle:
+        return False
+    return (Path(bundle) / "stremio" / "build" / "index.html").is_file()
+
+
 def comet_dir() -> Path | None:
     """The Comet clone shipped inside DowFlow, which serves the catalogue."""
     override = _env_directory("DOWFLOW_COMET_DIR")
@@ -1302,24 +1317,26 @@ def status() -> dict:
     """Report which part of the Movies / Series stack is answering."""
     streaming_running, comet_running, extension_running, stremio_running = _probe_all()
     stremio_dir = stremio_web_dir()
-    # The central server serves the player from films/stremio-web/build: a
-    # checkout without its bundle cannot show anything.  The legacy mode
-    # keeps its dev server, which compiles from the sources themselves.
-    stremio_available = bool(
-        stremio_dir
-        and (
-            (stremio_dir / "build" / "index.html").is_file()
-            or not _central_mode()
+    central = _central_mode()
+    # The central server serves the player from films/stremio-web/build, or
+    # from the prebuilt bundle an installed edition ships: a checkout without
+    # its bundle cannot show anything.  The legacy mode keeps its dev server,
+    # which compiles from the sources themselves.
+    if central:
+        stremio_available = bool(
+            (stremio_dir and (stremio_dir / "build" / "index.html").is_file())
+            or _packaged_stremio_bundle()
         )
-    )
+    else:
+        stremio_available = stremio_dir is not None
     ready = streaming_running and comet_running and stremio_available
-    if not _central_mode():
+    if not central:
         ready = ready and extension_running and stremio_running
     return {
         "ready": ready,
         "url": _stremio_public_url(),
         "streaming_server_url": _streaming_public_url(),
-        "central": _central_mode(),
+        "central": central,
         "services": {
             "streaming_server": {
                 "label": "Stremio Streaming Server",

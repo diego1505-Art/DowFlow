@@ -357,6 +357,35 @@ class FilmStatusTests(unittest.TestCase):
         self.assertTrue(data["services"]["stremio_web"]["available"])
         self.assertTrue(data["ready"])
 
+    def test_the_prebuilt_bundle_of_an_installed_edition_is_available(
+        self,
+    ) -> None:
+        """An installed edition ships no films/ folder, only its bundle."""
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / "stremio" / "build"
+            bundle.mkdir(parents=True)
+            (bundle / "index.html").write_text("", encoding="utf-8")
+
+            with (
+                mock.patch.object(film_service, "IS_FROZEN", True),
+                mock.patch.object(
+                    film_service.sys, "_MEIPASS", folder, create=True
+                ),
+                mock.patch.object(
+                    film_service, "stremio_web_dir", return_value=None
+                ),
+                mock.patch.object(
+                    film_service, "_central_mode", return_value=True
+                ),
+                mock.patch.object(
+                    film_service, "_probe_all", return_value=(True, True, True, True)
+                ),
+            ):
+                data = film_service.status()
+
+        self.assertTrue(data["services"]["stremio_web"]["available"])
+        self.assertTrue(data["ready"])
+
 
 if __name__ == "__main__":
     unittest.main()

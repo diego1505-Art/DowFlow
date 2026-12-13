@@ -1531,25 +1531,119 @@ def liner_launcher_spec(
     return None
 
 
-# A Music launch used to rebuild the packaged app on every click when the
-# build kept coming out older than its sources: the field log showed twenty
-# "[MUSIC] Rebuilding" lines in two minutes, each one an Electron build.  A
-# rebuild now only happens when no runnable build exists, and a failure is
-# retried at most once per cooldown.
-_LINER_BUILD_LOCK = threading.Lock()
-_LINER_BUILD_LAST_ATTEMPT = 0.0
-_LINER_BUILD_COOLDOWN_SECONDS = 600.0
+_MUSIC_ERROR = ""
 
 
-def _liner_build_attempt_allowed() -> bool:
-    """True when a rebuild may run now, and remember the attempt."""
-    global _LINER_BUILD_LAST_ATTEMPT
-    with _LINER_BUILD_LOCK:
-        now = time.monotonic()
-        if _LINER_BUILD_LAST_ATTEMPT and now - _LINER_BUILD_LAST_ATTEMPT < _LINER_BUILD_COOLDOWN_SECONDS:
-            return False
-        _LINER_BUILD_LAST_ATTEMPT = now
-        return True
+def music_start_error() -> str:
+    """Reason the last Music launch failed, for the menu to show."""
+    return _MUSIC_ERROR
+
+
+def _music_failure(message: str) -> int:
+    """Log a Music failure, keep its reason for the menu, and return 1."""
+    global _MUSIC_ERROR
+    _MUSIC_ERROR = message
+    _log(f"[ERROR] {message}")
+    return 1
+
+
+def _music_output_tail(completed: subprocess.CompletedProcess) -> str:
+    """One-line end of a command's output, for a readable error message."""
+    detail = f"{completed.stdout or ''}{completed.stderr or ''}"
+    detail = _ANSI_ESCAPE_RE.sub("", detail).strip()
+    return " ".join(detail.split())[-300:]
+
+
+def _node_for_music(root: Path) -> str:
+    """The Node.js binary that runs the Music toolchain."""
+    bundled = root / "build" / "tools" / "node" / "node.exe"
+    return str(bundled) if bundled.is_file() else "node"
+
+
+def _music_install_command(root: Path) -> list[str] | None:
+    """The command that installs the Music sources' dependencies.
+
+    pnpm is the project's package manager; every Node.js install ships npm,
+    so a machine without pnpm still gets a complete dependency tree.
+    """
+    has_node = _node_for_music(root) != "node" or shutil.which("node") is not None
+    if not has_node:
+        return None
+    for name in ("pnpm", "pnpm.cmd"):
+        found = shutil.which(name)
+        if found:
+            return [found, "install"]
+    for name in ("npm", "npm.cmd"):
+        found = shutil.which(name)
+        if found:
+            return [found, "install", "--no-audit", "--no-fund"]
+    return None
+
+
+def _run_music_command(
+    command: list[str], cwd: Path, timeout: float = 1800
+) -> subprocess.CompletedProcess:
+    """Run an install or build command with a cap, keeping its output."""
+    return _run(command, cwd, timeout=timeout)
+
+
+def _ensure_electron_runtime(root: Path, liner: Path) -> None:
+    """Download the Electron runtime when the install did not.
+
+    pnpm blocks the postinstall scripts of packages it has not approved, so a
+    fresh install can leave the Electron package without its binary.  The
+    package's own install script fetches it without pnpm's approval.
+    """
+    electron = liner / "node_modules" / "electron"
+    name = "electron.exe" if os.name == "nt" else "electron"
+    if (electron / "dist" / name).is_file():
+        return
+    installer = electron / "install.js"
+    if not installer.is_file():
+        raise RuntimeError(
+            "the Electron package is incomplete; delete "
+            "desktop/liner/node_modules and click Music again"
+        )
+    _log("[MUSIC] Downloading the Electron runtime...")
+    completed = _run_music_command([_node_for_music(root), str(installer)], electron)
+    detail = _music_output_tail(completed)
+    if completed.returncode or not (electron / "dist" / name).is_file():
+        raise RuntimeError(detail or "the Electron runtime could not be downloaded")
+
+
+def _prepare_music_sources(root: Path) -> None:
+    """Make the Music sources runnable: install once, then build the bundle.
+
+    A fresh clone has neither ``node_modules`` nor ``dist``, so the Music card
+    could only fail there.  The install and the TypeScript/Vite build happen
+    on the first click; every later click starts Electron directly.
+    """
+    liner = liner_directory(root)
+    toolchain = (
+        liner / "node_modules" / "typescript" / "bin" / "tsc",
+        liner / "node_modules" / "vite" / "bin" / "vite.js",
+        liner / "node_modules" / "electron" / "install.js",
+    )
+    if not all(path.is_file() for path in toolchain):
+        command = _music_install_command(root)
+        if command is None:
+            raise RuntimeError(
+                "Node.js 20+ with pnpm is required in a source checkout; "
+                "install it from nodejs.org, then click Music again"
+            )
+        _log(
+            "[MUSIC] First run: installing the Music dependencies "
+            "(this takes a few minutes)..."
+        )
+        completed = _run_music_command(command, liner)
+        if completed.returncode:
+            detail = _music_output_tail(completed)
+            raise RuntimeError(detail or "the Music dependencies could not be installed")
+    _ensure_electron_runtime(root, liner)
+    from build_export import _liner_toolchain
+
+    _log("[MUSIC] Building the Music sources...")
+    _liner_toolchain(root, liner)
 
 
 def liner_build_is_current(root: Path) -> bool:
@@ -1585,6 +1679,8 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
     catches a binary that crashes at startup instead of reporting success with
     no Music window.
     """
+    global _MUSIC_ERROR
+    _MUSIC_ERROR = ""
     if getattr(sys, "frozen", False):
         spec = liner_launcher_spec(
             frozen=True,
@@ -1593,19 +1689,16 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
             attach_to_menu=attach_to_menu,
         )
         if spec is None:
-            _log("[ERROR] DowFlow Music (Liner) is not installed.")
-            return 1
+            return _music_failure("DowFlow Music (Liner) is not installed.")
         command, working_dir = spec
     else:
         liner = liner_directory(root)
         if not (liner / "package.json").is_file():
-            _log(f"[ERROR] DowFlow Music is missing from {liner}.")
-            return 1
-        # A menu click must open Music, not build it.  Packaging with
-        # electron-builder takes minutes and left the window absent for that
-        # whole time, which felt like "Music does not open".  A current
-        # package is used as is; otherwise the sources run directly, and only
-        # a checkout with no runnable build at all is packaged first.
+            return _music_failure(f"DowFlow Music is missing from {liner}.")
+        # A menu click must open Music, not package it: Electron Builder takes
+        # minutes.  A current package is used as is, and otherwise the sources
+        # run directly.  A fresh clone has no dependencies and no bundle, so
+        # the first click installs and builds them once.
         def resolve() -> tuple[list[str], Path] | None:
             return liner_launcher_spec(
                 frozen=False,
@@ -1615,22 +1708,17 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
             )
 
         spec = resolve()
-        if spec is None and _liner_build_attempt_allowed():
-            _log("[MUSIC] No runnable Music build yet: packaging the sources once...")
-            from build_export import build_liner_app
-
+        if spec is None:
             try:
-                build_liner_app(root)
-            except RuntimeError as error:
-                _log(f"[ERROR] DowFlow Music could not be built: {error}")
+                _prepare_music_sources(root)
+            except (RuntimeError, OSError) as error:
+                return _music_failure(f"DowFlow Music could not be started: {error}")
             spec = resolve()
         if spec is None:
-            _log(f"[ERROR] DowFlow Music is not built in {liner_directory(root)}.")
-            return 1
+            return _music_failure("DowFlow Music is not built in desktop/liner.")
         command, working_dir = spec
         if not Path(command[0]).is_file():
-            _log(f"[ERROR] DowFlow Music is missing: {command[0]}")
-            return 1
+            return _music_failure(f"DowFlow Music is missing: {command[0]}")
         if Path(command[0]).name != "dowflow-music.exe":
             _log("[MUSIC] Starting the current sources (no current package).")
     _log(f"[MUSIC] Opening {command[0]}")
@@ -1645,25 +1733,27 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
             close_fds=True,
         )
     except OSError as error:
-        _log(f"[ERROR] DowFlow Music could not start: {error}")
-        return 1
+        return _music_failure(f"DowFlow Music could not start: {error}")
     try:
         exit_code = process.wait(timeout=0.75)
     except subprocess.TimeoutExpired:
         return 0
     if exit_code != 0:
-        _log(f"[ERROR] DowFlow Music stopped while starting (code {exit_code}).")
-        return 1
+        return _music_failure(
+            f"DowFlow Music stopped while starting (code {exit_code})."
+        )
     return 0
 
 
 def _open_music_from_menu(root: Path) -> dict:
     """Open Music without closing the menu window or its server."""
+    global _MUSIC_ERROR
+    _MUSIC_ERROR = ""
     code = launch_music(root, attach_to_menu=True)
     if code != 0:
         return {
             "success": False,
-            "error": "DowFlow Music could not be started.",
+            "error": music_start_error() or "DowFlow Music could not be started.",
         }
     return {"success": True}
 
@@ -1712,7 +1802,17 @@ if __name__ == "__main__":
         print(get_runtime_build_id())
         raise SystemExit(0)
     if "--music" in sys.argv:
-        raise SystemExit(launch_music(project_root()))
+        root = project_root()
+        if not getattr(sys, "frozen", False):
+            # ``start.bat music`` runs before the normal setup, so a fresh
+            # clone opened Music with a Python that has no backend.  Create
+            # the project environment and its dependencies first, like the
+            # menu does, then launch with that interpreter in place.
+            code = _restart_inside_venv(root)
+            if code is not None:
+                raise SystemExit(code)
+            _ensure_dependencies(root)
+        raise SystemExit(launch_music(root))
     if getattr(sys, "frozen", False) and "--choose-folder" in sys.argv:
         from folder_picker import main as folder_picker_main
 

@@ -124,16 +124,138 @@ def test_launch_music_uses_a_current_package(tmp_path: Path) -> None:
     assert Path(popen.call_args.args[0][0]).name == "dowflow-music.exe"
 
 
-def test_launch_music_reports_a_missing_build(tmp_path: Path) -> None:
-    (tmp_path / "desktop" / "liner").mkdir(parents=True)
-    (tmp_path / "desktop" / "liner" / "package.json").write_text("{}", encoding="utf-8")
+def _install_result(*_args, **_kwargs) -> MagicMock:
+    """Stand-in for a successful pnpm install: it creates the toolchain."""
+    return MagicMock(returncode=0, stdout="", stderr="")
+
+
+def test_launch_music_installs_a_fresh_checkout_then_opens_it(
+    tmp_path: Path,
+) -> None:
+    """A blank clone has no dependencies: the first click sets them up."""
+    app = tmp_path / "desktop" / "liner"
+    app.mkdir(parents=True)
+    (app / "package.json").write_text("{}", encoding="utf-8")
+    process = _process()
+
+    def install(*_args, **_kwargs):
+        (app / "node_modules" / "typescript" / "bin").mkdir(parents=True)
+        (app / "node_modules" / "typescript" / "bin" / "tsc").write_text("")
+        (app / "node_modules" / "vite" / "bin").mkdir(parents=True)
+        (app / "node_modules" / "vite" / "bin" / "vite.js").write_text("")
+        (app / "node_modules" / "electron" / "dist").mkdir(parents=True)
+        (app / "node_modules" / "electron" / "dist" / ELECTRON).write_text("")
+        return _install_result()
+
+    def toolchain(_root, liner):
+        (liner / "dist").mkdir(exist_ok=True)
+        (liner / "dist" / "index.html").write_text("")
+        (liner / "dist-electron").mkdir(exist_ok=True)
+        (liner / "dist-electron" / "main.js").write_text("")
 
     with (
-        patch.object(launcher, "_liner_build_attempt_allowed", return_value=True),
-        patch("build_export.build_liner_app", side_effect=RuntimeError("no builder")),
+        patch.object(
+            launcher, "_music_install_command", return_value=["pnpm", "install"]
+        ),
+        patch.object(launcher, "_run_music_command", side_effect=install) as run,
+        patch("build_export._liner_toolchain", side_effect=toolchain),
+        patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
+        patch("build_export.build_liner_app") as builder,
+    ):
+        code = launcher.launch_music(tmp_path)
+
+    assert code == 0
+    assert run.call_args.args[0] == ["pnpm", "install"]
+    builder.assert_not_called()
+    assert Path(popen.call_args.args[0][0]).name == ELECTRON
+
+
+def test_launch_music_reports_a_failed_install(tmp_path: Path) -> None:
+    app = tmp_path / "desktop" / "liner"
+    app.mkdir(parents=True)
+    (app / "package.json").write_text("{}", encoding="utf-8")
+    failed = MagicMock(returncode=1, stdout="", stderr="ERR_PNPM_FETCH_404 no network")
+
+    with (
+        patch.object(
+            launcher, "_music_install_command", return_value=["pnpm", "install"]
+        ),
+        patch.object(launcher, "_run", return_value=failed),
+        patch.object(launcher.subprocess, "Popen") as popen,
+    ):
+        assert launcher.launch_music(tmp_path) == 1
+
+    popen.assert_not_called()
+    assert "no network" in launcher.music_start_error()
+
+
+def test_launch_music_downloads_electron_after_a_blocked_postinstall(
+    tmp_path: Path,
+) -> None:
+    """pnpm skips dependency postinstalls, so the runtime needs a second step."""
+    app = tmp_path / "desktop" / "liner"
+    app.mkdir(parents=True)
+    (app / "package.json").write_text("{}", encoding="utf-8")
+    for relative in (
+        "node_modules/typescript/bin/tsc",
+        "node_modules/vite/bin/vite.js",
+        "node_modules/electron/install.js",
+    ):
+        path = app / relative
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+    process = _process()
+    commands: list[list[str]] = []
+
+    def run(command, _cwd, timeout=1800):
+        commands.append(command)
+        dist = app / "node_modules" / "electron" / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        (dist / ELECTRON).write_text("")
+        return _install_result()
+
+    def toolchain(_root, liner):
+        (liner / "dist").mkdir(exist_ok=True)
+        (liner / "dist" / "index.html").write_text("")
+        (liner / "dist-electron").mkdir(exist_ok=True)
+        (liner / "dist-electron" / "main.js").write_text("")
+
+    with (
+        patch.object(launcher, "_run", side_effect=run),
+        patch("build_export._liner_toolchain", side_effect=toolchain),
+        patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
+    ):
+        assert launcher.launch_music(tmp_path) == 0
+
+    assert len(commands) == 1
+    assert Path(commands[0][1]).name == "install.js"
+    assert Path(popen.call_args.args[0][0]).name == ELECTRON
+
+
+def test_a_second_click_does_not_install_again(tmp_path: Path) -> None:
+    _liner_tree(tmp_path)
+    process = _process()
+
+    with (
+        patch.object(launcher, "_run") as run,
+        patch.object(launcher.subprocess, "Popen", return_value=process),
+    ):
+        assert launcher.launch_music(tmp_path) == 0
+
+    run.assert_not_called()
+
+
+def test_launch_music_explains_a_checkout_without_node(tmp_path: Path) -> None:
+    app = tmp_path / "desktop" / "liner"
+    app.mkdir(parents=True)
+    (app / "package.json").write_text("{}", encoding="utf-8")
+
+    with (
+        patch.object(launcher, "_music_install_command", return_value=None),
         patch.object(launcher.subprocess, "Popen") as popen,
     ):
         code = launcher.launch_music(tmp_path)
 
     assert code == 1
     popen.assert_not_called()
+    assert "Node.js" in launcher.music_start_error()

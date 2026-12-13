@@ -66,7 +66,7 @@ The Movies / Series stack needs the local `films/stremio-web` checkout and the S
 - Python 3.10 or later in `PATH`.
 - Microsoft Edge WebView2 Runtime for the native window (the installer ships it when missing).
 - Git for clone updates; ZIP installs use the GitHub API.
-- Node.js is only needed to run LooStream.
+- Node.js 20+ with pnpm is needed for LooStream and to run DowFlow Music from a source checkout. The first Music click installs and builds it once.
 - Internet connection for updates, metadata and the engines.
 
 `launcher.py` detects or installs Playwright Chromium and FFmpeg through WinGet when they are missing in source mode. A ZIP download has no `.git` folder, so the launcher checks the latest `main` commit through the GitHub API and can replace project files while preserving `.venv`, `downloads`, `config.json`, `dowflow.db` and `logs`.
@@ -79,7 +79,7 @@ From the project root:
 .\start.bat
 ```
 
-The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the central local server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:8765>. Closing the console (or Ctrl+C) stops DowFlow cleanly. `DOWFLOW_LOCAL_SERVER=0` is the explicit legacy rollback on port 5001.
+The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the central local server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:8765>. Closing the console (or Ctrl+C) stops DowFlow cleanly. The first click on the Music card installs its Node dependencies and builds its sources once; later clicks open it directly. `DOWFLOW_LOCAL_SERVER=0` is the explicit legacy rollback on port 5001.
 
 Manual installation:
 

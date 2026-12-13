@@ -461,7 +461,7 @@ def coming_soon_page():
 @app.post("/api/music/open")
 def open_music_desktop_app():
     """Open DowFlow Music beside this menu when no Electron bridge exists."""
-    from launcher import launch_music
+    from launcher import launch_music, music_start_error
 
     try:
         code = launch_music(SOURCE_DIR, attach_to_menu=True)
@@ -472,7 +472,8 @@ def open_music_desktop_app():
         return jsonify(
             {
                 "success": False,
-                "error": "DowFlow Music stopped while starting. Try again.",
+                "error": music_start_error()
+                or "DowFlow Music stopped while starting. Try again.",
             }
         ), 500
     return jsonify({"success": True})

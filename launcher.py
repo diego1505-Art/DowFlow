@@ -453,6 +453,34 @@ def _chromium_is_available() -> bool:
     return result.returncode == 0
 
 
+def _chromium_is_installed() -> bool:
+    """True when the Chromium build of the installed Playwright is on disk.
+
+    This runs on every launch, so it must stay cheap: it reads the browser
+    path instead of starting a browser.  Playwright shares one cache per user,
+    so an existing build is reused and the 160 MB download only happens when
+    the pinned version has no build there yet.
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return False
+    try:
+        with sync_playwright() as playwright:
+            executable = Path(playwright.chromium.executable_path)
+    except Exception:  # a broken driver must not stop DowFlow from starting
+        return False
+    return executable.is_file()
+
+
+def _requirements_fingerprint(root: Path) -> str:
+    """Hash of the pinned requirements; a change means the venv must update."""
+    try:
+        return hashlib.sha256((root / "requirements.txt").read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
 def _a2wsgi_available() -> bool:
     try:
         import a2wsgi  # noqa: F401  (probe the WSGI bridge needed by the local server)
@@ -469,60 +497,80 @@ def _invalidate_dependencies(root: Path) -> None:
         pass
 
 
+def _pip_command(*arguments: str) -> list[str]:
+    return [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "-q",
+        *arguments,
+    ]
+
+
 def _ensure_dependencies(root: Path) -> None:
     flag = root / ".venv" / DEPS_FLAG
-    flag_is_fresh = False
+    fingerprint = _requirements_fingerprint(root)
     try:
-        flag_is_fresh = time.time() - flag.stat().st_mtime < DEPS_MAX_AGE_SECONDS
+        flag_fingerprint = flag.read_text(encoding="utf-8", errors="ignore").strip()
     except OSError:
-        pass
-    # A recent flag is not enough when a newly required package is missing:
-    # source installs pulling this migration must install a2wsgi even if the
-    # previous launch wrote the marker less than 24 hours ago.
-    if flag_is_fresh and _a2wsgi_available():
+        flag_fingerprint = ""
+    try:
+        flag_age: float | None = time.time() - flag.stat().st_mtime
+    except OSError:
+        flag_age = None
+
+    # Only the pinned requirements that changed force a full reinstall.  The
+    # old check repeated it every 24 hours, so a normal launch looked like a
+    # first install; yt-dlp still updates daily because sites keep changing.
+    install_requirements = flag_fingerprint != fingerprint or not _a2wsgi_available()
+    update_yt_dlp = (
+        install_requirements
+        or flag_age is None
+        or flag_age >= DEPS_MAX_AGE_SECONDS
+    )
+    chromium_installed = _chromium_is_installed()
+    if not install_requirements and not update_yt_dlp and chromium_installed:
         return
 
     _log("[SETUP] Checking dependencies...")
     failed = False
-    for command in (
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "-q",
-            "-r",
-            "requirements.txt",
-        ],
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "-q",
-            "-U",
-            "yt-dlp",
-        ],
-    ):
-        if subprocess.run(command, cwd=str(root), check=False).returncode != 0:
+    if install_requirements:
+        installed = subprocess.run(
+            _pip_command("-r", "requirements.txt"), cwd=str(root), check=False
+        )
+        if installed.returncode != 0:
             failed = True
+        # A fresh venv has no Playwright when the probe above runs, and a new
+        # version needs another Chromium build: the answer is only reliable
+        # once pip has installed the pinned requirements.
+        chromium_installed = _chromium_is_installed()
+    if update_yt_dlp:
+        updated = subprocess.run(
+            _pip_command("-U", "yt-dlp"), cwd=str(root), check=False
+        )
+        if updated.returncode != 0 and not failed:
+            # Offline or PyPI down: the installed yt-dlp still works, so the
+            # flag is kept and the next launch does not warn again.
+            _log("[WARNING] yt-dlp could not be updated; the installed version is kept.")
 
-    if not _chromium_is_available():
-        _log("[SETUP] Installing Playwright Chromium...")
+    if not chromium_installed:
+        _log("[SETUP] Installing Playwright Chromium (once per Playwright version)...")
         if subprocess.run(
             [sys.executable, "-m", "playwright", "install", "chromium"],
             cwd=str(root),
             check=False,
         ).returncode != 0:
             failed = True
+        elif not _chromium_is_available():
+            failed = True
 
     if failed:
         _log("[WARNING] Dependency verification failed; DowFlow will try to start anyway.")
         return
     try:
-        flag.write_text("verification-ok", encoding="utf-8")
+        flag.write_text(fingerprint, encoding="utf-8")
     except OSError:
         pass
 

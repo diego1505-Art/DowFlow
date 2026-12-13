@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 from unittest import mock
@@ -14,10 +15,13 @@ import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import launcher
 
 
-def _fresh_flag(root: Path) -> Path:
+def _fresh_flag(root: Path, fingerprint: str = "") -> Path:
+    requirements = root / "requirements.txt"
+    if not requirements.exists():
+        requirements.write_text("Flask>=3.0,<4\n", encoding="utf-8")
     flag = root / ".venv" / launcher.DEPS_FLAG
     flag.parent.mkdir(parents=True, exist_ok=True)
-    flag.write_text("verification-ok", encoding="utf-8")
+    flag.write_text(fingerprint or launcher._requirements_fingerprint(root), encoding="utf-8")
     return flag
 
 
@@ -33,6 +37,7 @@ def test_fresh_flag_without_a2wsgi_runs_requirements_install(
 
     monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: False)
     monkeypatch.setattr(launcher, "_chromium_is_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: True)
     monkeypatch.setattr(launcher.subprocess, "run", fake_run)
 
     launcher._ensure_dependencies(tmp_path)
@@ -41,11 +46,125 @@ def test_fresh_flag_without_a2wsgi_runs_requirements_install(
     assert any("requirements.txt" in command for command in commands)
 
 
+def test_matching_pins_do_not_reinstall_requirements(tmp_path, monkeypatch) -> None:
+    _fresh_flag(tmp_path)
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_available", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert not any("requirements.txt" in command for command in commands)
+
+
+def test_changed_pins_reinstall_requirements(tmp_path, monkeypatch) -> None:
+    flag = _fresh_flag(tmp_path, fingerprint="outdated")
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert any("requirements.txt" in command for command in commands)
+    assert flag.read_text(encoding="utf-8").strip() == launcher._requirements_fingerprint(
+        tmp_path
+    )
+
+
+def test_old_flag_updates_yt_dlp_only(tmp_path, monkeypatch) -> None:
+    flag = _fresh_flag(tmp_path)
+    old = flag.stat().st_mtime - launcher.DEPS_MAX_AGE_SECONDS - 60
+    os.utime(flag, (old, old))
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert not any("requirements.txt" in command for command in commands)
+    assert any("yt-dlp" in command for command in commands)
+
+
+def test_a_fresh_venv_reuses_the_cached_chromium(tmp_path, monkeypatch) -> None:
+    """pip installs Playwright first; the shared browser cache is read after."""
+    _fresh_flag(tmp_path, fingerprint="outdated")
+    commands: list[list[str]] = []
+    probes = iter([False, True])  # no Playwright yet, then the cached build
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: next(probes))
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert any("requirements.txt" in command for command in commands)
+    assert not any("playwright" in command for command in commands), commands
+
+
+def test_a_missing_chromium_is_installed(tmp_path, monkeypatch) -> None:
+    _fresh_flag(tmp_path)
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return mock.Mock(returncode=0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: False)
+    monkeypatch.setattr(launcher, "_chromium_is_available", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert any("chromium" in command for command in commands), commands
+
+
+def test_a_failed_yt_dlp_update_still_writes_the_flag(tmp_path, monkeypatch) -> None:
+    flag = _fresh_flag(tmp_path)
+    old = flag.stat().st_mtime - launcher.DEPS_MAX_AGE_SECONDS - 60
+    os.utime(flag, (old, old))
+
+    def fake_run(command, **kwargs):
+        return mock.Mock(returncode=1 if "yt-dlp" in command else 0)
+
+    monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: True)
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    launcher._ensure_dependencies(tmp_path)
+
+    assert time.time() - flag.stat().st_mtime < 60
+
+
 def test_fresh_flag_with_a2wsgi_skips_install(tmp_path, monkeypatch) -> None:
     _fresh_flag(tmp_path)
     run = mock.Mock()
 
     monkeypatch.setattr(launcher, "_a2wsgi_available", lambda: True)
+    monkeypatch.setattr(launcher, "_chromium_is_installed", lambda: True)
     monkeypatch.setattr(launcher.subprocess, "run", run)
 
     launcher._ensure_dependencies(tmp_path)

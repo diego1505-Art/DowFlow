@@ -1065,6 +1065,15 @@ def _pnpm_command() -> list[str] | None:
     return None
 
 
+def _stremio_tooling_problem() -> str | None:
+    """The Node.js + pnpm requirement shared by every Stremio preparation."""
+    if shutil.which("node") is None:
+        return "Stremio needs Node.js 22 or newer; install it and launch again."
+    if _pnpm_command() is None:
+        return "Stremio needs pnpm; install it (npm install -g pnpm) and launch again."
+    return None
+
+
 def ensure_runtime(notify) -> list[str]:
     """Check the Movies / Series projects and install what is missing.
 
@@ -1080,35 +1089,70 @@ def ensure_runtime(notify) -> list[str]:
     except OSError as error:
         return [f"The films folder could not be created: {error}"]
 
-    for path, repo, label in (
-        (web_dir, STREMIO_REPO, "Stremio"),
-        (comet, COMET_REPO, "Comet"),
-    ):
+    # Stremio is the DowFlow fork, not upstream: the pinned commit and the
+    # patch in stremio/ carry the whole Movies / Series UI, and its built
+    # bundle is what starts in about a second.  A fresh clone used to get plain
+    # upstream Stremio with no patch and no bundle, so its page looked
+    # incomplete and a webpack dev server rebuilt the sources on every visit.
+    fork_script = SOURCE_DIR / "scripts" / "build_stremio_fork.py"
+    clone_targets = [(comet, COMET_REPO, "Comet")]
+    if not fork_script.is_file():
+        # A stripped copy has no fork definition: keep the upstream fallback.
+        clone_targets.insert(0, (web_dir, STREMIO_REPO, "Stremio"))
+
+    for path, repo, label in clone_targets:
         if path.is_dir() and any(path.iterdir()):
             continue
         git = shutil.which("git")
         if git is None:
             problems.append(f"{label} is missing and Git is not installed.")
             continue
-        notify(f"[SETUP] Downloading {label} (first launch, this takes a minute)...")
+        notify(
+            f"[SETUP] Downloading {label} (first launch only, "
+            "this can take several minutes)..."
+        )
         ok, detail = _run_step([git, "clone", "--depth", "1", repo, str(path)], films_root)
         if not ok:
             problems.append(f"{label} could not be downloaded: {detail}")
 
-    # Stremio web: Node + pnpm.
-    if web_dir.is_dir():
-        if not (web_dir / "node_modules").is_dir():
-            if shutil.which("node") is None:
-                problems.append("Stremio needs Node.js 22 or newer; install it and launch again.")
-            else:
-                pnpm = _pnpm_command()
-                if pnpm is None:
-                    problems.append("Stremio needs pnpm; install it (npm install -g pnpm) and launch again.")
-                else:
-                    notify("[SETUP] Installing Stremio dependencies (pnpm install)...")
-                    ok, detail = _run_step([*pnpm, "install"], web_dir)
-                    if not ok:
-                        problems.append(f"Stremio dependencies could not be installed: {detail}")
+    # Stremio web: the pinned fork and its bundle.  Until the bundle exists,
+    # the page falls back to a dev server that compiles on every visit.
+    bundle_ready = (web_dir / "build" / "index.html").is_file()
+    if fork_script.is_file() and not (web_dir / "package.json").is_file():
+        # No checkout yet: the script clones the pinned commit itself, applies
+        # the DowFlow patch and builds the bundle.  An existing checkout is
+        # never touched here; it may hold work in progress.
+        problem = _stremio_tooling_problem()
+        if problem:
+            problems.append(problem)
+        else:
+            notify(
+                "[SETUP] Building the DowFlow Stremio fork "
+                "(first launch only, this can take several minutes)..."
+            )
+            ok, detail = _run_step([sys.executable, str(fork_script)], SOURCE_DIR)
+            if not ok:
+                problems.append(
+                    f"The DowFlow Stremio fork could not be built: {detail}"
+                )
+    elif (
+        web_dir.is_dir()
+        and not bundle_ready
+        and not (web_dir / "node_modules").is_dir()
+    ):
+        pnpm = _pnpm_command()
+        if shutil.which("node") is None:
+            problems.append("Stremio needs Node.js 22 or newer; install it and launch again.")
+        elif pnpm is None:
+            problems.append("Stremio needs pnpm; install it (npm install -g pnpm) and launch again.")
+        else:
+            notify(
+                "[SETUP] Installing Stremio dependencies "
+                "(pnpm install, first launch only, this can take a few minutes)..."
+            )
+            ok, detail = _run_step([*pnpm, "install"], web_dir)
+            if not ok:
+                problems.append(f"Stremio dependencies could not be installed: {detail}")
 
     # Comet: its own Python environment, independent from DowFlow's.
     if comet.is_dir():

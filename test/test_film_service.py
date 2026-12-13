@@ -230,5 +230,58 @@ class StreamingCacheTests(unittest.TestCase):
         prune.assert_not_called()
 
 
+class FirstLaunchStremioTests(unittest.TestCase):
+    """A fresh clone gets the pinned DowFlow fork, never plain upstream."""
+
+    def _runtime(self, root: Path, commands: list[list[str]]) -> list[str]:
+        (root / "scripts").mkdir(exist_ok=True)
+        (root / "scripts" / "build_stremio_fork.py").write_text("", encoding="utf-8")
+
+        def fake_step(command, cwd, timeout=1800.0):
+            commands.append(command)
+            return True, ""
+
+        with (
+            mock.patch.object(film_service, "SOURCE_DIR", root),
+            mock.patch.object(
+                film_service.shutil,
+                "which",
+                lambda name: f"{name}.exe" if name in {"node", "git"} else None,
+            ),
+            mock.patch.object(film_service, "_pnpm_command", return_value=["pnpm"]),
+            mock.patch.object(film_service, "_run_step", side_effect=fake_step),
+        ):
+            return film_service.ensure_runtime(lambda message: None)
+
+    def test_the_pinned_fork_is_built_from_scratch(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            commands: list[list[str]] = []
+
+            problems = self._runtime(Path(folder), commands)
+
+            self.assertEqual(problems, [])
+            self.assertTrue(
+                any("build_stremio_fork.py" in " ".join(command) for command in commands),
+                commands,
+            )
+
+    def test_an_existing_checkout_is_never_rebuilt(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            web = root / "films" / "stremio-web"
+            (web / "build").mkdir(parents=True)
+            (web / "package.json").write_text("{}", encoding="utf-8")
+            (web / "build" / "index.html").write_text("", encoding="utf-8")
+            commands: list[list[str]] = []
+
+            problems = self._runtime(root, commands)
+
+            self.assertEqual(problems, [])
+            self.assertFalse(
+                any("build_stremio_fork.py" in " ".join(command) for command in commands),
+                commands,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

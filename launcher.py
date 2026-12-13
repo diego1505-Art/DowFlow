@@ -424,16 +424,21 @@ def _restart_inside_venv(root: Path) -> int | None:
 
     environment = os.environ.copy()
     environment["DOWFLOW_LAUNCHER_VENV"] = "1"
+    # A child process, not os.execve: on Windows with Python 3.14 the exec call
+    # that also receives an environment dies with 0xC0000005 (access
+    # violation), so a first launch created .venv and then stopped without any
+    # message.  The child keeps the same console, and its exit code comes back.
     try:
-        os.execve(
-            str(python),
+        completed = subprocess.run(
             [str(python), str(Path(__file__).resolve()), *sys.argv[1:]],
-            environment,
+            cwd=str(root),
+            env=environment,
+            check=False,
         )
     except OSError as error:
         _log(f"[ERROR] Could not restart inside the virtual environment: {error}")
         return 1
-    return None
+    return completed.returncode
 
 
 def _chromium_is_available() -> bool:

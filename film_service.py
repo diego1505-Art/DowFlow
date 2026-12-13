@@ -29,6 +29,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
+from film_tooling import child_environment as _child_environment
+from film_tooling import pnpm_command as _pnpm_command
 from logger import get_logger
 
 log = get_logger("film")
@@ -1035,6 +1037,22 @@ def _start_stremio_web(running: bool | None = None) -> str | None:
 # ── First-launch setup (used by launcher.py, before the server starts) ───────
 
 
+def _failure_detail(result: subprocess.CompletedProcess) -> str:
+    """The useful last lines of a failed command.
+
+    webpack prints hundreds of progress lines, so taking the last three lines
+    showed `100%` and hid the error.  Progress lines are dropped first.
+    """
+    lines = [
+        line.strip()
+        for line in (result.stdout or "").splitlines()
+        + (result.stderr or "").splitlines()
+        if line.strip() and "webpack.Progress" not in line
+    ]
+    tail = lines[-8:] or (result.stderr or result.stdout or "").strip().splitlines()[-8:]
+    return " | ".join(line[:200] for line in tail)
+
+
 def _run_step(command: list[str], cwd: Path, timeout: float = 1800.0) -> tuple[bool, str]:
     """Run one setup command quietly; its output is only shown on failure."""
     try:
@@ -1046,23 +1064,14 @@ def _run_step(command: list[str], cwd: Path, timeout: float = 1800.0) -> tuple[b
             capture_output=True,
             text=True,
             errors="replace",
+            env=_child_environment(),
             creationflags=SUBPROCESS_CREATION_FLAGS,
         )
     except (OSError, subprocess.SubprocessError) as error:
         return False, str(error)
     if result.returncode == 0:
         return True, ""
-    tail = (result.stderr or result.stdout or "").strip().splitlines()[-3:]
-    return False, " | ".join(tail)
-
-
-def _pnpm_command() -> list[str] | None:
-    if shutil.which("pnpm") or shutil.which("pnpm.cmd"):
-        return ["cmd", "/c", "pnpm"] if os.name == "nt" else ["pnpm"]
-    if shutil.which("corepack"):
-        # corepack ships with Node and knows the packageManager pinned above.
-        return ["cmd", "/c", "corepack", "pnpm"] if os.name == "nt" else ["corepack", "pnpm"]
-    return None
+    return False, _failure_detail(result)
 
 
 def _stremio_tooling_problem() -> str | None:

@@ -1432,7 +1432,7 @@ def _start_parent_watchdog() -> None:
 
 def run_server() -> None:
     # Start the queue before anything serves requests.  Lists left unfinished
-    # by the previous run are closed and hidden, so a restart opens clean.
+    # by the previous run are closed and hidden; finished lists stay visible.
     download_core.start()
 
     # The frozen backend may be started directly in either mode.  Verify the

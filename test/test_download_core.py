@@ -705,7 +705,7 @@ class DownloadCoreTestCase(unittest.TestCase):
         self.assertTrue(detail["interrupted"])
         self.assertTrue(detail["dismissed"])
 
-    def test_restart_hides_the_finished_list_of_the_previous_run(self):
+    def test_restart_keeps_the_finished_list_of_the_previous_run(self):
         job = download_core.enqueue(
             ["https://example.test/a"],
             options={"start_paused": True},
@@ -723,7 +723,8 @@ class DownloadCoreTestCase(unittest.TestCase):
 
         detail = download_core.job_detail(job["id"])
         self.assertEqual(detail["state"], "done")
-        self.assertTrue(detail["dismissed"])
+        # Only an interrupted list disappears; a finished one is history.
+        self.assertFalse(detail["dismissed"])
 
     def test_start_closes_the_old_list_before_the_dispatcher(self):
         # A slow disk used to let an old item start and even finish before the

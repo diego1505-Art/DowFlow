@@ -1001,10 +1001,10 @@ def _recover_interrupted() -> None:
     """Close the lists a previous run of the app left unfinished.
 
     The queue used to pick up where it stopped, but a restart then brought the
-    old playlist back on every reopen and started it again.  A restart must
-    give a clean page instead: the leftover lists are closed and hidden, and
-    the files already downloaded stay on disk.  Lists created by this process
-    are never touched (``_BOOT_TIME``).
+    old playlist back on every reopen and started it again.  A restart closes
+    and hides the lists that were still running; finished and failed lists
+    stay on the page as history, and every file stays on disk.  Lists created
+    by this process are never touched (``_BOOT_TIME``).
     """
     global _RECOVERED
     with _LOCK:
@@ -1016,11 +1016,21 @@ def _recover_interrupted() -> None:
     try:
         with _conn() as connection:
             old = connection.execute(
-                "SELECT COUNT(*) AS total FROM download_jobs WHERE created_at < ?",
+                """SELECT COUNT(*) AS total FROM download_jobs
+                    WHERE created_at < ? AND state IN ('queued', 'running', 'paused')""",
                 (_BOOT_TIME,),
             ).fetchone()
             total = int((old["total"] if old else 0) or 0)
             if total:
+                # Only the lists this restart closes leave the page.  A
+                # finished list is history: it stays visible, and its files
+                # are already on disk.
+                connection.execute(
+                    """UPDATE download_jobs SET dismissed=1
+                        WHERE state IN ('queued', 'running', 'paused')
+                          AND created_at < ? AND dismissed=0""",
+                    (_BOOT_TIME,),
+                )
                 connection.execute(
                     """UPDATE download_items SET state='canceled', speed=NULL, updated_at=?
                         WHERE state IN ('queued', 'running')
@@ -1036,14 +1046,6 @@ def _recover_interrupted() -> None:
                         WHERE state IN ('queued', 'running', 'paused')
                           AND created_at < ?""",
                     (now, _BOOT_TIME),
-                )
-                # Every old list stays in the database but no longer comes
-                # back on the page: a restart opens on an empty queue,
-                # whatever the state.
-                connection.execute(
-                    """UPDATE download_jobs SET dismissed=1
-                        WHERE created_at < ? AND dismissed=0""",
-                    (_BOOT_TIME,),
                 )
     except Exception as error:  # pragma: no cover - defensive
         # Keep the flag clear so the next start() retries: a database locked

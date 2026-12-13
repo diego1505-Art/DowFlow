@@ -219,8 +219,9 @@
         // a port taken by another program.
         const bootPanel = document.getElementById("dowflowBoot");
         const bootPanelMessage = document.getElementById("dowflowBootMessage");
-        const MISSING_FOLDER = "The Stremio folder shipped with DowFlow is missing. "
-            + "Restore films/stremio-web (or set DOWFLOW_STREMIO_WEB_DIR), then retry.";
+        const MISSING_FOLDER = "The Movies / Series player is not built. "
+            + "DowFlow builds films/stremio-web on its first launch: start it again "
+            + "with start.bat, then retry. Set DOWFLOW_STREMIO_WEB_DIR to use another checkout.";
 
         function showBootError(message) {
             if (loaded) return;
@@ -242,6 +243,13 @@
             // No loading screen: the frame stays black for the few seconds the
             // local Stremio server needs, then it is shown.
             const web = STACK.services && STACK.services.stremio_web;
+            // A build without the Stremio bundle still reports the in-process
+            // mount as running and the stack as ready.  Loading its frame then
+            // shows a black window: say what is missing first.
+            if (web && !web.available) {
+                showBootError(MISSING_FOLDER);
+                return;
+            }
             if (STACK.ready && STACK.url) {
                 showStremio(STACK.url);
                 return;
@@ -249,10 +257,6 @@
             if (web && web.running) {
                 showStremio(STACK.url);
                 fetch("/api/films/start", { method: "POST" }).catch(() => {});
-                return;
-            }
-            if (web && !web.available) {
-                showBootError(MISSING_FOLDER);
                 return;
             }
             // Start everything that is missing without waiting for it: Stremio

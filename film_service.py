@@ -1095,6 +1095,36 @@ def _stremio_tooling_problem() -> str | None:
     return None
 
 
+def _stremio_fork_checkout_ready(directory: Path) -> bool:
+    """True when ``directory`` is the pinned DowFlow fork checkout.
+
+    The fork script moves a checkout to the pinned commit.  That is right for
+    the fork it produced, but a developer's checkout must keep its own HEAD,
+    so a rebuild only runs when the checkout is already pinned.
+    """
+    try:
+        data = json.loads(
+            (SOURCE_DIR / "stremio" / "UPSTREAM.json").read_text(encoding="utf-8")
+        )
+        commit = str(data.get("commit") or "")
+    except (OSError, ValueError):
+        return False
+    if not commit:
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0 and result.stdout.strip() == commit
+
+
 def ensure_runtime(notify) -> list[str]:
     """Check the Movies / Series projects and install what is missing.
 
@@ -1136,44 +1166,36 @@ def ensure_runtime(notify) -> list[str]:
         if not ok:
             problems.append(f"{label} could not be downloaded: {detail}")
 
-    # Stremio web: the pinned fork and its bundle.  Until the bundle exists,
-    # the page falls back to a dev server that compiles on every visit.
+    # Stremio web: the pinned fork and its bundle.  The fork script clones the
+    # pinned commit, applies the DowFlow patch and builds the bundle.  It is
+    # run on an existing checkout only when that checkout is the pinned fork:
+    # a developer's checkout keeps its own HEAD and work in progress.  A
+    # checkout whose build failed used to keep its folder without a bundle,
+    # and the Movies page stayed black on every later launch.
     bundle_ready = (web_dir / "build" / "index.html").is_file()
-    if fork_script.is_file() and not (web_dir / "package.json").is_file():
-        # No checkout yet: the script clones the pinned commit itself, applies
-        # the DowFlow patch and builds the bundle.  An existing checkout is
-        # never touched here; it may hold work in progress.
-        problem = _stremio_tooling_problem()
-        if problem:
-            problems.append(problem)
-        else:
-            notify(
-                "[SETUP] Building the DowFlow Stremio fork "
-                "(first launch only, this can take several minutes)..."
-            )
-            ok, detail = _run_step([sys.executable, str(fork_script)], SOURCE_DIR)
-            if not ok:
-                problems.append(
-                    f"The DowFlow Stremio fork could not be built: {detail}"
+    if fork_script.is_file() and not bundle_ready:
+        checkout_missing = not (web_dir / "package.json").is_file()
+        if checkout_missing or _stremio_fork_checkout_ready(web_dir):
+            problem = _stremio_tooling_problem()
+            if problem:
+                problems.append(problem)
+            else:
+                notify(
+                    "[SETUP] Building the DowFlow Stremio fork "
+                    "(this can take a few minutes)..."
                 )
-    elif (
-        web_dir.is_dir()
-        and not bundle_ready
-        and not (web_dir / "node_modules").is_dir()
-    ):
-        pnpm = _pnpm_command()
-        if shutil.which("node") is None:
-            problems.append("Stremio needs Node.js 22 or newer; install it and launch again.")
-        elif pnpm is None:
-            problems.append("Stremio needs pnpm; install it (npm install -g pnpm) and launch again.")
-        else:
-            notify(
-                "[SETUP] Installing Stremio dependencies "
-                "(pnpm install, first launch only, this can take a few minutes)..."
+                ok, detail = _run_step(
+                    [sys.executable, str(fork_script)], SOURCE_DIR
+                )
+                if not ok:
+                    problems.append(
+                        f"The DowFlow Stremio fork could not be built: {detail}"
+                    )
+        elif web_dir.is_dir():
+            problems.append(
+                "The Stremio checkout in films/stremio-web is not the pinned "
+                "DowFlow fork, so its player bundle was not rebuilt."
             )
-            ok, detail = _run_step([*pnpm, "install"], web_dir)
-            if not ok:
-                problems.append(f"Stremio dependencies could not be installed: {detail}")
 
     # Comet: its own Python environment, independent from DowFlow's.
     if comet.is_dir():
@@ -1279,7 +1301,18 @@ def _probe_all() -> tuple[bool, bool, bool, bool]:
 def status() -> dict:
     """Report which part of the Movies / Series stack is answering."""
     streaming_running, comet_running, extension_running, stremio_running = _probe_all()
-    ready = streaming_running and comet_running
+    stremio_dir = stremio_web_dir()
+    # The central server serves the player from films/stremio-web/build: a
+    # checkout without its bundle cannot show anything.  The legacy mode
+    # keeps its dev server, which compiles from the sources themselves.
+    stremio_available = bool(
+        stremio_dir
+        and (
+            (stremio_dir / "build" / "index.html").is_file()
+            or not _central_mode()
+        )
+    )
+    ready = streaming_running and comet_running and stremio_available
     if not _central_mode():
         ready = ready and extension_running and stremio_running
     return {
@@ -1307,7 +1340,7 @@ def status() -> dict:
             "stremio_web": {
                 "label": "Stremio (DowFlow fork)",
                 "running": stremio_running or _central_mode(),
-                "available": stremio_web_dir() is not None,
+                "available": stremio_available,
                 "in_process": _central_mode(),
             },
         },

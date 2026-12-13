@@ -282,6 +282,81 @@ class FirstLaunchStremioTests(unittest.TestCase):
                 commands,
             )
 
+    def test_a_failed_build_is_rebuilt_on_the_next_launch(self) -> None:
+        """A checkout without its bundle must not stay black for ever."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            web = root / "films" / "stremio-web"
+            web.mkdir(parents=True)
+            (web / "package.json").write_text("{}", encoding="utf-8")
+            commands: list[list[str]] = []
+
+            with mock.patch.object(
+                film_service, "_stremio_fork_checkout_ready", return_value=True
+            ):
+                problems = self._runtime(root, commands)
+
+            self.assertEqual(problems, [])
+            self.assertTrue(
+                any("build_stremio_fork.py" in " ".join(command) for command in commands),
+                commands,
+            )
+
+    def test_a_foreign_checkout_is_not_moved_to_the_fork(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            web = root / "films" / "stremio-web"
+            web.mkdir(parents=True)
+            (web / "package.json").write_text("{}", encoding="utf-8")
+            commands: list[list[str]] = []
+
+            with mock.patch.object(
+                film_service, "_stremio_fork_checkout_ready", return_value=False
+            ):
+                problems = self._runtime(root, commands)
+
+            self.assertEqual(len(problems), 1)
+            self.assertIn("not the pinned", problems[0])
+            self.assertFalse(
+                any("build_stremio_fork.py" in " ".join(command) for command in commands),
+                commands,
+            )
+
+
+class FilmStatusTests(unittest.TestCase):
+    """The Movies page needs a real bundle to open in the central server."""
+
+    def _status(self, directory: Path, *, central: bool = True) -> dict:
+        with (
+            mock.patch.object(film_service, "stremio_web_dir", return_value=directory),
+            mock.patch.object(film_service, "_central_mode", return_value=central),
+            mock.patch.object(
+                film_service, "_probe_all", return_value=(True, True, True, True)
+            ),
+        ):
+            return film_service.status()
+
+    def test_a_checkout_without_its_bundle_is_not_available(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "package.json").write_text("{}", encoding="utf-8")
+
+            data = self._status(directory)
+
+        self.assertFalse(data["services"]["stremio_web"]["available"])
+        self.assertFalse(data["ready"])
+
+    def test_a_built_checkout_is_available(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "build").mkdir()
+            (directory / "build" / "index.html").write_text("", encoding="utf-8")
+
+            data = self._status(directory)
+
+        self.assertTrue(data["services"]["stremio_web"]["available"])
+        self.assertTrue(data["ready"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -234,3 +234,114 @@ def test_registry_restarts_the_addon_in_process() -> None:
     )
     assert result["in_process"] is True
     assert result["started"] == ["dowflow_extension"]
+
+
+def test_engine_autostart_selects_enabled_and_configured_engines() -> None:
+    from types import SimpleNamespace
+
+    from dowflow_extension.engines.autostart import enabled_engine_names
+
+    engines = {
+        "comet": SimpleNamespace(configured=True),
+        "wastream": SimpleNamespace(configured=False),
+        "loostream": SimpleNamespace(configured=True),
+        "keyless": SimpleNamespace(configured=True),
+        "mediafusion": SimpleNamespace(configured=True),
+    }
+    registry = SimpleNamespace(get=lambda name: engines.get(name))
+    configuration = SimpleNamespace(
+        engines=SimpleNamespace(
+            comet=SimpleNamespace(enabled=True),
+            wastream=SimpleNamespace(enabled=True),
+            loostream=SimpleNamespace(enabled=True),
+            keyless=SimpleNamespace(enabled=True),
+            mediafusion=SimpleNamespace(enabled=True),
+        )
+    )
+
+    assert enabled_engine_names(registry, configuration) == [
+        "comet",
+        "loostream",
+        "keyless",
+    ]
+    # Central mode starts Comet with the film stack and never MediaFusion.
+    assert enabled_engine_names(
+        registry, configuration, include_comet=False
+    ) == ["loostream", "keyless"]
+
+
+def test_opening_stremio_starts_the_optional_sources(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    from dowflow_local_server.app import create_local_server
+
+    monkeypatch.delenv("DOWFLOW_DESKTOP_TOKEN", raising=False)
+    monkeypatch.setattr(film_service, "ensure_stack", lambda: [])
+    monkeypatch.setattr(film_service, "stop_owned_services", lambda: None)
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "index.html").write_text("<html>stremio</html>", encoding="utf-8")
+    extension = Starlette(
+        routes=[Route("/", lambda request: PlainTextResponse("addon"))]
+    )
+    engines = {
+        "wastream": SimpleNamespace(configured=False),
+        "loostream": SimpleNamespace(configured=True),
+        "keyless": SimpleNamespace(configured=True),
+    }
+    extension.state.engines = SimpleNamespace(get=lambda name: engines.get(name))
+    extension.state.extension_config = SimpleNamespace(
+        engines=SimpleNamespace(
+            wastream=SimpleNamespace(enabled=True),
+            loostream=SimpleNamespace(enabled=True),
+            keyless=SimpleNamespace(enabled=True),
+        )
+    )
+
+    class _Registry:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+            self.manager = None
+
+        async def control(self, name: str, action: str) -> dict:
+            self.calls.append((name, action))
+            return {"started": [name]}
+
+        async def status(self) -> dict:
+            return {"services": {}, "started": []}
+
+        async def shutdown(self) -> None:
+            return None
+
+    registry = _Registry()
+
+    def flask_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"flask"]
+
+    server = create_local_server(
+        flask_app=flask_app,
+        extension_app=extension,
+        registry=registry,
+        stremio_build_dir=build,
+        allowed_hosts={"testserver"},
+    )
+    with TestClient(server) as client:
+        assert client.get("/stremio/").status_code == 200
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            started = [name for name, _action in registry.calls if name != "streaming_server"]
+            if len(started) >= 2:
+                break
+            time.sleep(0.05)
+
+    assert ("keyless", "start") in registry.calls
+    assert ("loostream", "start") in registry.calls
+    assert ("wastream", "start") not in registry.calls

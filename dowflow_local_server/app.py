@@ -194,6 +194,39 @@ def _start_film_engines() -> None:
         LOGGER.warning("Film stack reported: %s", "; ".join(errors))
 
 
+async def start_optional_sources(extension_app, registry) -> None:
+    """Start every optional engine the addon enabled and configured.
+
+    The user's enabled engines are the sources the DowFlow group should show:
+    without this, the addon asks services nobody started, pays a failed
+    connection on every search and returns Comet alone.  MediaFusion is never
+    started: it owns a Docker stack.  The shared ServiceRegistry records what
+    this process started, so shutdown stops exactly those processes.
+    """
+    try:
+        from dowflow_extension.engines.autostart import enabled_engine_names
+
+        names = enabled_engine_names(
+            extension_app.state.engines,
+            extension_app.state.extension_config,
+            include_comet=False,
+        )
+    except Exception:
+        return
+    for name in names:
+        # A service that failed to start once can succeed on the next attempt:
+        # Node or Python may still be releasing a port.  One retry is enough.
+        for attempt in (1, 2):
+            try:
+                await registry.control(name, "start")
+                break
+            except Exception as exc:
+                if attempt == 1:
+                    await asyncio.sleep(2.0)
+                    continue
+                LOGGER.warning("%s engine start failed: %s", name, exc)
+
+
 def _default_extension_app(port: int):
     from dataclasses import replace
 
@@ -290,6 +323,9 @@ def create_local_server(
         try:
             yield
         finally:
+            task = getattr(app.state, "source_start_task", None)
+            if task is not None and not task.done():
+                task.cancel()
             try:
                 await registry.shutdown()
             except Exception as exc:
@@ -438,6 +474,12 @@ def create_local_server(
         wait on a stack it does not use.
         """
         await ensure_streaming()
+        # The optional sources start in the background, before the film stack
+        # is awaited, so a film opened at once already finds them booting.
+        if not getattr(server.state, "source_start_task", None):
+            server.state.source_start_task = asyncio.create_task(
+                start_optional_sources(extension_app, registry)
+            )
         # The engines block for seconds: they must never delay the page.
         await asyncio.to_thread(_start_film_engines)
 

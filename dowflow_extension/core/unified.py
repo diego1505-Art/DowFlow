@@ -348,7 +348,10 @@ class UnifiedSearch:
         self._last_meta = dict(meta)
         self._performance.record(meta)
         result = {"streams": ranked, "meta": meta}
-        if self.preferences.cache_enabled and ranked:
+        # A partial answer is missing an engine that is still starting or that
+        # timed out.  Caching it would hide those sources for the whole TTL,
+        # which is exactly what happens when the sources start with the page.
+        if self.preferences.cache_enabled and ranked and not meta["partial"]:
             self._cache.set(
                 self._cache_key(media_type, item_id),
                 result,

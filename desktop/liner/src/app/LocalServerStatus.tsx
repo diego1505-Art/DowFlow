@@ -1,19 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/languages";
 import type { LocalServerStatus as Status } from "../../electron/local-server";
 
-const INITIAL: Status = {
-  state: "starting",
-  origin: "http://127.0.0.1:8765",
-  owned: false,
-  pid: null,
-  restarts: 0,
-};
-
+// This pill is an alert, not a permanent badge.  A healthy local server needs
+// no screen space: the ready/starting states are silent, and only an error or
+// a stopped server is shown with the Retry button.
 export default function LocalServerStatus() {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<Status>(INITIAL);
+  const [status, setStatus] = useState<Status | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const retryingRef = useRef(false);
   const bridge = window.linerElectron;
 
   useEffect(() => {
@@ -23,7 +19,11 @@ export default function LocalServerStatus() {
       if (mounted) setStatus(next);
     });
     const unsubscribe = bridge.onLocalServerStatus?.((next) => {
-      if (mounted) setStatus(next);
+      if (!mounted) return;
+      // Retry publishes "starting" at once. Keep the alert (and its progress
+      // label) until the server reports a real result.
+      if (retryingRef.current && next.state === "starting") return;
+      setStatus(next);
     });
     return () => {
       mounted = false;
@@ -31,37 +31,30 @@ export default function LocalServerStatus() {
     };
   }, [bridge]);
 
-  if (!bridge?.localServerStatus) return null;
+  if (!bridge?.localServerStatus || status === null) return null;
+  const state = status.state;
+  if (state !== "error" && state !== "stopped") return null;
 
   const retry = async () => {
     if (!bridge.retryLocalServer || retrying) return;
+    retryingRef.current = true;
     setRetrying(true);
     try {
-      setStatus(await bridge.retryLocalServer());
+      const next = await bridge.retryLocalServer();
+      if (next.state !== "starting") setStatus(next);
+    } catch {
+      // Keep the error pill; the next status event will update it.
     } finally {
+      retryingRef.current = false;
       setRetrying(false);
     }
   };
 
-  const state = status.state;
   const label =
-    state === "ready"
-      ? status.owned
-        ? t("common.local_server.ready")
-        : t("common.local_server.ready_external")
-      : state === "error"
-        ? t("common.local_server.error")
-        : state === "stopped"
-          ? t("common.local_server.stopped")
-          : t("common.local_server.starting");
-  const dot =
-    state === "ready"
-      ? "bg-emerald-400"
-      : state === "error"
-        ? "bg-rose-400"
-        : state === "stopped"
-          ? "bg-white/35"
-          : "bg-amber-300 animate-pulse";
+    state === "error"
+      ? t("common.local_server.error")
+      : t("common.local_server.stopped");
+  const dot = state === "error" ? "bg-rose-400" : "bg-white/35";
 
   return (
     <div
@@ -72,16 +65,14 @@ export default function LocalServerStatus() {
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
       <span className="truncate">{label}</span>
-      {state === "error" && (
-        <button
-          type="button"
-          onClick={() => void retry()}
-          disabled={retrying}
-          className="shrink-0 cursor-pointer rounded-full border border-white/20 bg-transparent px-2 py-0.5 text-[10.5px] text-white/90 hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
-        >
-          {retrying ? "…" : t("common.local_server.retry")}
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() => void retry()}
+        disabled={retrying}
+        className="shrink-0 cursor-pointer rounded-full border border-white/20 bg-transparent px-2 py-0.5 text-[10.5px] text-white/90 hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
+      >
+        {retrying ? "…" : t("common.local_server.retry")}
+      </button>
     </div>
   );
 }

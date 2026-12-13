@@ -649,14 +649,10 @@ class LocalVideoApiTests(unittest.TestCase):
         self.assertIn(b"folderMenuToggle", video_response.data)
         self.assertIn(b"dowflow-download", video_response.data)
 
-        # Music is an in-window workspace; the old separate pages never existed
-        # and the scoped Music backend still only serves its API.
-        music_response = client.get("/music")
-        self.assertEqual(music_response.status_code, 200)
-        self.assertIn(b"searchForm", music_response.data)
-        for route in ("/music/stream", "/music/explore", "/music/liked"):
-            with self.subTest(route=route):
-                self.assertEqual(client.get(route).status_code, 404)
+        # Music is the Liner desktop app: DowFlow has no Music HTML page any
+        # more, and the menu starts the app instead.
+        self.assertIn(b"data-open-music", menu_response.data)
+        self.assertEqual(client.get("/music").status_code, 404)
         self.assertTrue(app_module._scope_allows_path("music", "/api/music/download"))
         self.assertFalse(app_module._scope_allows_path("music", "/video"))
 

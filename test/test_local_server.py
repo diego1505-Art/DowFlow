@@ -11,6 +11,7 @@ import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 import pytest
@@ -168,13 +169,27 @@ def test_flask_routes_keep_working(central) -> None:
         assert status.json()["service"] == "DowFlow"
         menu = client.get("/")
         assert menu.status_code == 200
-        assert '<a class="card available" href="/music" data-menu-id="music">' in menu.text
+        assert 'data-menu-id="music"' in menu.text
+        assert "data-open-music" in menu.text
         csp = menu.headers["Content-Security-Policy"]
         assert "frame-ancestors" in csp
         assert "file:" in csp
         assert "http://127.0.0.1:*" in csp
         assert "http://localhost:*" in csp
         assert client.get("/video").status_code == 200
+
+
+def test_the_central_menu_starts_the_liner_app(central) -> None:
+    """The Music card reaches the real Flask endpoint through the central server."""
+    import app as app_module
+
+    with patch("launcher.launch_music", return_value=0) as launch:
+        with _client(central) as client:
+            response = client.post("/api/music/open")
+
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    launch.assert_called_once_with(app_module.SOURCE_DIR, attach_to_menu=True)
 
 
 def test_addon_manifest_and_pages_are_available(central) -> None:

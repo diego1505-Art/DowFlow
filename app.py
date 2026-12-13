@@ -423,17 +423,6 @@ def video_page():
     )
 
 
-@app.route("/music")
-def music_page():
-    """In-window Music workspace: search, download and play the library."""
-    return render_template(
-        "music.html",
-        has_ffmpeg=has_ffmpeg(),
-        app_scope=_visible_scope(),
-        is_frozen=IS_FROZEN,
-    )
-
-
 @app.get("/film")
 def film_page():
     """Movies / Series: the Stremio fork embedded in a DowFlow page."""
@@ -1442,8 +1431,8 @@ def _start_parent_watchdog() -> None:
 
 
 def run_server() -> None:
-    # Resume the persistent download queue before anything serves requests: a
-    # list left running when the window was closed picks up where it stopped.
+    # Start the queue before anything serves requests.  Lists left unfinished
+    # by the previous run are closed and hidden, so a restart opens clean.
     download_core.start()
 
     # The frozen backend may be started directly in either mode.  Verify the

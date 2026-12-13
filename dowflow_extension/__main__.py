@@ -18,18 +18,13 @@ def _start_enabled_engines(application) -> None:
     DowFlow restart; a failure is logged and never blocks the addon.
     """
     try:
+        from .engines.autostart import enabled_engine_names
         from .service_manager import ServiceManager
 
-        configuration = application.state.extension_config
-        registry = application.state.engines
-        names = [
-            name
-            # Comet is the main engine: without it the addon looks empty in
-            # Stremio, so it starts with the others.
-            for name in ("comet", "wastream", "loostream", "keyless")
-            if bool(getattr(configuration.engines, name).enabled)
-            and bool(getattr(registry.get(name), "configured", False))
-        ]
+        names = enabled_engine_names(
+            application.state.engines,
+            application.state.extension_config,
+        )
         if not names:
             return
         result = ServiceManager().start(names)

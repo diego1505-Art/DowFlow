@@ -43,14 +43,9 @@
   },
   "common": {
     "local_server": {
-      "starting": "Démarrage du serveur local…",
-      "ready": "Serveur local actif",
-      "ready_external": "Serveur local actif (instance externe)",
       "error": "Erreur du serveur local",
       "stopped": "Serveur local arrêté",
-      "retry": "Réessayer",
-      "owned": "Démarré par DowFlow",
-      "external": "Déjà en cours"
+      "retry": "Réessayer"
     },
     "app": {
       "name": "DowFlow Music",

@@ -1,13 +1,7 @@
-"""Browser check: the Music card opens inside the menu window.
+"""Browser check: the Music card opens the DowFlow Music (Liner) app.
 
-The Liner app used to be launched as a separate window, which is exactly what
-the user does not want.  This test serves the real menu and Music pages, clicks
-the card and asserts that:
-
-* the page URL does not change,
-* no second browser page is created,
-* the workspace iframe loads /music,
-* the close button brings the menu back.
+The menu used to show an in-window HTML workspace. The card must now start
+Liner, keep the menu open and never embed a Music page.
 """
 
 from __future__ import annotations
@@ -31,7 +25,7 @@ except Exception:  # pragma: no cover - optional dependency
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _handler(menu_html: str, music_html: str):
+def _handler(menu_html: str, state: dict):
     class Handler(SimpleHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A003 - stdlib signature
             return
@@ -59,12 +53,6 @@ def _handler(menu_html: str, music_html: str):
             if route == "/":
                 self._html(menu_html)
                 return
-            if route == "/music":
-                self._html(music_html)
-                return
-            if route == "/api/music/library":
-                self._json({"success": True, "tracks": []})
-                return
             if route == "/api/download-folder":
                 self._json(
                     {"configured": True, "path": "C:/Downloads", "required": False}
@@ -73,57 +61,92 @@ def _handler(menu_html: str, music_html: str):
             if route.startswith("/static/"):
                 asset = PROJECT_ROOT / route.lstrip("/")
                 if asset.is_file():
-                    content_type = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                    content_type = (
+                        mimetypes.guess_type(asset.name)[0]
+                        or "application/octet-stream"
+                    )
                     self._send(200, content_type, asset.read_bytes())
                     return
+            self._json({"success": False, "error": "Not found."})
+
+        def do_POST(self):  # noqa: N802 - stdlib signature
+            route = urlparse(self.path).path
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            if route == "/api/music/open":
+                state["open_calls"] += 1
+                self._json({"success": True})
+                return
             self._json({"success": False, "error": "Not found."})
 
     return Handler
 
 
-class MusicWorkspaceBrowserTests(unittest.TestCase):
-    @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
-    def test_music_stays_in_the_menu_window(self) -> None:
+class MusicLaunchBrowserTests(unittest.TestCase):
+    def setUp(self) -> None:
         import app as app_module
 
-        client = app_module.app.test_client()
-        menu_html = client.get("/").get_data(as_text=True)
-        music_html = client.get("/music").get_data(as_text=True)
-
-        server = ThreadingHTTPServer(
-            ("127.0.0.1", 0), _handler(menu_html, music_html)
+        self.state = {"open_calls": 0}
+        menu_html = app_module.app.test_client().get("/").get_data(as_text=True)
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), _handler(menu_html, self.state)
         )
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_address[1]}"
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True
+        )
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
-        try:
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch()
-                page = browser.new_page(viewport={"width": 1280, "height": 860})
-                try:
-                    page.goto(base + "/")
-                    page.locator('[data-menu-id="music"]').click()
-                    page.wait_for_selector("#musicOverlay:not([hidden])")
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
-                    self.assertEqual(page.url, base + "/")
-                    self.assertEqual(len(page.context.pages), 1)
-                    self.assertTrue(
-                        (page.locator("#musicFrame").get_attribute("src") or "").endswith("/music")
-                    )
+    @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+    def test_the_card_uses_the_native_bridge(self) -> None:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.add_init_script(
+                    "window.pywebview = { api: { open_music: async () => {"
+                    " window.__musicOpened = (window.__musicOpened || 0) + 1;"
+                    " return { success: true }; } } };"
+                )
+                page.goto(self.base + "/")
+                page.locator('[data-menu-id="music"]').click()
+                page.wait_for_function("window.__musicOpened === 1")
+                page.wait_for_function(
+                    "() => document.querySelector('#musicLaunchStatus')"
+                    ".textContent.includes('is starting')"
+                )
 
-                    frame = page.frame_locator("#musicFrame")
-                    frame.locator("h1").wait_for()
-                    self.assertIn("Find it", frame.locator("h1").inner_text())
+                self.assertEqual(len(page.context.pages), 1)
+                self.assertEqual(page.url, self.base + "/")
+                self.assertEqual(page.locator("#musicFrame").count(), 0)
+                self.assertEqual(self.state["open_calls"], 0)
+            finally:
+                browser.close()
 
-                    page.locator("#closeMusicButton").click()
-                    page.wait_for_selector("#musicOverlay", state="hidden")
-                    self.assertEqual(page.url, base + "/")
-                finally:
-                    browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
+    @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+    def test_the_card_uses_the_server_in_a_browser(self) -> None:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.goto(self.base + "/")
+                page.locator('[data-menu-id="music"]').click()
+                page.wait_for_function(
+                    "() => document.querySelector('#musicLaunchStatus')"
+                    ".textContent.includes('is starting')"
+                )
+
+                self.assertEqual(self.state["open_calls"], 1)
+                self.assertEqual(len(page.context.pages), 1)
+                self.assertEqual(page.url, self.base + "/")
+                self.assertEqual(page.locator("#musicFrame").count(), 0)
+            finally:
+                browser.close()
 
 
 if __name__ == "__main__":

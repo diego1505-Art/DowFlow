@@ -423,3 +423,50 @@ def test_service_manager_status_does_not_require_live_engines(tmp_path: Path) ->
     assert all("metrics" in service for service in result["services"].values())
     cleaned = manager.cleanup_orphans()
     assert cleaned["removed"] == []
+
+
+def test_a_partial_answer_is_not_cached() -> None:
+    """A source still starting must not be hidden by the result cache."""
+
+    class Engine:
+        def __init__(self, engine_id: str, delay: float) -> None:
+            self.engine_id = engine_id
+            self.label = engine_id
+            self.enabled = True
+            self.priority = 50
+            self.timeout = 3
+            self.delay = delay
+
+        def supports(self, media_type: str) -> bool:
+            return True
+
+        async def fetch_streams(self, media_type: str, item_id: str):
+            await asyncio.sleep(self.delay)
+            return [
+                {
+                    "name": self.engine_id,
+                    "infoHash": "a" * 40,
+                    "fileIdx": 0,
+                }
+            ]
+
+    async def scenario():
+        registry = EngineRegistry(
+            {"fast": Engine("fast", 0.02), "slow": Engine("slow", 0.5)}
+        )
+        preferences = PreferencesConfig(
+            cache_enabled=True,
+            cache_ttl=60,
+            cache_stable_only=True,
+            overall_timeout=3.0,
+        )
+        performance = AdaptivePerformance(first_result_grace=0.1, engine_retries=0)
+        unified = UnifiedSearch(registry, preferences, performance=performance)
+        first = await unified.search("movie", "tt-partial-cache")
+        second = await unified.search("movie", "tt-partial-cache")
+        return first, second, unified
+
+    first, second, unified = asyncio.run(scenario())
+    assert first["meta"]["partial"] is True
+    assert second["meta"]["cache_hit"] is False
+    assert unified.cache_status()["entries"] == 0

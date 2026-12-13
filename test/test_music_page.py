@@ -1,8 +1,8 @@
-"""The Music workspace is a DowFlow page, not a second Liner window.
+"""The Music card starts the DowFlow Music (Liner) desktop app.
 
-These tests cover the route, the library payload built from the Music folder,
-the search endpoint (with yt-dlp mocked) and the menu entry that opens the
-workspace inside the current window.
+DowFlow has no Music HTML page. The menu calls the native pywebview bridge, or
+the local server endpoint in a browser tab, and keeps the menu open. The
+library and search APIs stay available for the Liner app.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import download_manager
 import music
 
 
-class MusicWorkspaceTests(unittest.TestCase):
+class MusicMenuTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
@@ -42,26 +42,20 @@ class MusicWorkspaceTests(unittest.TestCase):
         self.music_folder.stop()
         self.temporary.cleanup()
 
-    def test_music_page_renders_the_workspace(self) -> None:
-        response = self.client.get("/music")
-
-        self.assertEqual(response.status_code, 200)
-        body = response.get_data(as_text=True)
-        self.assertIn('id="searchForm"', body)
-        self.assertIn('id="libraryGrid"', body)
-        self.assertIn('id="player"', body)
-        self.assertIn("DowFlow Music", body)
-
-    def test_menu_opens_music_in_the_same_window(self) -> None:
+    def test_the_menu_starts_the_liner_app(self) -> None:
         response = self.client.get("/")
 
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)
-        self.assertIn('<a class="card available" href="/music" data-menu-id="music">', body)
-        self.assertIn('id="musicOverlay"', body)
-        self.assertIn('id="musicFrame"', body)
-        self.assertNotIn("/api/music/open", body)
-        self.assertNotIn("open_music", body)
+        self.assertIn('data-menu-id="music"', body)
+        self.assertIn("data-open-music", body)
+        self.assertIn("/api/music/open", body)
+        self.assertIn("pywebview", body)
+        self.assertNotIn('id="musicOverlay"', body)
+        self.assertNotIn('id="musicFrame"', body)
+
+    def test_there_is_no_music_html_page(self) -> None:
+        self.assertEqual(self.client.get("/music").status_code, 404)
 
     def test_library_lists_audio_files_and_covers(self) -> None:
         response = self.client.get("/api/music/library")

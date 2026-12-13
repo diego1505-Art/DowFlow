@@ -413,10 +413,17 @@ def test_streaming_path_classification() -> None:
     assert _streaming_path("/streaming-server/settings")
     assert _streaming_path("/proxy/subtitles.vtt")
     assert _streaming_path("/" + "a" * 40 + "/0")
+    # The Stremio app resolves these against its own origin: they belong to
+    # the Streaming Server, and 404ing them broke Casting and the panels.
+    assert _streaming_path("/settings")
+    assert _streaming_path("/casting")
+    assert _streaming_path("/network-info")
+    assert _streaming_path("/device-info")
     assert not _streaming_path("/proxy/http/token")
     assert not _streaming_path("/proxy/segment/token")
     assert not _streaming_path("/proxy/hls/token")
     assert not _streaming_path("/api/status")
+    assert not _streaming_path("/settings-page")
 
 
 def test_desktop_token_protects_lifecycle_but_not_health(monkeypatch) -> None:

@@ -421,6 +421,32 @@ class DownloadStabilityTests(unittest.TestCase):
             "--max-connection-per-server=2", options["external_downloader_args"]
         )
 
+    def test_a_speed_sample_that_times_out_still_counts_its_bytes(self):
+        class SlowResponse:
+            def __init__(self):
+                self.blocks = 4
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size):
+                if self.blocks <= 0:
+                    raise TimeoutError("timed out")
+                self.blocks -= 1
+                return b"x" * (256 * 1024)
+
+        # One `read(5 MB)` raised on a slow line and dropped the megabytes
+        # already received, so a 2 Mbps line was measured at 0.3 Mbps.
+        with patch.object(playlist, "urlopen", return_value=SlowResponse()):
+            speed = playlist._measure_network_speed_mbps(
+                "https://example.test/sample", timeout_seconds=8.0
+            )
+
+        self.assertGreater(speed, 0.0)
+
     def test_startup_reports_four_sockets_on_a_four_mbps_line(self):
         with patch.object(
             playlist, "_CONNECTION_TIER_DETECTED", False

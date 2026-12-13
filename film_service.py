@@ -294,6 +294,10 @@ def _image_name(pid: int) -> str | None:
             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
             capture_output=True,
             text=True,
+            # tasklist writes the OEM code page, not UTF-8: the default decoder
+            # raised on a French Windows and every lookup then said "gone".
+            encoding="oem",
+            errors="replace",
             timeout=15,
             check=False,
             creationflags=SUBPROCESS_CREATION_FLAGS,
@@ -555,6 +559,8 @@ def _streaming_processes(directory: Path) -> list[int]:
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
+            encoding="oem",
+            errors="replace",
             timeout=30,
             check=False,
             creationflags=SUBPROCESS_CREATION_FLAGS,
@@ -753,6 +759,9 @@ def _comet_processes(directory: Path) -> list[int]:
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
+            # The console code page, not UTF-8: see ``_image_name``.
+            encoding="oem",
+            errors="replace",
             timeout=20,
             check=False,
             creationflags=SUBPROCESS_CREATION_FLAGS,
@@ -789,6 +798,9 @@ def _process_age(pid: int) -> float | None:
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True,
             text=True,
+            # The console code page, not UTF-8: see ``_image_name``.
+            encoding="oem",
+            errors="replace",
             timeout=20,
             check=False,
             creationflags=SUBPROCESS_CREATION_FLAGS,

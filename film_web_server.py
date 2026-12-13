@@ -164,10 +164,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def copyfile(self, source, outputfile) -> None:
         # A player that stops reading leaves the socket half closed; that is
-        # normal, not a server error.
+        # normal, not a server error.  ConnectionAbortedError (WinError 10053)
+        # is the usual Windows form of it and used to print a full traceback
+        # for every seek.
         try:
             super().copyfile(source, outputfile)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
 
     # ── streaming server proxy ──────────────────────────────────────────────

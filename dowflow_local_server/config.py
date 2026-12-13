@@ -165,6 +165,13 @@ STREAMING_ROOT_PATHS = (
     "/subtitles.vtt",
     "/embedded-ass",
     "/stats.json",
+    # The app asks for these four on its own origin: Casting, the network
+    # panel and the device info 404ed on the central port instead of reaching
+    # the Streaming Server that answers them.
+    "/settings",
+    "/casting",
+    "/network-info",
+    "/device-info",
 )
 
 # Stremio protocol and extension pages that keep their historical root paths.

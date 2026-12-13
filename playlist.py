@@ -342,17 +342,25 @@ def _measure_network_speed_mbps(url: str | None = None, timeout_seconds: float =
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        start = time.time()
+        chunk = b""
         try:
-            start = time.time()
             with urlopen(candidate, timeout=min(timeout_seconds, remaining)) as resp:
                 # Read a representative sample (5 MB) to avoid misleading results
                 # from small files such as favicons that do not reflect bandwidth.
-                chunk = resp.read(5 * 1024 * 1024)
-                elapsed = max(time.time() - start, 0.001)
+                # Read it in blocks: one ``read(5 MB)`` raises on a slow line and
+                # throws away every byte already received, which reported 0.3
+                # Mbps on a 2 Mbps link and then capped quality and downloads.
+                while len(chunk) < 5 * 1024 * 1024:
+                    block = resp.read(64 * 1024)
+                    if not block:
+                        break
+                    chunk += block
         except Exception:
-            continue
+            pass
         if not chunk:
             continue
+        elapsed = max(time.time() - start, 0.001)
         samples += 1
         best = max(best, len(chunk) * 8.0 / (elapsed * 1000000.0))
         # A fast sample already proves the link; a slow one gets a second try.

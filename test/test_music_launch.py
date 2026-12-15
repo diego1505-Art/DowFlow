@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import launcher
@@ -129,6 +131,74 @@ def _install_result(*_args, **_kwargs) -> MagicMock:
     return MagicMock(returncode=0, stdout="", stderr="")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows command shims are .cmd files")
+def test_music_installer_finds_npm_cmd_when_pathext_omits_cmd(
+    monkeypatch, tmp_path: Path
+) -> None:
+    node_dir = tmp_path / "nodejs"
+    node_dir.mkdir()
+    node = node_dir / "node.exe"
+    npm = node_dir / "npm.cmd"
+    node.write_text("", encoding="utf-8")
+    npm.write_text("", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(node_dir))
+    monkeypatch.setenv("PATHEXT", ".EXE")
+    monkeypatch.setattr(
+        launcher.shutil,
+        "which",
+        lambda name: str(node) if name == "node" else None,
+    )
+
+    command = launcher._music_install_command(tmp_path)
+
+    assert command == ["cmd", "/c", str(npm), "install", "--no-audit", "--no-fund"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PATHEXT only exists on Windows")
+def test_music_install_repairs_pathext_for_child_process(monkeypatch, tmp_path: Path) -> None:
+    observed: dict[str, str] = {}
+
+    def capture_environment(command, cwd, timeout, env):
+        observed.update(env)
+        return _install_result()
+
+    monkeypatch.setenv("PATHEXT", ".EXE")
+    monkeypatch.setattr(launcher, "_run", capture_environment)
+
+    launcher._run_music_command(["cmd", "/c", "npm.cmd", "install"], tmp_path)
+
+    assert ".CMD" in observed["PATHEXT"].upper()
+    assert os.environ["PATHEXT"] == ".EXE"
+
+
+def test_music_installer_uses_bundled_npm_when_pnpm_shim_is_unreadable(
+    monkeypatch, tmp_path: Path
+) -> None:
+    node = tmp_path / "node.exe"
+    node.write_text("", encoding="utf-8")
+    pnpm = tmp_path / "pnpm.cmd"
+    pnpm.write_text("", encoding="utf-8")
+    npm_cli = tmp_path / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    npm_cli.parent.mkdir(parents=True)
+    npm_cli.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(launcher, "_node_for_music", lambda _root: str(node))
+    monkeypatch.setattr(
+        launcher,
+        "_which_music_command",
+        lambda name: str(pnpm) if name == "pnpm" else None,
+    )
+    monkeypatch.setattr(launcher, "_music_command_is_readable", lambda _path: False)
+
+    assert launcher._music_install_command(tmp_path) == [
+        str(node),
+        str(npm_cli.resolve()),
+        "install",
+        "--no-audit",
+        "--no-fund",
+    ]
+
+
 def test_launch_music_installs_a_fresh_checkout_then_opens_it(
     tmp_path: Path,
 ) -> None:
@@ -207,7 +277,7 @@ def test_launch_music_downloads_electron_after_a_blocked_postinstall(
     process = _process()
     commands: list[list[str]] = []
 
-    def run(command, _cwd, timeout=1800):
+    def run(command, _cwd, timeout=1800, **_kwargs):
         commands.append(command)
         dist = app / "node_modules" / "electron" / "dist"
         dist.mkdir(parents=True, exist_ok=True)

@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from film_tooling import child_environment, shim_command
 from build_export import newest_mtime as _newest_mtime
 from config import SUBPROCESS_CREATION_FLAGS, get_data_root
 
@@ -144,7 +145,10 @@ def project_root() -> Path:
 # ── GitHub project update ────────────────────────────────────────────────────
 
 def _run(
-    command: list[str], cwd: Path, timeout: float = 180
+    command: list[str],
+    cwd: Path,
+    timeout: float = 180,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -156,6 +160,7 @@ def _run(
             errors="replace",
             timeout=timeout,
             check=False,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return subprocess.CompletedProcess(command, 1, "", "")
@@ -1560,6 +1565,30 @@ def _node_for_music(root: Path) -> str:
     return str(bundled) if bundled.is_file() else "node"
 
 
+def _which_music_command(name: str) -> str | None:
+    """Find a Music package-manager command even if PATHEXT omits .CMD."""
+    found = shutil.which(name)
+    if found or os.name != "nt":
+        return found
+
+    names = (name,)
+    if not Path(name).suffix:
+        names = tuple(
+            f"{name}{suffix}"
+            for suffix in (".com", ".exe", ".bat", ".cmd")
+        )
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry:
+            continue
+        directory = Path(entry)
+        for candidate_name in names:
+            candidate = directory / candidate_name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def _music_install_command(root: Path) -> list[str] | None:
     """The command that installs the Music sources' dependencies.
 
@@ -1569,22 +1598,55 @@ def _music_install_command(root: Path) -> list[str] | None:
     has_node = _node_for_music(root) != "node" or shutil.which("node") is not None
     if not has_node:
         return None
-    for name in ("pnpm", "pnpm.cmd"):
-        found = shutil.which(name)
-        if found:
-            return [found, "install"]
-    for name in ("npm", "npm.cmd"):
-        found = shutil.which(name)
-        if found:
-            return [found, "install", "--no-audit", "--no-fund"]
+
+    pnpm = _which_music_command("pnpm")
+    if pnpm and _music_command_is_readable(pnpm):
+        return [*shim_command(pnpm), "install"]
+
+    # A detected .cmd can still be unreadable (for example, a protected
+    # per-user shim). Bypass npm.cmd's global-prefix lookup and use the npm CLI
+    # shipped beside Node instead; it remains available even when %APPDATA%\npm
+    # is inaccessible.
+    npm_cli = _npm_cli_install_command(root)
+    if npm_cli:
+        return npm_cli
+
+    npm = _which_music_command("npm")
+    if npm and _music_command_is_readable(npm):
+        return [*shim_command(npm), "install", "--no-audit", "--no-fund"]
     return None
+
+
+def _music_command_is_readable(command: str) -> bool:
+    """A path can exist in PATH while Windows still denies reading its shim."""
+    try:
+        with open(command, "rb"):
+            return True
+    except OSError:
+        return False
+
+
+def _npm_cli_install_command(root: Path) -> list[str] | None:
+    """Invoke the npm bundled beside Node without going through npm.cmd."""
+    node = _node_for_music(root)
+    if node == "node":
+        node = shutil.which("node") or ""
+    if not node:
+        return None
+    cli = Path(node).resolve().parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    try:
+        with cli.open("rb"):
+            pass
+    except OSError:
+        return None
+    return [node, str(cli), "install", "--no-audit", "--no-fund"]
 
 
 def _run_music_command(
     command: list[str], cwd: Path, timeout: float = 1800
 ) -> subprocess.CompletedProcess:
     """Run an install or build command with a cap, keeping its output."""
-    return _run(command, cwd, timeout=timeout)
+    return _run(command, cwd, timeout=timeout, env=child_environment())
 
 
 def _ensure_electron_runtime(root: Path, liner: Path) -> None:
@@ -1628,8 +1690,9 @@ def _prepare_music_sources(root: Path) -> None:
         command = _music_install_command(root)
         if command is None:
             raise RuntimeError(
-                "Node.js 20+ with pnpm is required in a source checkout; "
-                "install it from nodejs.org, then click Music again"
+                "Node.js 20+ and pnpm or npm are required in a source checkout; "
+                "install Node.js from nodejs.org and ensure it is on PATH, "
+                "then click Music again"
             )
         _log(
             "[MUSIC] First run: installing the Music dependencies "

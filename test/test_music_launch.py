@@ -125,6 +125,43 @@ def test_launch_music_uses_a_current_package(tmp_path: Path) -> None:
     assert Path(popen.call_args.args[0][0]).name == "dowflow-music.exe"
 
 
+def test_launch_music_rebuilds_an_outdated_bundle(tmp_path: Path) -> None:
+    """A checkout updated by git pull must not keep showing the old interface."""
+    app = _liner_tree(tmp_path)
+    for relative in (
+        "node_modules/typescript/bin/tsc",
+        "node_modules/vite/bin/vite.js",
+        "node_modules/electron/install.js",
+    ):
+        path = app / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    source = app / "src" / "App.tsx"
+    source.parent.mkdir(parents=True)
+    source.write_text("export default function App() { return null; }\n")
+    later = time.time() + _SOURCE_AGE_SECONDS
+    os.utime(source, (later, later))
+    process = _process()
+    rebuilt: list[Path] = []
+
+    def toolchain(_root, liner):
+        rebuilt.append(liner)
+        for relative in ("dist/index.html", "dist-electron/main.js"):
+            path = liner / relative
+            path.write_text("", encoding="utf-8")
+            os.utime(path, (later + 1, later + 1))
+
+    with (
+        patch("build_export._liner_toolchain", side_effect=toolchain),
+        patch.object(launcher.subprocess, "Popen", return_value=process) as popen,
+    ):
+        code = launcher.launch_music(tmp_path)
+
+    assert code == 0
+    assert rebuilt == [app]
+    assert Path(popen.call_args.args[0][0]).name == ELECTRON
+
+
 def _install_result(*_args, **_kwargs) -> MagicMock:
     """Stand-in for a successful pnpm install: it creates the toolchain."""
     return MagicMock(returncode=0, stdout="", stderr="")

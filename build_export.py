@@ -439,8 +439,12 @@ def newest_mtime(*paths: Path) -> float:
     return newest
 
 
-def _liner_toolchain(root: Path, liner_root: Path) -> None:
-    """Build the DowFlow Music sources when their output is missing or stale."""
+def liner_sources_are_built(liner_root: Path) -> bool:
+    """True when the Electron bundle is at least as new as its sources.
+
+    A checkout updated by ``git pull`` keeps the previous ``dist`` folder, so
+    the launcher must rebuild it before opening the old interface.
+    """
     outputs = (
         liner_root / "dist" / "index.html",
         liner_root / "dist-electron" / "main.js",
@@ -450,9 +454,14 @@ def _liner_toolchain(root: Path, liner_root: Path) -> None:
         liner_root / "src",
         liner_root / "package.json",
     )
-    if all(path.is_file() for path in outputs) and newest_mtime(*sources) <= (
+    return all(path.is_file() for path in outputs) and newest_mtime(*sources) <= (
         newest_mtime(*outputs)
-    ):
+    )
+
+
+def _liner_toolchain(root: Path, liner_root: Path) -> None:
+    """Build the DowFlow Music sources when their output is missing or stale."""
+    if liner_sources_are_built(liner_root):
         return
     tsc = liner_root / "node_modules" / "typescript" / "bin" / "tsc"
     vite = liner_root / "node_modules" / "vite" / "bin" / "vite.js"

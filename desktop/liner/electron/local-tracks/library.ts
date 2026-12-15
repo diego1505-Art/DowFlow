@@ -179,6 +179,7 @@ export class LocalTrackLibrary {
         added: [],
         duplicates: 0,
         failed: [],
+        coversAdded: 0,
       };
       await fsp.mkdir(this.filePath("audio"), { recursive: true });
       await fsp.mkdir(this.filePath("covers"), { recursive: true });
@@ -210,6 +211,7 @@ export class LocalTrackLibrary {
         added: [],
         duplicates: 0,
         failed: [],
+        coversAdded: 0,
       };
       let entries: Dirent[];
       try {
@@ -325,6 +327,7 @@ export class LocalTrackLibrary {
           await fsp.copyFile(cover, this.filePath("covers", coverFile));
           record.coverFile = coverFile;
           changed = true;
+          result.coversAdded += 1;
         } catch {
           // keep the track without artwork
         }

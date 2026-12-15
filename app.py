@@ -24,6 +24,7 @@ from flask import (
 
 import download_core
 import download_manager
+import parent_watchdog
 from config import (
     APP_SCOPE,
     AUDIO_OUTPUT_FORMATS,
@@ -1356,23 +1357,11 @@ def _start_network_detection() -> None:
 # or the launcher crashes, the server would keep the port forever: without a
 # watchdog every launch left one more Flask server on 5001, 5002, ... forever.
 _WATCHDOG_POLL_SECONDS = 1.0
-_SYNCHRONIZE = 0x00100000
-_WAIT_TIMEOUT = 0x00000102
 
 
 def _watchdog_parent_ids() -> list[int]:
     """Process ids whose death must stop this server."""
-    parents: list[int] = []
-    configured = os.environ.get("DOWFLOW_PARENT_PID", "").strip()
-    if configured.isdigit():
-        parents.append(int(configured))
-    try:
-        parents.append(os.getppid())
-    except OSError:
-        pass
-    current = os.getpid()
-    unique = dict.fromkeys(pid for pid in parents if pid > 0 and pid != current)
-    return list(unique)
+    return parent_watchdog.parent_ids()
 
 
 def _start_parent_watchdog() -> None:
@@ -1394,40 +1383,15 @@ def _start_parent_watchdog() -> None:
         # Skip interpreter teardown so waitress threads cannot hold the port.
         os._exit(0)
 
-    def watch_windows() -> None:
-        import ctypes
-        from ctypes import wintypes
+    def watch() -> None:
+        pid = parent_watchdog.wait_for_parent_exit(
+            parents, _WATCHDOG_POLL_SECONDS
+        )
+        if pid is not None:
+            stop(f"process {pid} exited")
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-        kernel32.WaitForSingleObject.restype = wintypes.DWORD
-
-        handles = {}
-        for pid in parents:
-            handle = kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
-            if not handle:
-                stop(f"process {pid} is already gone")
-            handles[pid] = handle
-        while True:
-            time.sleep(_WATCHDOG_POLL_SECONDS)
-            for pid, handle in handles.items():
-                if kernel32.WaitForSingleObject(handle, 0) != _WAIT_TIMEOUT:
-                    stop(f"process {pid} exited")
-
-    def watch_posix() -> None:
-        while True:
-            time.sleep(_WATCHDOG_POLL_SECONDS)
-            for pid in parents:
-                try:
-                    os.kill(pid, 0)
-                except OSError:
-                    stop(f"process {pid} exited")
-
-    target = watch_windows if os.name == "nt" else watch_posix
     threading.Thread(
-        target=target, name="dowflow-parent-watchdog", daemon=True
+        target=watch, name="dowflow-parent-watchdog", daemon=True
     ).start()
 
 
@@ -1470,6 +1434,16 @@ def run_server() -> None:
     except Exception as exc:
         log.warning("Stale Movies / Series services were not cleaned: %s", exc)
     _start_parent_watchdog()
+
+    def stop_console_services() -> None:
+        try:
+            from film_service import stop_services
+
+            stop_services()
+        except Exception as exc:
+            log.warning("Movies / Series services were not stopped: %s", exc)
+
+    parent_watchdog.install_console_shutdown(stop_console_services)
 
     _start_network_detection()
 

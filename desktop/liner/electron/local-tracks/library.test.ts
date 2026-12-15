@@ -278,10 +278,14 @@ describe("LocalTrackLibrary", () => {
     expect(first.added[0].coverFile).toBeUndefined();
 
     await fs.writeFile(path.join(folder, "Late---Cover.png"), "late cover");
-    await library.importExternalFolder(folder);
+    const second = await library.importExternalFolder(folder);
+    expect(second.coversAdded).toBe(1);
 
     const [record] = await library.list();
     expect(record.coverFile).toBe(`${record.id}.png`);
+
+    const third = await library.importExternalFolder(folder);
+    expect(third.coversAdded).toBe(0);
   });
 
   it("refuses ids that could escape the library folder", async () => {

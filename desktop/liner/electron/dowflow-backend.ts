@@ -40,7 +40,8 @@ export async function requestDowflowCoverBackfill(): Promise<number> {
     const response = await fetch(`${backend}/api/music/covers`, {
       method: "POST",
       headers: desktopHeaders(),
-      signal: AbortSignal.timeout(120_000),
+      // The first backfill searches artwork for every track of the folder.
+      signal: AbortSignal.timeout(300_000),
     });
     if (!response.ok) return 0;
     const data = (await response.json()) as { created?: unknown };

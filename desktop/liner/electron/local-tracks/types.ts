@@ -23,6 +23,8 @@ export interface LocalImportResult {
   added: LocalTrackRecord[];
   duplicates: number;
   failed: string[];
+  /** Tracks already in the library that received their sidecar cover now. */
+  coversAdded: number;
 }
 
 export const LOCAL_AUDIO_EXTENSIONS = [

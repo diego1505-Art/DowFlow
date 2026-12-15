@@ -8,8 +8,13 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
+
+from parent_watchdog import (
+    install_console_shutdown,
+    parent_ids,
+    wait_for_parent_exit,
+)
 
 from .config import (
     DEFAULT_HOST,
@@ -101,34 +106,48 @@ def _warm_film_engines() -> None:
         LOGGER.warning("Film engines reported: %s", "; ".join(errors))
 
 
+def _stop_owned_services(registry) -> None:
+    """Stop the engines and film services this server started."""
+    try:
+        asyncio.run(registry.shutdown())
+    except Exception as exc:
+        LOGGER.warning("Clean shutdown failed: %s", exc)
+    # A lock created on the server loop cannot be reused from another thread;
+    # the synchronous manager stop is the safety net that still closes every
+    # engine this DowFlow owns.
+    try:
+        registry.manager.stop()
+    except Exception as exc:
+        LOGGER.warning("Engine cleanup failed: %s", exc)
+    try:
+        import film_service
+
+        film_service.stop_services()
+    except Exception:
+        pass
+
+
 def _watch_parent(registry) -> None:
     """Stop the engines this server owns when the launcher disappears."""
-    raw = os.environ.get("DOWFLOW_PARENT_PID", "").strip()
-    if not raw.isdigit():
+    parents = parent_ids()
+    if not parents:
         return
-    parent = int(raw)
 
     def watch() -> None:
-        try:
-            import psutil  # type: ignore
-        except Exception:
+        parent = wait_for_parent_exit(parents, 1.0)
+        if parent is None:
             return
-        while True:
-            time.sleep(2.0)
-            if psutil.pid_exists(parent):
-                continue
-            LOGGER.info("Launcher %s exited; stopping local services", parent)
-            try:
-                asyncio.run(registry.shutdown())
-            except Exception as exc:
-                LOGGER.warning("Shutdown after launcher exit failed: %s", exc)
-            try:
-                import film_service
-
-                film_service.stop_services()
-            except Exception:
-                pass
-            os._exit(0)
+        LOGGER.info("Launcher %s exited; stopping local services", parent)
+        worker = threading.Thread(
+            target=_stop_owned_services,
+            args=(registry,),
+            name="dowflow-local-cleanup",
+            daemon=True,
+        )
+        worker.start()
+        # Never keep the port because one engine ignored its stop request.
+        worker.join(timeout=5.0)
+        os._exit(0)
 
     threading.Thread(target=watch, name="dowflow-local-watchdog", daemon=True).start()
 
@@ -259,6 +278,11 @@ def run(host: str | None = None, port: int | None = None) -> None:
 
     application = create_local_server(host=host, port=port)
     _watch_parent(application.state.registry)
+    # Closing the console window (start.bat) kills this process before the
+    # parent watchdog can run; stop the detached engines from this handler.
+    install_console_shutdown(
+        lambda: _stop_owned_services(application.state.registry)
+    )
     threading.Thread(
         target=_warm_film_engines, name="film-engine-warmup", daemon=True
     ).start()

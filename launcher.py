@@ -25,9 +25,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from build_export import liner_sources_are_built
 from build_export import newest_mtime as _newest_mtime
 from config import SUBPROCESS_CREATION_FLAGS, get_data_root
 from film_tooling import child_environment, shim_command
+from parent_watchdog import install_console_shutdown
 
 APP_VERSION = "V16"
 GITHUB_REPOSITORY = "https://github.com/diego1505-Art/DowFlow.git"
@@ -1254,6 +1256,13 @@ def _run_console_session(root: Path, frozen: bool) -> int:
     # The server is up: the temporary update log is no longer needed.
     _delete_update_log()
 
+    def stop_on_console_close() -> None:
+        _stop_server(process)
+        if process is not None:
+            _stop_film_services()
+
+    install_console_shutdown(stop_on_console_close)
+
     return _run_application_window(root, url, process, existing_server)
 
 
@@ -1513,11 +1522,7 @@ def liner_launcher_spec(
         ], app_dir
     electron_name = "electron.exe" if os.name == "nt" else "electron"
     electron_binary = app_dir / "node_modules" / "electron" / "dist" / electron_name
-    if (
-        (app_dir / "dist-electron" / "main.js").is_file()
-        and (app_dir / "dist" / "index.html").is_file()
-        and electron_binary.is_file()
-    ):
+    if electron_binary.is_file() and liner_sources_are_built(app_dir):
         profile = liner_profile_directory(source_dir)
         return [
             str(electron_binary),
@@ -1761,7 +1766,8 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
         # A menu click must open Music, not package it: Electron Builder takes
         # minutes.  A current package is used as is, and otherwise the sources
         # run directly.  A fresh clone has no dependencies and no bundle, so
-        # the first click installs and builds them once.
+        # the first click installs and builds them once; a checkout updated
+        # from Git rebuilds its stale bundle on the first click too.
         def resolve() -> tuple[list[str], Path] | None:
             return liner_launcher_spec(
                 frozen=False,

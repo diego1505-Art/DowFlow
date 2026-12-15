@@ -74,7 +74,9 @@ export function useRecentlyPlayed(limit = 20) {
   const localItems = useLocalListeningHistory(limit);
   const { data, isLoading } = useCachedResource(
     `home:recent:${owner}:${limit}`,
-    () => loadRecentlyPlayed(limit),
+    // Server history needs an account: guests only see their local plays,
+    // without the 401 retry loop.
+    () => (owner ? loadRecentlyPlayed(limit) : Promise.resolve([])),
     RECENT_POLICY,
   );
   const items = useMemo(() => {
@@ -92,5 +94,5 @@ export function useRecentlyPlayed(limit = 20) {
     }
     return merged;
   }, [localItems, data, limit]);
-  return { data: items, isLoading };
+  return { data: items, isLoading: Boolean(owner) && isLoading };
 }

@@ -68,6 +68,38 @@ export function setupLocalTracks(saved: SavedTrackLibrary) {
   let syncing = false;
   let queued = false;
   let coversRequested = false;
+  let coversRunning = false;
+  let coversQueued = false;
+
+  const notifyChanged = () => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send("local-tracks:changed");
+    }
+  };
+
+  const refreshCovers = async () => {
+    // One backfill at a time: the next track must not start a second run
+    // while the first one is still writing artworks beside the downloads.
+    if (coversRunning) {
+      coversQueued = true;
+      return;
+    }
+    coversRunning = true;
+    try {
+      const created = await requestDowflowCoverBackfill();
+      // The sidecar covers are read on the next sync pass.
+      if (created > 0) requestSync?.();
+    } catch {
+      // DowFlow may be closed; a later track or the next launch retries.
+    } finally {
+      coversRunning = false;
+      if (coversQueued) {
+        coversQueued = false;
+        void refreshCovers();
+      }
+    }
+  };
+
   const syncDowflowMusic = async () => {
     // A track that just finished downloading must not be missed because a tick
     // happened to be running: run again as soon as this pass is done.
@@ -82,13 +114,16 @@ export function setupLocalTracks(saved: SavedTrackLibrary) {
       if (!coversRequested) {
         coversRequested = true;
         // Let DowFlow fill in the artwork missing beside older tracks once.
-        void requestDowflowCoverBackfill();
+        void refreshCovers();
       }
       const result = await library.importExternalFolder(folder);
-      if (result.added.length > 0) {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) win.webContents.send("local-tracks:changed");
-        }
+      if (result.added.length > 0 || result.coversAdded > 0) {
+        notifyChanged();
+      }
+      if (result.added.some((record) => !record.coverFile)) {
+        // A new download (for example a video saved as mp4) has no artwork
+        // beside it yet: ask DowFlow to write one as well.
+        void refreshCovers();
       }
     } catch {
       // DowFlow may be closed; the next tick retries.

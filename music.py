@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import unicodedata
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -33,6 +35,10 @@ def _music_folder() -> Path:
     return MUSIC_FOLDER or get_download_path()
 
 COVER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+# DowFlow Music (Liner) also imports single video downloads (mp4/m4v) and
+# webm files as local tracks, so their artwork has to be filled in too.
+TRACK_MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | {".mp4", ".m4v", ".webm"}
+_FORMAT_SUFFIX_RE = re.compile(r"\.f\d+$", re.IGNORECASE)
 DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 _LIBRARY_PROMO_SUFFIX = re.compile(
     r"[-_\s]*(?:official[-_\s]+(?:music[-_\s]+)?video|official[-_\s]+audio|"
@@ -177,19 +183,28 @@ def _save_cover_image(media_path: str, cover_url: str | None, video_id: str | No
         candidates.append(_thumb_for(video_id))
 
     target = os.path.splitext(media_path)[0] + ".jpg"
+    # The player syncs the folder while the artwork is written: use a temporary
+    # name it ignores, then swap the complete file into place.
+    temporary = target + ".part"
     for url in candidates:
         if not url:
             continue
         try:
             response = requests.get(url, timeout=15)
             response.raise_for_status()
-            if not response.content:
+            content = response.content
+            if not content or content.lstrip()[:1] == b"<":
                 continue
-            with open(target, "wb") as handle:
-                handle.write(response.content)
+            with open(temporary, "wb") as handle:
+                handle.write(content)
+            os.replace(temporary, target)
             return target
         except Exception as exc:
             log.debug("[music] Cover art unavailable (%s): %s", url[:60], exc)
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
     return None
 
 
@@ -296,6 +311,72 @@ def find_library_track(title: str | None, artist: str | None = None) -> dict[str
     return None
 
 
+def _download_source_urls(folder: Path) -> dict[str, str]:
+    """Map file names in the Music folder to the URL they came from.
+
+    Two places keep that link: the Music index for tracks downloaded through
+    the Music page, and the download history for every finished download
+    (single videos include the tracks saved as mp4/m4v).
+    """
+    urls: dict[str, str] = {}
+
+    def remember(raw_path: str | os.PathLike[str], raw_url: str | None) -> None:
+        name = Path(str(raw_path)).name.casefold()
+        url = (raw_url or "").strip()
+        if name and url and name not in urls:
+            urls[name] = url
+
+    try:
+        for entry in download_manager.present_entries(folder):
+            remember(str(entry.get("path") or ""), entry.get("url"))
+    except Exception as exc:
+        log.debug("[music] Music index unavailable: %s", exc)
+
+    try:
+        import database
+
+        db_path = Path(database.DB_PATH)
+        if db_path.is_file():
+            with closing(sqlite3.connect(str(db_path), timeout=5)) as connection:
+                rows = connection.execute(
+                    "SELECT file_path, url FROM downloads "
+                    "WHERE status = 'success' AND file_path IS NOT NULL "
+                    "AND file_path <> '' AND url IS NOT NULL AND url <> '' "
+                    "ORDER BY started_at DESC, id DESC"
+                ).fetchall()
+            for file_path, url in rows:
+                remember(file_path, url)
+    except Exception as exc:
+        log.debug("[music] Download history unavailable: %s", exc)
+    return urls
+
+
+def _cover_search_title(stem: str) -> str:
+    """Readable search query for a downloaded file name."""
+    artist, title, _ = _library_track_metadata(stem)
+    title = _FORMAT_SUFFIX_RE.sub("", title).strip(" -_")
+    return " ".join(part for part in (artist.strip(), title) if part) or stem
+
+
+def _youtube_search_video_id(query: str) -> str | None:
+    """Find the YouTube video that matches a downloaded track title."""
+    query = (query or "").strip()
+    if not query:
+        return None
+    try:
+        results = search_tracks(query, limit=1)
+    except Exception as exc:
+        log.debug("[music] YouTube cover search failed for '%s': %s", query, exc)
+        return None
+    if not results:
+        return None
+    video_id = str(results[0].get("id") or "").strip()
+    if video_id:
+        return video_id
+    match = re.search(r"/vi/([A-Za-z0-9_-]{11})/", str(results[0].get("thumbnail") or ""))
+    return match.group(1) if match else None
+
+
 def ensure_covers(limit: int = 60) -> int:
     """Write the missing cover art for tracks already in the Music folder."""
     folder = _music_folder()
@@ -303,17 +384,29 @@ def ensure_covers(limit: int = 60) -> int:
         entries = sorted(folder.iterdir())
     except OSError:
         return 0
+    sources = _download_source_urls(folder)
     created = 0
     for path in entries:
         if created >= limit:
             break
-        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+        if not path.is_file() or path.suffix.lower() not in TRACK_MEDIA_EXTENSIONS:
             continue
         if any((folder / f"{path.stem}{ext}").is_file() for ext in COVER_EXTENSIONS):
             continue
-        artist, title, _ = _library_track_metadata(path.stem)
-        cover_url = fetch_cover_url(artist or None, title or path.stem)
-        if _save_cover_image(str(path), cover_url, None):
+        # A known download URL gives the exact YouTube thumbnail.
+        video_id = _video_id_from_url(sources.get(path.name.casefold(), ""))
+        cover_path = _save_cover_image(str(path), None, video_id) if video_id else None
+        if not cover_path:
+            # A fresh checkout has no download history: search the title so the
+            # artwork still matches the video the track comes from.
+            searched = _youtube_search_video_id(_cover_search_title(path.stem))
+            if searched:
+                cover_path = _save_cover_image(str(path), None, searched)
+        if not cover_path:
+            artist, title, _ = _library_track_metadata(path.stem)
+            cover_url = fetch_cover_url(artist or None, title or path.stem)
+            cover_path = _save_cover_image(str(path), cover_url, None)
+        if cover_path:
             created += 1
     return created
 

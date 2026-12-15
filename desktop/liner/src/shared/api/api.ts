@@ -1199,9 +1199,12 @@ export const api = {
   },
 
   recordPlaybackEvent(payload: RecordPlaybackEventRequest): Promise<void> {
-    return request<void>("/v1/me/playback/events", {
+    // The current API reads the track from the catalog and no longer accepts
+    // the old snapshot field.
+    const { trackSnapshot: _ignored, ...body } = payload;
+    return request<void>("/v1/me/history", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
     });
   },
 
@@ -1216,7 +1219,7 @@ export const api = {
     limit = 50,
   ): Promise<PopularTracksResponse> {
     const params = new URLSearchParams({ window, limit: String(limit) });
-    return request<PopularTracksResponse>(`/v1/explore/popular?${params}`);
+    return request<PopularTracksResponse>(`/v1/charts/tracks?${params}`);
   },
 
   getPopularAlbums(
@@ -1224,9 +1227,7 @@ export const api = {
     limit = 20,
   ): Promise<PopularAlbumsResponse> {
     const params = new URLSearchParams({ window, limit: String(limit) });
-    return request<PopularAlbumsResponse>(
-      `/v1/explore/popular/albums?${params}`,
-    );
+    return request<PopularAlbumsResponse>(`/v1/charts/albums?${params}`);
   },
 
   getMostSaved(
@@ -1234,10 +1235,10 @@ export const api = {
     limit = 20,
   ): Promise<MostSavedResponse> {
     const params = new URLSearchParams({ type, limit: String(limit) });
-    return request<MostSavedResponse>(`/v1/explore/most-saved?${params}`);
+    return request<MostSavedResponse>(`/v1/charts/saved?${params}`);
   },
 
   getDailyMixes(): Promise<DailyMixesResponse> {
-    return request<DailyMixesResponse>("/v1/me/recommendations/daily-mixes");
+    return request<DailyMixesResponse>("/v1/me/mixes");
   },
 };

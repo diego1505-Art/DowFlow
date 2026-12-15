@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,7 @@ from unittest.mock import patch
 
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
+import database
 import download_manager
 import music
 import playlist
@@ -37,6 +39,97 @@ class MusicCoverTests(unittest.TestCase):
 
     def test_fetch_cover_returns_none_without_title(self):
         self.assertIsNone(music.fetch_cover_url("Artist", ""))
+
+
+class MusicCoverBackfillTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.base = Path(self.temporary.name)
+        self.folder = self.base / "music"
+        self.folder.mkdir()
+        self.db_path = self.base / "dowflow.db"
+        connection = sqlite3.connect(self.db_path)
+        connection.execute(
+            "CREATE TABLE downloads ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, file_path TEXT, url TEXT, "
+            "status TEXT, started_at REAL)"
+        )
+        connection.commit()
+        connection.close()
+        self.music_folder = patch.object(music, "MUSIC_FOLDER", self.folder)
+        self.music_folder.start()
+
+    def tearDown(self):
+        self.music_folder.stop()
+        self.temporary.cleanup()
+
+    @staticmethod
+    def _image_get(requested):
+        def fake_get(url, **kwargs):
+            requested.append(url)
+            return FakeResponse(content=b"\xff\xd8\xffimage-bytes")
+
+        return fake_get
+
+    def test_backfill_writes_artwork_for_video_downloads_from_history(self):
+        media = self.folder / "Video---Clip.mp4"
+        media.write_bytes(b"video")
+        connection = sqlite3.connect(self.db_path)
+        connection.executemany(
+            "INSERT INTO downloads (file_path, url, status, started_at) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (str(media), "https://www.youtube.com/watch?v=vidOld123456", "success", 1),
+                (str(media), "https://www.youtube.com/watch?v=vidFailed123", "failed", 2),
+                (str(media), "https://www.youtube.com/watch?v=vid12345678", "success", 3),
+            ],
+        )
+        connection.commit()
+        connection.close()
+        requested = []
+        with patch.object(download_manager, "present_entries", return_value=[]), patch.object(
+            database, "DB_PATH", self.db_path
+        ), patch.object(music, "search_tracks") as search, patch.object(
+            music.requests, "get", side_effect=self._image_get(requested)
+        ):
+            created = music.ensure_covers()
+
+        self.assertEqual(created, 1)
+        self.assertTrue((self.folder / "Video---Clip.jpg").is_file())
+        self.assertTrue(any("i.ytimg.com/vi/vid12345678/" in url for url in requested))
+        search.assert_not_called()
+
+    def test_backfill_searches_youtube_when_there_is_no_download_history(self):
+        media = self.folder / "adore---did-i-tell-u.mp4"
+        media.write_bytes(b"video")
+        requested = []
+        with patch.object(download_manager, "present_entries", return_value=[]), patch.object(
+            database, "DB_PATH", self.db_path
+        ), patch.object(
+            music,
+            "search_tracks",
+            return_value=[{"id": "ekW-i0KlU1U", "thumbnail": "https://i.ytimg.com/vi/ekW-i0KlU1U/hq720.jpg"}],
+        ) as search, patch.object(
+            music.requests, "get", side_effect=self._image_get(requested)
+        ):
+            created = music.ensure_covers()
+
+        self.assertEqual(created, 1)
+        self.assertTrue((self.folder / "adore---did-i-tell-u.jpg").is_file())
+        search.assert_called_once_with("adore did i tell u", limit=1)
+        self.assertTrue(any("i.ytimg.com/vi/ekW-i0KlU1U/" in url for url in requested))
+
+    def test_backfill_skips_tracks_that_already_have_artwork(self):
+        media = self.folder / "Song---Done.mp4"
+        media.write_bytes(b"video")
+        (self.folder / "Song---Done.jpg").write_bytes(b"cover")
+        with patch.object(download_manager, "present_entries", return_value=[]), patch.object(
+            database, "DB_PATH", self.db_path
+        ), patch.object(music.requests, "get") as get:
+            created = music.ensure_covers()
+
+        self.assertEqual(created, 0)
+        get.assert_not_called()
 
 
 class MusicDownloadTests(unittest.TestCase):

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildLocalServerEnvironment,
   createDesktopSessionToken,
+  killProcessTree,
   LOCAL_SERVER_ORIGIN,
   LocalServerManager,
   resolveLocalServerCommand,
@@ -167,6 +168,74 @@ describe("local server lifecycle", () => {
       false,
     );
     await manager.stop();
+  });
+
+  it("kills the whole Windows process tree when the graceful stop fails", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const killTree = vi.fn(async () => {});
+      const manager = new LocalServerManager({
+        projectRoot: process.cwd(),
+        packaged: false,
+        expectedBuildId: "current-build",
+        fetchImpl: vi.fn(
+          async () => new Response(null, { status: 204 }),
+        ) as unknown as typeof fetch,
+        killProcessTree: killTree,
+      });
+      const child = {
+        pid: 999999,
+        exitCode: null as number | null,
+        kill: vi.fn(),
+        once: vi.fn(),
+        stdout: null,
+        stderr: null,
+      };
+      const internals = manager as any;
+      internals.child = child;
+      internals.owned = true;
+      const waitForExit = vi
+        .spyOn(internals, "waitForExit")
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+
+      await manager.stop();
+
+      expect(waitForExit).toHaveBeenCalledTimes(2);
+      expect(killTree).toHaveBeenCalledWith(999999);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("uses taskkill /T on Windows instead of killing only the redirector", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const run = vi.fn(
+        (
+          _command: string,
+          _args: readonly string[],
+          _options: unknown,
+          callback?: (
+            error: Error | null,
+            stdout: string,
+            stderr: string,
+          ) => void,
+        ) => callback?.(null, "", ""),
+      );
+      await killProcessTree(999999, run as any);
+      expect(run).toHaveBeenCalledWith(
+        "taskkill",
+        ["/PID", "999999", "/T", "/F"],
+        { windowsHide: true },
+        expect.any(Function),
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
   });
 
   it("starts its own backend when a rejected external server frees the port", async () => {

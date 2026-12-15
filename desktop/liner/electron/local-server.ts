@@ -53,6 +53,8 @@ export interface LocalServerOptions {
   allowExternalBuild?: boolean;
   /** Injected in tests; production uses global fetch. */
   fetchImpl?: typeof fetch;
+  /** Injected in tests; production kills the Windows process tree. */
+  killProcessTree?: (pid: number) => Promise<void>;
 }
 
 interface LaunchCommand {
@@ -65,6 +67,35 @@ const TOKEN_ENV = "DOWFLOW_DESKTOP_TOKEN";
 
 export function createDesktopSessionToken(): string {
   return crypto.randomBytes(32).toString("base64url");
+}
+
+/**
+ * Stop a child and every process it started.
+ *
+ * On Windows the virtual-environment python.exe is a redirector: killing it
+ * alone leaves the real interpreter (and its port) running.  taskkill /T
+ * closes the whole tree.
+ */
+export function killProcessTree(
+  pid: number,
+  run: typeof execFile = execFile,
+): Promise<void> {
+  if (process.platform !== "win32") {
+    try {
+      process.kill(pid);
+    } catch {
+      // Already gone.
+    }
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    run(
+      "taskkill",
+      ["/PID", String(pid), "/T", "/F"],
+      { windowsHide: true },
+      () => resolve(),
+    );
+  });
 }
 
 function sleep(ms: number): Promise<void> {
@@ -208,6 +239,7 @@ export class LocalServerManager {
   private readonly origin = LOCAL_SERVER_ORIGIN;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly killTree: (pid: number) => Promise<void>;
   private readonly logFile?: string;
   private readonly token: string;
   private expectedBuild: string | null = null;
@@ -232,6 +264,7 @@ export class LocalServerManager {
   constructor(private readonly options: LocalServerOptions) {
     this.timeoutMs = options.timeoutMs ?? 45_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.killTree = options.killProcessTree ?? killProcessTree;
     this.logFile = options.logFile;
     this.token = process.env[TOKEN_ENV]?.trim() || createDesktopSessionToken();
     process.env[TOKEN_ENV] = this.token;
@@ -609,25 +642,19 @@ export class LocalServerManager {
       this.owned = false;
       return;
     }
-    try {
-      child.kill();
-    } catch {
-      // Already gone.
+    if (process.platform === "win32" && child.pid) {
+      await this.killTree(child.pid);
+    } else {
+      try {
+        child.kill();
+      } catch {
+        // Already gone.
+      }
     }
     if (await this.waitForExit(child, 1_000)) {
       this.child = null;
       this.owned = false;
       return;
-    }
-    if (process.platform === "win32" && child.pid) {
-      await new Promise<void>((resolve) => {
-        execFile(
-          "taskkill",
-          ["/PID", String(child.pid), "/T", "/F"],
-          { windowsHide: true },
-          () => resolve(),
-        );
-      });
     }
     this.child = null;
     this.owned = false;

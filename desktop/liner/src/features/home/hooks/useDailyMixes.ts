@@ -81,7 +81,7 @@ function toDailyMixes(
     return {
       id: mix.id,
       title: mix.title,
-      description: mix.description,
+      description: mix.description ?? "",
       clusterArtists: getDailyMixArtists(mix.clusterArtists, clientTracks, 4),
       coverUrl: primaryCover,
       trackCount: mix.trackCount || clientTracks.length,
@@ -99,7 +99,7 @@ function primeMixCollections(mixes: DailyMix[]): void {
         mix.clusterArtists.length > 0
           ? mix.clusterArtists.join(", ")
           : "Daily Mix",
-      description: mix.description,
+      description: mix.description ?? "",
       coverUrl: mix.coverUrl || "",
       tracks: mix.tracks,
     };
@@ -122,10 +122,12 @@ export function useDailyMixes() {
   const { data, isLoading } = useCachedResource(
     dailyMixesCacheKey(owner),
     () =>
-      loadWithRetry(
-        () => api.getDailyMixes(),
-        () => true,
-      ).then((res) => toDailyMixes(res.items)),
+      owner
+        ? loadWithRetry(
+            () => api.getDailyMixes(),
+            () => true,
+          ).then((res) => toDailyMixes(res.items))
+        : Promise.resolve(EMPTY_MIXES),
     DAILY_MIXES_POLICY,
   );
 
@@ -133,5 +135,7 @@ export function useDailyMixes() {
     if (data) primeMixCollections(data);
   }, [data]);
 
-  return { data: data ?? EMPTY_MIXES, isLoading };
+  // Daily mixes belong to an account: signed-out listeners skip the request
+  // instead of retrying a 401 for half a minute.
+  return { data: data ?? EMPTY_MIXES, isLoading: Boolean(owner) && isLoading };
 }

@@ -5,11 +5,13 @@ import { act } from "react";
 import { useRecentlyPlayed } from "./useRecentlyPlayed";
 import { api } from "@/shared/api";
 
+const getAuthSession = vi.hoisted(() => vi.fn());
+
 vi.mock("@/shared/api", () => ({
   api: {
     getHistory: vi.fn(),
   },
-  getAuthSession: () => null,
+  getAuthSession,
   toClientTrack: (track: any) => ({
     id: track.id,
     title: track.title,
@@ -30,6 +32,7 @@ describe("useRecentlyPlayed", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     vi.clearAllMocks();
+    getAuthSession.mockReturnValue({ user: { id: "user-a" } });
   });
 
   afterEach(() => {
@@ -133,5 +136,25 @@ describe("useRecentlyPlayed", () => {
       }),
       playCount: 1,
     });
+  });
+
+  it("skips the account history request for a signed-out listener", async () => {
+    getAuthSession.mockReturnValue(null);
+    let hookResult: ReturnType<typeof useRecentlyPlayed> | undefined;
+
+    function TestComponent() {
+      hookResult = useRecentlyPlayed(15);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(api.getHistory).not.toHaveBeenCalled();
+    expect(hookResult?.isLoading).toBe(false);
   });
 });

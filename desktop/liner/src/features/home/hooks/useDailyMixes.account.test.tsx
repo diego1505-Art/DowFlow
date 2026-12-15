@@ -122,4 +122,21 @@ describe("useDailyMixes account switch", () => {
       vi.useRealTimers();
     }
   });
+
+  it("skips the mixes request while signed out, then loads them after sign-in", async () => {
+    session.userId = "";
+    getDailyMixes.mockClear();
+    await act(async () => {
+      root.render(<Probe />);
+    });
+    expect(getDailyMixes).not.toHaveBeenCalled();
+    expect(container.textContent).toBe("");
+
+    session.userId = "user-f";
+    await act(async () => {
+      window.dispatchEvent(new Event("auth:changed"));
+    });
+    expect(getDailyMixes).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toBe("user-f mix");
+  });
 });

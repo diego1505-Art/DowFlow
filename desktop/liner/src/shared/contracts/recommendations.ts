@@ -4,14 +4,14 @@ import type { Track } from "./track";
 export interface DailyMixItem {
   id: string;
   title: string;
-  description: string;
+  description?: string;
   clusterArtists: string[];
   cover?: Cover;
-  trackCount: number;
+  trackCount?: number;
   tracks: Track[];
 }
 
 export interface DailyMixesResponse {
   items: DailyMixItem[];
-  generatedAt: string;
+  generatedAt?: string;
 }

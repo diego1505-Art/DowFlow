@@ -22,6 +22,7 @@ describe("Player State Machine", () => {
       positionMs: 0,
       durationMs: 0,
       repeat: "off",
+      autoplaySimilar: false,
       shuffle: false,
       error: null,
     });
@@ -259,6 +260,7 @@ describe("Player auto-skip on playback error", () => {
       positionMs: 0,
       durationMs: 0,
       repeat: "off",
+      autoplaySimilar: false,
       shuffle: false,
       error: null,
     });

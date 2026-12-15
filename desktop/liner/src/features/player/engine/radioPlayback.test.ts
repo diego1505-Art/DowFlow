@@ -24,6 +24,7 @@ const radioItems = (ids: string[]) =>
 
 describe("radio playback", () => {
   let getRadio: ReturnType<typeof vi.spyOn>;
+  let getPopular: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -40,10 +41,14 @@ describe("radio playback", () => {
       autoplaySimilar: false,
       playbackContext: null,
     });
-    getRadio = vi.spyOn(api, "getRadio");
+    getRadio = vi.spyOn(api, "getRadio").mockResolvedValue(radioItems([]));
+    getPopular = vi
+      .spyOn(api, "getPopularTracks")
+      .mockResolvedValue({ items: [] } as any);
   });
 
   afterEach(() => {
+    vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -150,7 +155,7 @@ describe("radio playback", () => {
   it("keeps a plain list playing with popular tracks when similar tracks run out", async () => {
     usePlayerStore.setState({ autoplaySimilar: true });
     getRadio.mockResolvedValue(radioItems([]));
-    const getPopular = vi.spyOn(api, "getPopularTracks").mockResolvedValue({
+    getPopular.mockResolvedValue({
       items: [
         {
           track: {

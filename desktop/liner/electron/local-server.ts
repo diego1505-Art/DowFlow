@@ -92,7 +92,7 @@ export function killProcessTree(
     run(
       "taskkill",
       ["/PID", String(pid), "/T", "/F"],
-      { windowsHide: true },
+      { windowsHide: true, timeout: 5_000 },
       () => resolve(),
     );
   });

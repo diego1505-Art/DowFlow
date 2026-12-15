@@ -1,7 +1,10 @@
 """Tests for the Movies / Series stack: FFmpeg, Comet guard and cache pruning."""
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -181,6 +184,216 @@ class CometGuardTests(unittest.TestCase):
 
         processes.assert_not_called()
         spawn.assert_not_called()
+
+
+class ServiceStateTests(unittest.TestCase):
+    """A stale service must be stoppable without the optional psutil package."""
+
+    def _state(self, folder: str, entries: list[dict]) -> Path:
+        path = Path(folder) / "film-services.json"
+        path.write_text(json.dumps(entries), encoding="utf-8")
+        return path
+
+    def test_stop_services_uses_the_image_name_without_psutil(self) -> None:
+        entry = {
+            "name": "streaming_server",
+            "pid": 4242,
+            "image": "streaming-server.exe",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            state = self._state(folder, [entry])
+            with (
+                mock.patch.object(film_service, "_STATE_FILE", state),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(
+                    film_service,
+                    "_process_identity",
+                    return_value={"image": "streaming-server.exe", "cmdline": ()},
+                ),
+                mock.patch.object(
+                    film_service, "_terminate", return_value=True
+                ) as terminate,
+            ):
+                stopped = film_service.stop_services()
+
+            self.assertEqual(stopped, ["streaming_server"])
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")), [])
+            terminate.assert_called_once_with(4242)
+
+    def test_stop_services_keeps_an_unproven_entry(self) -> None:
+        entry = {
+            "name": "streaming_server",
+            "pid": 4242,
+            "image": "streaming-server.exe",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            state = self._state(folder, [entry])
+            with (
+                mock.patch.object(film_service, "_STATE_FILE", state),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(
+                    film_service,
+                    "_process_identity",
+                    return_value={"image": "other.exe", "cmdline": ()},
+                ),
+                mock.patch.object(film_service, "_terminate") as terminate,
+            ):
+                stopped = film_service.stop_services()
+
+            self.assertEqual(stopped, [])
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")), [entry])
+            terminate.assert_not_called()
+
+    def test_stop_services_keeps_an_entry_when_the_kill_fails(self) -> None:
+        entry = {
+            "name": "streaming_server",
+            "pid": 4242,
+            "image": "streaming-server.exe",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            state = self._state(folder, [entry])
+            with (
+                mock.patch.object(film_service, "_STATE_FILE", state),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(
+                    film_service,
+                    "_process_identity",
+                    return_value={"image": "streaming-server.exe", "cmdline": ()},
+                ),
+                mock.patch.object(film_service, "_terminate", return_value=False),
+            ):
+                stopped = film_service.stop_services()
+
+            self.assertEqual(stopped, [])
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")), [entry])
+
+    def test_stop_services_stops_at_the_deadline(self) -> None:
+        entries = [
+            {"name": "streaming_server", "pid": 4242, "image": "streaming-server.exe"},
+            {"name": "comet", "pid": 4343, "image": "python.exe"},
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            state = self._state(folder, entries)
+            with (
+                mock.patch.object(film_service, "_STATE_FILE", state),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(film_service, "_terminate") as terminate,
+            ):
+                stopped = film_service.stop_services(timeout=0)
+
+            self.assertEqual(stopped, [])
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")), entries)
+            terminate.assert_not_called()
+
+    def test_stop_services_keeps_an_entry_when_the_check_fails(self) -> None:
+        entry = {
+            "name": "streaming_server",
+            "pid": 4242,
+            "image": "streaming-server.exe",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            state = self._state(folder, [entry])
+            with (
+                mock.patch.object(film_service, "_STATE_FILE", state),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(film_service, "_process_identity", return_value=None),
+                mock.patch.object(film_service, "_pid_alive", return_value=True),
+                mock.patch.object(film_service, "_terminate") as terminate,
+            ):
+                stopped = film_service.stop_services()
+
+            self.assertEqual(stopped, [])
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")), [entry])
+            terminate.assert_not_called()
+
+    def test_stop_services_drops_a_gone_entry(self) -> None:
+        entry = {
+            "name": "streaming_server",
+            "pid": 4242,
+            "image": "streaming-server.exe",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            state = self._state(folder, [entry])
+            with (
+                mock.patch.object(film_service, "_STATE_FILE", state),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(film_service, "_process_identity", return_value=None),
+                mock.patch.object(film_service, "_pid_alive", return_value=False),
+                mock.patch.object(film_service, "_terminate") as terminate,
+            ):
+                stopped = film_service.stop_services()
+
+            self.assertEqual(stopped, [])
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")), [])
+            terminate.assert_not_called()
+
+    def test_process_identity_falls_back_to_the_image_name(self) -> None:
+        with (
+            mock.patch.dict(sys.modules, {"psutil": None}),
+            mock.patch.object(
+                film_service, "_image_name", return_value="streaming-server.exe"
+            ),
+            mock.patch.object(film_service, "_command_line", return_value=None),
+        ):
+            identity = film_service._process_identity(4242)
+
+        self.assertEqual(
+            identity,
+            {
+                "image": "streaming-server.exe",
+                "cmdline": (),
+                "create_time": None,
+                "cwd": "",
+            },
+        )
+
+    def test_process_identity_falls_back_to_the_command_line(self) -> None:
+        with (
+            mock.patch.dict(sys.modules, {"psutil": None}),
+            mock.patch.object(film_service, "_image_name", return_value="python.exe"),
+            mock.patch.object(
+                film_service, "_command_line", return_value="python.exe -m comet"
+            ),
+        ):
+            identity = film_service._process_identity(4242)
+
+        self.assertEqual(
+            identity,
+            {
+                "image": "python.exe",
+                "cmdline": ("python.exe -m comet",),
+                "create_time": None,
+                "cwd": "",
+            },
+        )
+
+    def test_state_identity_refuses_a_shared_image_without_a_command_line(self) -> None:
+        self.assertFalse(
+            film_service._state_identity_matches(
+                {"image": "python.exe", "cmdline": ["python.exe", "-m", "comet"]},
+                {"image": "python.exe", "cmdline": ()},
+            )
+        )
+
+    def test_state_identity_matches_the_command_line(self) -> None:
+        self.assertTrue(
+            film_service._state_identity_matches(
+                {"image": "python.exe", "cmdline": ["python.exe", "-m", "comet"]},
+                {"image": "python.exe", "cmdline": ("python.exe -m comet",)},
+            )
+        )
+
+    def test_pid_alive_reports_an_exited_process_with_an_open_handle(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows handle behaviour")
+        dummy = subprocess.Popen([sys.executable, "-c", "pass"])
+        try:
+            dummy.wait(timeout=5)
+            self.assertFalse(film_service._pid_alive(dummy.pid))
+        finally:
+            if dummy.poll() is None:
+                dummy.kill()
+                dummy.wait()
 
 
 class StreamingCacheTests(unittest.TestCase):

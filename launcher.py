@@ -29,7 +29,7 @@ from build_export import liner_sources_are_built
 from build_export import newest_mtime as _newest_mtime
 from config import SUBPROCESS_CREATION_FLAGS, get_data_root
 from film_tooling import child_environment, shim_command
-from parent_watchdog import install_console_shutdown
+from parent_watchdog import install_console_shutdown, run_cleanup_with_fallback
 
 APP_VERSION = "V16"
 GITHUB_REPOSITORY = "https://github.com/diego1505-Art/DowFlow.git"
@@ -599,7 +599,7 @@ def _stop_film_services() -> None:
         _log(f"[WARNING] Movies / Series cleanup skipped: {error}")
         return
     try:
-        stopped = stop_services()
+        stopped = stop_services(timeout=5.0)
     except Exception as error:
         _log(f"[WARNING] Movies / Series services could not be stopped: {error}")
         return
@@ -1257,9 +1257,9 @@ def _run_console_session(root: Path, frozen: bool) -> int:
     _delete_update_log()
 
     def stop_on_console_close() -> None:
-        _stop_server(process)
         if process is not None:
             _stop_film_services()
+        _stop_server(process)
 
     install_console_shutdown(stop_on_console_close)
 
@@ -1428,11 +1428,16 @@ def _run_application_window(
     finally:
         closing.set()
         stop_tail.set()
-        _stop_server(process)
-        if process is not None:
-            # Only the instance that owns the server may stop its services:
-            # an attached launch must not kill what another DowFlow started.
-            _stop_film_services()
+
+        def stop_services() -> None:
+            if process is not None:
+                # Only the instance that owns the server may stop its services:
+                # an attached launch must not kill what another DowFlow started.
+                _stop_film_services()
+            _stop_server(process)
+
+        # A stuck service must not keep the launcher (and its server) alive.
+        run_cleanup_with_fallback(stop_services, timeout=8.0)
 
     _log("")
     _log("[INFO] DowFlow stopped.")

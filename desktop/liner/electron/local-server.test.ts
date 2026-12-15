@@ -230,7 +230,7 @@ describe("local server lifecycle", () => {
       expect(run).toHaveBeenCalledWith(
         "taskkill",
         ["/PID", "999999", "/T", "/F"],
-        { windowsHide: true },
+        { windowsHide: true, timeout: 5_000 },
         expect.any(Function),
       );
     } finally {

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -313,7 +314,7 @@ def _image_name(pid: int) -> str | None:
             # raised on a French Windows and every lookup then said "gone".
             encoding="oem",
             errors="replace",
-            timeout=15,
+            timeout=5,
             check=False,
             creationflags=SUBPROCESS_CREATION_FLAGS,
         )
@@ -326,31 +327,118 @@ def _image_name(pid: int) -> str | None:
     return parts[0] or None
 
 
+def _command_line(pid: int) -> str | None:
+    """Command line of a live process when psutil is not installed."""
+    if os.name != "nt":
+        return None
+    script = (
+        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"
+    )
+    try:
+        completed = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="oem",
+            errors="replace",
+            timeout=5,
+            check=False,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    line = (completed.stdout or "").strip()
+    return line or None
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when the pid still exists, without treating a timeout as gone."""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    error_access_denied = 5
+    still_active = 259
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = (
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == error_access_denied
+    try:
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return True
+        return exit_code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _process_identity(pid: int) -> dict | None:
     """Image, command line and start time used as proof before a stop."""
     try:
         import psutil  # type: ignore
     except Exception:
+        psutil = None
+    if psutil is not None:
+        try:
+            process = psutil.Process(pid)
+            return {
+                "image": process.name(),
+                "cmdline": tuple(process.cmdline()),
+                "create_time": float(process.create_time()),
+                "cwd": str(process.cwd()),
+            }
+        except Exception:
+            pass
+    # psutil is optional at runtime.  A normal install still has to stop a
+    # service recorded by a previous launch, so the image name is the proof
+    # available there.  The state file is private to DowFlow.
+    image = _image_name(pid)
+    if not image:
         return None
-    try:
-        process = psutil.Process(pid)
-        return {
-            "image": process.name(),
-            "cmdline": tuple(process.cmdline()),
-            "create_time": float(process.create_time()),
-            "cwd": str(process.cwd()),
-        }
-    except Exception:
-        return None
+    command_line = _command_line(pid)
+    return {
+        "image": image,
+        "cmdline": (command_line,) if command_line else (),
+        "create_time": None,
+        "cwd": "",
+    }
 
 
 def _state_identity_matches(entry: dict, identity: dict | None) -> bool:
     """Never stop a recorded PID unless it is still the same process."""
-    if not identity or not identity.get("cmdline"):
+    if not identity:
         return False
     expected_image = str(entry.get("image") or "")
-    if expected_image and expected_image.casefold() != str(identity.get("image") or "").casefold():
+    actual_image = str(identity.get("image") or "")
+    if expected_image and expected_image.casefold() != actual_image.casefold():
         return False
+    if not identity.get("cmdline"):
+        # Without a command line, a shared interpreter image cannot prove
+        # identity; the unique service images can.
+        if expected_image.casefold() in _SHARED_IMAGES:
+            return False
+        return bool(expected_image and actual_image)
     expected_create = entry.get("create_time")
     if expected_create is not None and identity.get("create_time") is not None:
         try:
@@ -369,6 +457,34 @@ def _state_identity_matches(entry: dict, identity: dict | None) -> bool:
     return all(item in actual for item in tail) if tail else bool(actual)
 
 
+def _force_terminate(pid: int) -> bool:
+    """Terminate a process without waiting for taskkill."""
+    if os.name != "nt":
+        try:
+            os.kill(pid, signal.SIGKILL)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    from ctypes import wintypes
+
+    process_terminate = 0x0001
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(process_terminate, False, pid)
+    if not handle:
+        return False
+    try:
+        return bool(kernel32.TerminateProcess(handle, 1))
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _terminate(pid: int) -> bool:
     if os.name != "nt":
         try:
@@ -377,16 +493,23 @@ def _terminate(pid: int) -> bool:
         except OSError:
             return False
     try:
-        subprocess.run(
+        completed = subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             capture_output=True,
-            timeout=20,
+            timeout=5,
             check=False,
             creationflags=SUBPROCESS_CREATION_FLAGS,
         )
+    except subprocess.TimeoutExpired:
+        # taskkill itself is stuck: terminate the process directly.
+        return _force_terminate(pid)
     except (OSError, subprocess.SubprocessError):
         return False
-    return True
+    if completed.returncode == 0:
+        return True
+    if _image_name(pid) is None:
+        return True
+    return _force_terminate(pid)
 
 
 _SERVICE_PROCESS_NAMES = {
@@ -395,6 +518,7 @@ _SERVICE_PROCESS_NAMES = {
     "stremio_web": "stremio-web",
     "dowflow_extension": "dowflow-extension",
 }
+_SHARED_IMAGES = frozenset({"python.exe", "pythonw.exe", "node.exe"})
 
 
 def stop_service(name: str) -> bool:
@@ -442,32 +566,48 @@ def stop_owned_services() -> list[str]:
     return stopped
 
 
-def stop_services() -> list[str]:
+def stop_services(timeout: float | None = None) -> list[str]:
     """Stop every service DowFlow started, including a previous launch's.
 
     Only processes recorded by ``_spawn`` are touched and the image name is
     checked first, so a recycled pid can never kill an unrelated program.
+    Entries that cannot be proven or stopped stay recorded for the next try.
     """
     stopped: list[str] = []
+    deadline = time.monotonic() + timeout if timeout is not None else None
     with _STATE_LOCK:
         entries = _read_state()
-        _write_state([])
     for name, process in list(_PROCESSES.items()):
         if process.poll() is None and _terminate(process.pid):
             stopped.append(name)
         _PROCESSES.pop(name, None)
-    for entry in entries:
+    remaining: list[dict] = []
+    for index, entry in enumerate(entries):
+        if deadline is not None and time.monotonic() >= deadline:
+            remaining.extend(entries[index:])
+            break
         pid = entry["pid"]
         identity = _process_identity(pid)
+        if identity is None:
+            # Keep the record when the check failed on a live pid; drop only a
+            # process that is really gone.
+            if _pid_alive(pid):
+                remaining.append(entry)
+            continue
         if not _state_identity_matches(entry, identity):
             log.warning(
                 "[film] Refusing to stop %s (pid %s): process identity not proven",
                 entry.get("name") or "unknown",
                 pid,
             )
+            remaining.append(entry)
             continue
         if _terminate(pid):
             stopped.append(str(entry.get("name") or pid))
+        else:
+            remaining.append(entry)
+    with _STATE_LOCK:
+        _write_state(remaining)
     if stopped:
         log.info("[film] Stopped: %s", ", ".join(dict.fromkeys(stopped)))
     return list(dict.fromkeys(stopped))

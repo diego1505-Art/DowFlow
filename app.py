@@ -1372,14 +1372,19 @@ def _start_parent_watchdog() -> None:
 
     def stop(reason: str) -> None:
         log.info("Stopping the server: %s", reason)
-        # The Movies / Series services belong to this server: they must not
-        # survive a launcher that was closed with the console window.
-        try:
-            from film_service import stop_services
 
-            stop_services()
-        except Exception as exc:
-            log.warning("Movies / Series services were not stopped: %s", exc)
+        # The Movies / Series services belong to this server: they must not
+        # survive a launcher that was closed with the console window.  A
+        # service that never answers must not keep this server alive either.
+        def cleanup() -> None:
+            try:
+                from film_service import stop_services
+
+                stop_services(timeout=5.0)
+            except Exception as exc:
+                log.warning("Movies / Series services were not stopped: %s", exc)
+
+        parent_watchdog.run_cleanup_with_fallback(cleanup, timeout=5.0)
         # Skip interpreter teardown so waitress threads cannot hold the port.
         os._exit(0)
 
@@ -1430,7 +1435,7 @@ def run_server() -> None:
     try:
         from film_service import stop_services
 
-        stop_services()
+        stop_services(timeout=5.0)
     except Exception as exc:
         log.warning("Stale Movies / Series services were not cleaned: %s", exc)
     _start_parent_watchdog()
@@ -1439,7 +1444,7 @@ def run_server() -> None:
         try:
             from film_service import stop_services
 
-            stop_services()
+            stop_services(timeout=5.0)
         except Exception as exc:
             log.warning("Movies / Series services were not stopped: %s", exc)
 

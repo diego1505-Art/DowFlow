@@ -13,6 +13,7 @@ from pathlib import Path
 from parent_watchdog import (
     install_console_shutdown,
     parent_ids,
+    run_cleanup_with_fallback,
     wait_for_parent_exit,
 )
 
@@ -25,6 +26,7 @@ from .config import (
 )
 
 LOGGER = logging.getLogger("dowflow.local-server")
+_CLEANUP_TIMEOUT_SECONDS = 5.0
 
 
 def _a2wsgi_available() -> bool:
@@ -108,6 +110,15 @@ def _warm_film_engines() -> None:
 
 def _stop_owned_services(registry) -> None:
     """Stop the engines and film services this server started."""
+    # Film services can be stale processes from an earlier launch.  Stop them
+    # before the registry: a registry or manager step that blocks must not
+    # skip the only cleanup that can reach those processes.
+    try:
+        import film_service
+
+        film_service.stop_services(timeout=5.0)
+    except Exception:
+        pass
     try:
         asyncio.run(registry.shutdown())
     except Exception as exc:
@@ -138,15 +149,12 @@ def _watch_parent(registry) -> None:
         if parent is None:
             return
         LOGGER.info("Launcher %s exited; stopping local services", parent)
-        worker = threading.Thread(
-            target=_stop_owned_services,
-            args=(registry,),
-            name="dowflow-local-cleanup",
-            daemon=True,
-        )
-        worker.start()
         # Never keep the port because one engine ignored its stop request.
-        worker.join(timeout=5.0)
+        # A blocked cleanup is followed by a forced kill of this server's tree.
+        run_cleanup_with_fallback(
+            lambda: _stop_owned_services(registry),
+            timeout=_CLEANUP_TIMEOUT_SECONDS,
+        )
         os._exit(0)
 
     threading.Thread(target=watch, name="dowflow-local-watchdog", daemon=True).start()

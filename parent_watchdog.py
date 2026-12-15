@@ -9,6 +9,8 @@ runtime dependency, so the Windows path waits on the process handle directly.
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
 import threading
 import time
 
@@ -91,12 +93,70 @@ def _wait_posix(parents: list[int], poll_seconds: float) -> int | None:
                 return pid
 
 
+def force_kill_process_tree(pid: int | None = None, timeout: float = 5.0) -> bool:
+    """Kill a process and every child it started, even during a stuck cleanup.
+
+    A graceful stop can wait on a service that never answers.  The caller then
+    has to remove the whole tree before it exits, or the detached engines keep
+    their ports and their log files open.  ``taskkill /T /F`` is the Windows
+    fallback; it does not depend on the Python cleanup thread.
+    """
+    target = pid or os.getpid()
+    if os.name == "nt":
+        try:
+            completed = subprocess.run(
+                ["taskkill", "/PID", str(target), "/T", "/F"],
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return completed.returncode == 0
+    try:
+        os.killpg(os.getpgid(target), signal.SIGKILL)
+        return True
+    except OSError:
+        try:
+            os.kill(target, signal.SIGKILL)
+            return True
+        except OSError:
+            return False
+
+
+def run_cleanup_with_fallback(
+    callback,
+    timeout: float = 4.0,
+    pid: int | None = None,
+    kill_timeout: float = 5.0,
+) -> bool:
+    """Run ``callback``; if it is still blocked, kill the process tree.
+
+    Returns ``True`` when the callback finished in time.  When it did not, the
+    tree is killed and the caller must exit without waiting for the blocked
+    thread.  The fallback targets ``pid`` (the current process by default), so
+    every server and engine below it goes away too.
+    """
+    worker = threading.Thread(
+        target=callback, name="dowflow-cleanup", daemon=True
+    )
+    worker.start()
+    worker.join(timeout)
+    if not worker.is_alive():
+        return True
+    force_kill_process_tree(pid or os.getpid(), timeout=kill_timeout)
+    return False
+
+
 def install_console_shutdown(callback, timeout: float = 4.0) -> bool:
     """Run ``callback`` when the console window closes.
 
     Windows terminates a console process about five seconds after
     ``CTRL_CLOSE_EVENT``.  The callback stops the services this server owns,
     then the process exits; the timeout leaves room for the console to close.
+    A callback that blocks is followed by a forced tree kill, so a stuck
+    service cannot keep the Python server or its engines alive.
     Ctrl+C and Ctrl+Break keep their normal Python handling.
     """
     if os.name != "nt":
@@ -113,11 +173,7 @@ def install_console_shutdown(callback, timeout: float = 4.0) -> bool:
             _CTRL_SHUTDOWN_EVENT,
         }:
             return False
-        worker = threading.Thread(
-            target=callback, name="dowflow-console-cleanup", daemon=True
-        )
-        worker.start()
-        worker.join(timeout)
+        run_cleanup_with_fallback(callback, timeout)
         os._exit(0)
 
     global _console_handler

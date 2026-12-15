@@ -16,9 +16,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
+import pytest
 
 import launcher
 

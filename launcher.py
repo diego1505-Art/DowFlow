@@ -25,9 +25,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from film_tooling import child_environment, shim_command
 from build_export import newest_mtime as _newest_mtime
 from config import SUBPROCESS_CREATION_FLAGS, get_data_root
+from film_tooling import child_environment, shim_command
 
 APP_VERSION = "V16"
 GITHUB_REPOSITORY = "https://github.com/diego1505-Art/DowFlow.git"

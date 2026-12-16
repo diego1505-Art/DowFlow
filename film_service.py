@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
+from film_tooling import STREMIO_PATCH_STAMP
 from film_tooling import child_environment as _child_environment
 from film_tooling import pnpm_command as _pnpm_command
 from logger import get_logger
@@ -1136,6 +1137,40 @@ def _newest_mtime(folder: Path) -> float:
     return newest
 
 
+def _stremio_patch_sha256() -> str | None:
+    """The DowFlow patch checksum the bundle must have been built from."""
+    try:
+        data = json.loads(
+            (SOURCE_DIR / "stremio" / "UPSTREAM.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None
+    digest = str(data.get("patch_sha256") or "").strip()
+    return digest or None
+
+
+def _stremio_bundle_is_current(directory: Path) -> bool:
+    """True when the bundle exists and matches the versioned fork patch.
+
+    A pull updates ``stremio/patches`` but not the ignored checkout, so a
+    bundle built before the pull would keep serving the old player.  Without a
+    fork definition (a stripped copy) the bundle only needs to exist.
+    """
+    index = directory / "build" / "index.html"
+    if not index.is_file():
+        return False
+    expected = _stremio_patch_sha256()
+    if expected is None:
+        return True
+    try:
+        stamped = (index.parent / STREMIO_PATCH_STAMP).read_text(
+            encoding="utf-8"
+        ).strip()
+    except OSError:
+        return False
+    return stamped == expected
+
+
 def _stremio_web_bundle(directory: Path) -> Path | None:
     """The prebuilt bundle, when it exists and is not older than the sources."""
     index = directory / "build" / "index.html"
@@ -1327,7 +1362,7 @@ def ensure_runtime(notify) -> list[str]:
     # a developer's checkout keeps its own HEAD and work in progress.  A
     # checkout whose build failed used to keep its folder without a bundle,
     # and the Movies page stayed black on every later launch.
-    bundle_ready = (web_dir / "build" / "index.html").is_file()
+    bundle_ready = _stremio_bundle_is_current(web_dir)
     if fork_script.is_file() and not bundle_ready:
         checkout_missing = not (web_dir / "package.json").is_file()
         if checkout_missing or _stremio_fork_checkout_ready(web_dir):

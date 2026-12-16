@@ -130,6 +130,95 @@ async function resolveSoundCloud(
   }
 }
 
+// Time the Liner lookup gets alone before YouTube resolution starts in parallel.
+// A fast Liner answer keeps its stream; a slow API no longer adds its full
+// timeout to every track before YouTube is even tried.
+export const LINER_HEAD_START_MS = 500;
+
+function firstPlayable(
+  liner: Promise<PlaybackStream | null>,
+  youtube: Promise<PlaybackStream>,
+  cancel: () => void,
+): Promise<PlaybackStream> {
+  return new Promise((resolve, reject) => {
+    let pending = 2;
+    let settled = false;
+    let lastError: unknown = null;
+
+    const complete = (stream: PlaybackStream | null, error?: unknown) => {
+      if (settled) {
+        stream?.release?.();
+        return;
+      }
+      if (error !== undefined && error !== null) lastError = error;
+      if (stream) {
+        settled = true;
+        cancel();
+        resolve(stream);
+        return;
+      }
+      pending -= 1;
+      if (pending === 0) {
+        settled = true;
+        reject(lastError ?? new Error("No playable stream available"));
+      }
+    };
+
+    liner.then(
+      (stream) => complete(stream),
+      (error) => complete(null, error),
+    );
+    youtube.then(
+      (stream) => complete(stream),
+      (error) => complete(null, error),
+    );
+  });
+}
+
+async function resolveLinerOrYoutube(
+  track: PlayableTrack,
+  videoId: string,
+  progressive: boolean,
+  signal?: AbortSignal,
+): Promise<PlaybackStream> {
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", forwardAbort, { once: true });
+  try {
+    const linerPromise = resolveLinerStream(videoId, controller.signal);
+    // A late Liner rejection after YouTube won must not become unhandled.
+    linerPromise.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const early = await Promise.race([
+      linerPromise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), LINER_HEAD_START_MS);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+    if (early) {
+      log("cyan", "playback", `resolved liner audio (r2) for "${track.title}"`);
+      return fromLinerStream(early, track);
+    }
+    if (early === null) {
+      return await resolveYoutubeAudio(videoId, progressive, controller.signal);
+    }
+    return await firstPlayable(
+      linerPromise.then((stream) =>
+        stream ? fromLinerStream(stream, track) : null,
+      ),
+      resolveYoutubeAudio(videoId, progressive, controller.signal),
+      () => controller.abort(),
+    );
+  } finally {
+    signal?.removeEventListener("abort", forwardAbort);
+  }
+}
+
 async function resolveYoutubeTrack(
   track: PlayableTrack,
   rowVideoId: string,
@@ -146,12 +235,7 @@ async function resolveYoutubeTrack(
       `album row ${rowVideoId} is a ${track.audioVariant}, playing the song ${songId}`,
     );
   const videoId = songId ?? rowVideoId;
-  const liner = await resolveLinerStream(videoId, signal);
-  if (liner) {
-    log("cyan", "playback", `resolved liner audio (r2) for "${track.title}"`);
-    return fromLinerStream(liner, track);
-  }
-  return resolveYoutubeAudio(videoId, progressive, signal);
+  return resolveLinerOrYoutube(track, videoId, progressive, signal);
 }
 
 export async function resolvePlaybackStream(

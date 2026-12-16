@@ -355,7 +355,7 @@ function createWindow() {
   // the custom window controls replace the native traffic lights
   if (process.platform === "darwin")
     mainWindow.setWindowButtonVisibility(false);
-  mainWindow.on("focus", () => poTokenService?.warm());
+  mainWindow.on("focus", () => poTokenService?.prewarm());
 
   // sync window state changes to renderer
   const broadcastWindowState = () => {

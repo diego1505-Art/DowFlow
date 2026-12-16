@@ -767,9 +767,10 @@ export class PlayerRuntime {
       this.recoveryHoldUntilMs = null;
     }
 
-    if (this.preloadingTrackId === track.id && this.preloadingPromise) {
-      await this.preloadingPromise;
-    } else if (this.preloadingTrackId && this.preloadingTrackId !== track.id) {
+    if (this.preloadingTrackId) {
+      // Never wait for a full preload download before playing: when the user
+      // clicks the track being preloaded, resolve its stream directly; when
+      // they skip elsewhere, free the bandwidth for the requested track.
       this.preloadAbortController?.abort();
       this.preloadAbortController = null;
       this.preloadingTrackId = null;

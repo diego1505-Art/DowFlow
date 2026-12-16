@@ -101,18 +101,18 @@ function SongCard({
       return;
     }
     if (!onPlay) return;
-    if (!onDoubleClick) {
-      onPlay();
-      return;
-    }
-
     const detail = (e as React.MouseEvent<HTMLDivElement>).detail;
     if (detail >= 2) {
       if (clickTimerRef.current) {
         clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
       }
-      onDoubleClick();
+      // Without a double-click action the first click already played.
+      onDoubleClick?.();
+      return;
+    }
+    if (!onDoubleClick) {
+      onPlay();
       return;
     }
 

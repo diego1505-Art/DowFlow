@@ -515,6 +515,59 @@ class FirstLaunchStremioTests(unittest.TestCase):
                 commands,
             )
 
+    def _upstream(self, root: Path, sha: str) -> None:
+        directory = root / "stremio"
+        directory.mkdir(exist_ok=True)
+        (directory / "UPSTREAM.json").write_text(
+            json.dumps({"patch_sha256": sha}), encoding="utf-8"
+        )
+
+    def test_a_bundle_from_an_older_patch_is_rebuilt(self) -> None:
+        """A pull updates the patch; the ignored bundle must follow it."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self._upstream(root, "new-patch")
+            web = root / "films" / "stremio-web"
+            (web / "build").mkdir(parents=True)
+            (web / "package.json").write_text("{}", encoding="utf-8")
+            (web / "build" / "index.html").write_text("", encoding="utf-8")
+            (web / "build" / ".dowflow-patch-sha256").write_text(
+                "old-patch\n", encoding="utf-8"
+            )
+            commands: list[list[str]] = []
+
+            with mock.patch.object(
+                film_service, "_stremio_fork_checkout_ready", return_value=True
+            ):
+                problems = self._runtime(root, commands)
+
+            self.assertEqual(problems, [])
+            self.assertTrue(
+                any("build_stremio_fork.py" in " ".join(command) for command in commands),
+                commands,
+            )
+
+    def test_a_bundle_with_the_current_patch_stamp_is_not_rebuilt(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self._upstream(root, "new-patch")
+            web = root / "films" / "stremio-web"
+            (web / "build").mkdir(parents=True)
+            (web / "package.json").write_text("{}", encoding="utf-8")
+            (web / "build" / "index.html").write_text("", encoding="utf-8")
+            (web / "build" / ".dowflow-patch-sha256").write_text(
+                "new-patch\n", encoding="utf-8"
+            )
+            commands: list[list[str]] = []
+
+            problems = self._runtime(root, commands)
+
+            self.assertEqual(problems, [])
+            self.assertFalse(
+                any("build_stremio_fork.py" in " ".join(command) for command in commands),
+                commands,
+            )
+
     def test_a_foreign_checkout_is_not_moved_to_the_fork(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

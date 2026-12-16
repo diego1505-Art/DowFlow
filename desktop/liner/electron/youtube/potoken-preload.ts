@@ -1,5 +1,5 @@
 import { ipcRenderer } from "electron";
-import { mintWebPoToken } from "./web-minter";
+import { mintWebPoToken, warmWebPoMinter } from "./web-minter";
 import { getTvSession } from "./tv-session";
 import { solveN } from "./n-solver";
 
@@ -14,6 +14,7 @@ function runMethod(
   payload: Record<string, unknown>,
 ): Promise<unknown> {
   if (method === "mint") return mintWebPoToken(String(payload.identifier));
+  if (method === "warm") return warmWebPoMinter();
   if (method === "tv-session") return getTvSession();
   if (method === "solve-n")
     return solveN(

@@ -5043,7 +5043,7 @@ index fc71bcf..2504cc9 100644
          flex: none;
          align-self: center;
 diff --git a/src/routes/Details/Streams/Streams.tsx b/src/routes/Details/Streams/Streams.tsx
-index 85a4f20..ac7da45 100644
+index 85a4f20..9b1a2e1 100644
 --- a/src/routes/Details/Streams/Streams.tsx
 +++ b/src/routes/Details/Streams/Streams.tsx
 @@ -24,22 +24,47 @@ type Props = {
@@ -5096,7 +5096,7 @@ index 85a4f20..ac7da45 100644
      const effectiveSelectedAddon = groups.some(({ addon }) => addon.transportUrl === selectedAddon) ? selectedAddon : ALL_ADDONS_KEY;
  
      const showInstallAddons = !profile || profile.auth === null || (profile.auth?.user?.isNewUser === true && !video?.upcoming);
-@@ -63,12 +88,50 @@ const Streams = ({ streams, video, type, canMarkWatched, title, onBack, onEpisod
+@@ -63,12 +88,53 @@ const Streams = ({ streams, video, type, canMarkWatched, title, onBack, onEpisod
          ];
      }, [groups, total, t]);
  
@@ -5116,9 +5116,8 @@ index 85a4f20..ac7da45 100644
 +        });
 +        const seen = new Set<string>();
 +        return groups
-+            .map(({ addon, streams }) => ({
-+                addon,
-+                streams: streams
++            .map(({ addon, streams }) => {
++                const kept = streams
 +                    .filter((stream) => {
 +                        const key = streamKey(stream);
 +                        if (key === null) {
@@ -5133,8 +5132,12 @@ index 85a4f20..ac7da45 100644
 +                    .map((stream) => {
 +                        const key = streamKey(stream);
 +                        return key !== null && lastUsedKeys.has(key) && stream.lastUsed !== true ? { ...stream, lastUsed: true } : stream;
-+                    })
-+            }))
++                    });
++                // DowFlow: an addon whose every row repeats a torrent an earlier
++                // addon already listed lost its whole group here. That looks
++                // exactly like an addon that does not work, so one row stays.
++                return { addon, streams: kept.length > 0 ? kept : streams.slice(0, 1) };
++            })
 +            .filter(({ streams }) => streams.length > 0);
 +    }, [groups]);
 +
@@ -5149,7 +5152,7 @@ index 85a4f20..ac7da45 100644
  
      const groupsRef = useRef<HTMLDivElement>(null);
      const hasLastUsed = visibleGroups.some(({ streams }) => streams.some((stream) => stream.lastUsed === true));
-@@ -170,29 +233,42 @@ const Streams = ({ streams, video, type, canMarkWatched, title, onBack, onEpisod
+@@ -170,29 +236,42 @@ const Streams = ({ streams, video, type, canMarkWatched, title, onBack, onEpisod
                              :
                              <div ref={groupsRef} className={styles['groups']}>
                                  {
@@ -7376,7 +7379,7 @@ index e2a87da..c555d16 100644
  
  module.exports = OptionsMenu;
 diff --git a/src/routes/Player/Player.js b/src/routes/Player/Player.js
-index 99d2c8f..e61b623 100644
+index 99d2c8f..9a771d4 100644
 --- a/src/routes/Player/Player.js
 +++ b/src/routes/Player/Player.js
 @@ -35,6 +35,7 @@ const { default: useKeyboardSeek } = require('./useKeyboardSeek');
@@ -7641,7 +7644,65 @@ index 99d2c8f..e61b623 100644
  
      React.useEffect(() => {
          !seeking && timeChanged(video.state.time, video.state.duration, video.state.manifest?.name);
-@@ -1010,7 +1149,10 @@ const Player = () => {
+@@ -780,6 +919,57 @@ const Player = () => {
+     const statisticsMenuAvailable = streamingServer?.statistics?.type !== 'Err'
+         && typeof selectedStream?.infoHash === 'string';
+ 
++    // DowFlow: the ⋯ menu can save the film itself. The torrent streams carry no
++    // download deep link, so the URL is built from the streaming server, which
++    // serves the whole file with an attachment header when asked to download.
++    const downloadUrl = React.useMemo(() => {
++        const stream = player.selected?.stream;
++        if (!stream) {
++            return null;
++        }
++
++        if (stream.deepLinks?.externalPlayer?.download) {
++            return stream.deepLinks.externalPlayer.download;
++        }
++
++        if (typeof stream.infoHash === 'string' && stream.infoHash.length > 0) {
++            const fileIdx = typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1;
++            const base = typeof streamingServerUrl === 'string' && streamingServerUrl.length > 0 ?
++                streamingServerUrl.replace(/\/+$/, '')
++                :
++                'http://127.0.0.1:11470';
++            return `${base}/${stream.infoHash}/${fileIdx}?download=1`;
++        }
++
++        if (typeof stream.url === 'string' && /^https?:/i.test(stream.url)) {
++            return stream.url;
++        }
++
++        return null;
++    }, [player.selected, streamingServerUrl]);
++
++    const onDownloadVideo = React.useCallback((url) => {
++        // In the DowFlow window the page is embedded: DowFlow starts its own
++        // download (WebView2 downloads are disabled by pywebview). Opened in a
++        // browser, the same URL is simply saved by the browser.
++        try {
++            if (window.self === window.top) {
++                const link = document.createElement('a');
++                link.href = url;
++                link.download = '';
++                document.body.appendChild(link);
++                link.click();
++                link.remove();
++                return;
++            }
++
++            window.parent.postMessage({ type: 'dowflow:download', url }, '*');
++        } catch (error) {
++            // eslint-disable-next-line no-console
++            console.error('Download video failed', error);
++        }
++    }, []);
++
+     const finishDetailsHold = React.useCallback(() => {
+         const hold = detailsHold.current;
+         if (hold === null) return null;
+@@ -1010,7 +1200,10 @@ const Player = () => {
                          className={classnames(styles['layer'], styles['error-layer'])}
                          stream={video.state.stream}
                          {...error}
@@ -7653,6 +7714,27 @@ index 99d2c8f..e61b623 100644
                      />
                      :
                      null
+@@ -1037,6 +1230,8 @@ const Player = () => {
+                     playbackDevices={playbackDevices}
+                     extraSubtitlesTracks={extraSubtitleTracks}
+                     selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
++                    downloadUrl={downloadUrl}
++                    onDownload={onDownloadVideo}
+                 />
+             </ContextMenu>
+             <HorizontalNavBar
+@@ -1166,8 +1361,10 @@ const Player = () => {
+                     className={classnames(styles['layer'], styles['menu-layer'])}
+                     stream={player.selected?.stream}
+                     playbackDevices={playbackDevices}
+-                    extraSubtitlesTracks={extraSubtitleTracks}
++                    extraSubtitlesTracks={extraSubtitlesTracks}
+                     selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
++                    downloadUrl={downloadUrl}
++                    onDownload={onDownloadVideo}
+                 />
+             </Transition>
+         </div>
 diff --git a/src/routes/Player/SideDrawer/SideDrawer.less b/src/routes/Player/SideDrawer/SideDrawer.less
 index 1a923c6..03e5225 100644
 --- a/src/routes/Player/SideDrawer/SideDrawer.less

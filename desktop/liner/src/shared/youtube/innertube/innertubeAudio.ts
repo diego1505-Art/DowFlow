@@ -112,27 +112,49 @@ export async function resolveDirectAudioStream(
   const failures: string[] = [];
   let profilesTried = 0;
   let profilesRefused = 0;
-  if (!options.profiles && Date.now() >= webRemixRetryAt) {
-    const stream = await resolveViaWebRemix(videoId, options, failures);
-    if (stream) return stream;
-  } else if (!options.profiles) {
+  const profiles = options.profiles ?? PLAYBACK_PROFILES;
+  const resolveProfiles = async (): Promise<ResolvedAudioStream | null> => {
+    for (const profile of orderedProfiles(profiles)) {
+      profilesTried += 1;
+      try {
+        const stream = await resolveWithProfile(videoId, profile, options);
+        lastWorkingProfile = profile;
+        return stream;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        if (isStreamRefused(error)) profilesRefused += 1;
+        failures.push(
+          `${profile.clientName}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return null;
+  };
+  const webRemixAvailable = !options.profiles && Date.now() >= webRemixRetryAt;
+  if (!options.profiles && !webRemixAvailable) {
     failures.push(`WEB_REMIX paused: ${lastWebRemixError}`);
   }
-  for (const profile of orderedProfiles(
-    options.profiles ?? PLAYBACK_PROFILES,
-  )) {
-    profilesTried += 1;
-    try {
-      const stream = await resolveWithProfile(videoId, profile, options);
-      lastWorkingProfile = profile;
-      return stream;
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      if (isStreamRefused(error)) profilesRefused += 1;
-      failures.push(
-        `${profile.clientName}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+
+  if (webRemixAvailable && lastWorkingProfile) {
+    // WEB_REMIX already failed on this network and an app profile works:
+    // try that profile first instead of paying for WEB_REMIX again.
+    const stream = await resolveProfiles();
+    if (stream) return stream;
+    const webStream = await resolveViaWebRemix(videoId, options, failures);
+    if (webStream) {
+      lastWorkingProfile = null;
+      return webStream;
     }
+  } else {
+    if (webRemixAvailable) {
+      const stream = await resolveViaWebRemix(videoId, options, failures);
+      if (stream) {
+        lastWorkingProfile = null;
+        return stream;
+      }
+    }
+    const stream = await resolveProfiles();
+    if (stream) return stream;
   }
   if (profilesTried > 0 && profilesRefused === profilesTried)
     throw new InnertubeError(

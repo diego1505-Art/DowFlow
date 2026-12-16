@@ -62,3 +62,15 @@ export async function mintWebPoToken(
     throw error;
   }
 }
+
+// Build the BotGuard minter before the first play so minting a token for the
+// first clicked track no longer pays for the challenge and interpreter.
+export async function warmWebPoMinter(): Promise<{ expiresAt: number }> {
+  try {
+    const { expiresAt } = await webMinter.get();
+    return { expiresAt };
+  } catch (error) {
+    webMinter.reset();
+    throw error;
+  }
+}

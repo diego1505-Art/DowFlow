@@ -265,11 +265,11 @@ describe("resolveDirectAudioStream", () => {
     expect(Number(probeRange?.split("-")[0])).toBeGreaterThan(1_048_576);
   });
 
-  it("retries WEB_REMIX with a fresh token, falls back to the app profiles, and only pauses it after repeated failures", async () => {
+  it("retries WEB_REMIX once, then starts with the working app profile instead of retrying WEB_REMIX", async () => {
     webRemix.resolve.mockRejectedValue(
       new Error("Sign in to confirm you're not a bot"),
     );
-    mockPlayerApi([playerResponse([opus])]);
+    const fetchSpy = mockPlayerApi([playerResponse([opus])]);
 
     await expect(
       resolveDirectAudioStream("dQw4w9WgXcQ"),
@@ -277,11 +277,32 @@ describe("resolveDirectAudioStream", () => {
     expect(webRemix.resolve).toHaveBeenCalledTimes(2);
     expect(webRemix.reset).toHaveBeenCalledTimes(2);
 
+    webRemix.resolve.mockClear();
+    fetchSpy.mockClear();
     await resolveDirectAudioStream("dQw4w9WgXcQ");
     await resolveDirectAudioStream("dQw4w9WgXcQ");
+    expect(webRemix.resolve).not.toHaveBeenCalled();
+    const calls = playerCalls(fetchSpy);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(
+      JSON.parse(String(calls[0][1]?.body)).context.client.clientName,
+    ).toBe("TVHTML5");
+  });
+
+  it("pauses WEB_REMIX after repeated failures when no app profile works either", async () => {
+    webRemix.resolve.mockRejectedValue(new Error("Sign in to confirm"));
+    mockPlayerApi([playerResponse([], "UNPLAYABLE")]);
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(resolveDirectAudioStream("dQw4w9WgXcQ")).rejects.toThrow(
+        /^Direct audio resolution failed/,
+      );
+    }
     expect(webRemix.resolve).toHaveBeenCalledTimes(6);
 
-    await resolveDirectAudioStream("dQw4w9WgXcQ");
+    await expect(resolveDirectAudioStream("dQw4w9WgXcQ")).rejects.toThrow(
+      /^Direct audio resolution failed/,
+    );
     expect(webRemix.resolve).toHaveBeenCalledTimes(6);
   });
 

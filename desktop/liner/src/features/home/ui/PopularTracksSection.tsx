@@ -114,7 +114,12 @@ function TrackCard({
         clearTimeout(clickTimerRef.current);
         clickTimerRef.current = null;
       }
-      handleDoubleClick();
+      // Without the add-to-queue double click, the first click already played.
+      if (trackDoubleClickBehavior === "queue") handleDoubleClick();
+      return;
+    }
+    if (trackDoubleClickBehavior !== "queue") {
+      handlePlay();
       return;
     }
 

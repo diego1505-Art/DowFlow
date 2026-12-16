@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResult } from "@/shared/contracts";
 import type { Track } from "@/shared/types";
 
@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   resolveDirectAudioStream: vi.fn(),
   searchRaw: vi.fn(),
   resolveSoundCloudStream: vi.fn(),
+  resolveLinerStream: vi.fn(),
 }));
 
 vi.mock("@/shared/youtube", async (importOriginal) => {
@@ -23,7 +24,13 @@ vi.mock("@/shared/media/soundcloud", async (importOriginal) => {
   return { ...actual, resolveSoundCloudStream: mocks.resolveSoundCloudStream };
 });
 
-import { resolvePlaybackStream } from "./streamResolver";
+vi.mock("@/shared/media/liner/linerPlayback", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/shared/media/liner/linerPlayback")>();
+  return { ...actual, resolveLinerStream: mocks.resolveLinerStream };
+});
+
+import { LINER_HEAD_START_MS, resolvePlaybackStream } from "./streamResolver";
 import { clearYoutubeStandInCache } from "./youtubeStandIn";
 import { clearExactSongVersions } from "./exactSongVersion";
 
@@ -60,11 +67,17 @@ function searchTrack(
   };
 }
 
+beforeEach(() => {
+  mocks.resolveLinerStream.mockResolvedValue(null);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   mocks.resolveDirectAudioStream.mockReset();
   mocks.searchRaw.mockReset();
   mocks.resolveSoundCloudStream.mockReset();
+  mocks.resolveLinerStream.mockReset();
   clearYoutubeStandInCache();
 });
 
@@ -89,6 +102,60 @@ describe("resolvePlaybackStream for youtube ids", () => {
     await expect(resolvePlaybackStream(track("dQw4w9WgXcQ"))).rejects.toThrow(
       "LOGIN_REQUIRED",
     );
+  });
+});
+
+describe("resolvePlaybackStream with the Liner lookup", () => {
+  const linerStream = {
+    url: "https://r2.example/audio.webm",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+    mimeType: "audio/webm",
+    size: 3_000_000,
+  };
+
+  it("uses a fast Liner stream without resolving YouTube", async () => {
+    mocks.resolveLinerStream.mockResolvedValue(linerStream);
+
+    const stream = await resolvePlaybackStream(track("dQw4w9WgXcQ"));
+
+    expect(stream).toMatchObject({ url: linerStream.url, source: "r2" });
+    expect(mocks.resolveDirectAudioStream).not.toHaveBeenCalled();
+  });
+
+  it("starts YouTube when the Liner lookup outlives the head start", async () => {
+    vi.useFakeTimers();
+    let resolveLiner!: (value: typeof linerStream) => void;
+    mocks.resolveLinerStream.mockReturnValue(
+      new Promise((resolve) => {
+        resolveLiner = resolve;
+      }),
+    );
+    mocks.resolveDirectAudioStream.mockResolvedValue(directStream);
+
+    const resolving = resolvePlaybackStream(track("dQw4w9WgXcQ"));
+    await Promise.resolve();
+    expect(mocks.resolveDirectAudioStream).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(LINER_HEAD_START_MS);
+
+    await expect(resolving).resolves.toMatchObject({ url: directStream.url });
+    resolveLiner(linerStream);
+  });
+
+  it("still takes a late Liner stream when YouTube fails", async () => {
+    vi.useFakeTimers();
+    let resolveLiner!: (value: typeof linerStream) => void;
+    mocks.resolveLinerStream.mockReturnValue(
+      new Promise((resolve) => {
+        resolveLiner = resolve;
+      }),
+    );
+    mocks.resolveDirectAudioStream.mockRejectedValue(new Error("YouTube down"));
+
+    const resolving = resolvePlaybackStream(track("dQw4w9WgXcQ"));
+    await vi.advanceTimersByTimeAsync(LINER_HEAD_START_MS);
+    resolveLiner(linerStream);
+
+    await expect(resolving).resolves.toMatchObject({ source: "r2" });
   });
 });
 
@@ -131,7 +198,7 @@ describe("resolvePlaybackStream for album rows that are not the song", () => {
     });
 
     expect(mocks.resolveDirectAudioStream).toHaveBeenCalledWith("Fb3j_yuFh1s", {
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -152,7 +219,7 @@ describe("resolvePlaybackStream for album rows that are not the song", () => {
     });
 
     expect(mocks.resolveDirectAudioStream).toHaveBeenCalledWith("jvDZEoEdjzo", {
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     });
   });
 

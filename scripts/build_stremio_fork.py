@@ -16,6 +16,8 @@ import json
 import shutil
 import subprocess
 import sys
+import time
+import zipfile
 from pathlib import Path
 from typing import TextIO
 
@@ -26,7 +28,11 @@ UPSTREAM_FILE = PROJECT_ROOT / "stremio" / "UPSTREAM.json"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from film_tooling import child_environment, pnpm_command  # noqa: E402
+from film_tooling import (  # noqa: E402
+    STREMIO_PATCH_STAMP,
+    child_environment,
+    pnpm_command,
+)
 
 
 def upstream() -> dict:
@@ -168,7 +174,60 @@ def ensure_checkout(data: dict, *, allow_clone: bool) -> None:
             )
 
 
-def apply_patch(data: dict) -> None:
+def backup_local_changes() -> Path | None:
+    """Save the modified and untracked files before resetting the checkout."""
+    status = git(FORK_DIR, "status", "--porcelain")
+    if status.returncode != 0:
+        return None
+    paths: list[str] = []
+    for line in status.stdout.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        path = path.strip('"')
+        if path:
+            paths.append(path)
+    if not paths:
+        return None
+    backup_dir = PROJECT_ROOT / "logs"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup = backup_dir / f"stremio-fork-changes-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    with zipfile.ZipFile(backup, "w", zipfile.ZIP_DEFLATED) as archive:
+        for relative in paths:
+            source = FORK_DIR / relative
+            if source.is_file():
+                archive.write(source, relative)
+    return backup
+
+
+def reset_fork_checkout(commit: str) -> None:
+    """Return a generated fork checkout to its clean pinned state.
+
+    A pull updates the versioned patch but leaves ``films/stremio-web`` with
+    the previous one applied.  The directory is generated from the patch, so
+    resetting it is the only way to apply the new patch on top of the pinned
+    commit.  Ignored folders (node_modules, build) are kept.
+    """
+    backup = backup_local_changes()
+    if backup is not None:
+        print(f"Backed up the previous checkout changes to {backup}")
+    reset = git(FORK_DIR, "reset", "--hard", commit)
+    if reset.returncode != 0:
+        raise SystemExit(
+            f"Could not reset {FORK_DIR} to the pinned commit: "
+            f"{reset.stderr.strip() or reset.stdout.strip()}"
+        )
+    cleaned = git(FORK_DIR, "clean", "-fd")
+    if cleaned.returncode != 0:
+        raise SystemExit(
+            f"Could not clean {FORK_DIR} before applying the patch: "
+            f"{cleaned.stderr.strip() or cleaned.stdout.strip()}"
+        )
+
+
+def apply_patch(data: dict, *, repair: bool = True) -> None:
     patch = patch_path(data)
     applied = run(
         ["git", "apply", "--reverse", "--check", str(patch)],
@@ -179,10 +238,26 @@ def apply_patch(data: dict) -> None:
         print("The DowFlow patch is already applied.")
         return
     check = run(["git", "apply", "--check", str(patch)], FORK_DIR, capture=True)
+    if check.returncode != 0 and repair:
+        head = git(FORK_DIR, "rev-parse", "HEAD")
+        if head.returncode == 0 and head.stdout.strip() == data["commit"]:
+            print(
+                "The DowFlow patch changed; resetting the generated fork "
+                "checkout and applying the new patch."
+            )
+            reset_fork_checkout(data["commit"])
+            check = run(
+                ["git", "apply", "--check", str(patch)], FORK_DIR, capture=True
+            )
     if check.returncode != 0:
+        hint = (
+            ""
+            if repair
+            else " The checkout still carries an older patch; run the script without --check to regenerate it."
+        )
         raise SystemExit(
             "The DowFlow patch does not apply to this checkout:\n"
-            f"{check.stderr.strip() or check.stdout.strip()}"
+            f"{check.stderr.strip() or check.stdout.strip()}{hint}"
         )
     run(["git", "apply", str(patch)], FORK_DIR)
     print("Applied stremio/patches/0001-dowflow-web-fork.patch.")
@@ -218,6 +293,13 @@ def build() -> None:
     print(f"Stremio bundle ready: {index.parent}")
 
 
+def write_build_stamp(data: dict) -> Path:
+    """Record which patch produced the bundle, so DowFlow rebuilds old ones."""
+    stamp = FORK_DIR / "build" / STREMIO_PATCH_STAMP
+    stamp.write_text(data["patch_sha256"].strip() + "\n", encoding="utf-8")
+    return stamp
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -230,11 +312,12 @@ def main() -> int:
     data = upstream()
     patch_path(data)
     ensure_checkout(data, allow_clone=not args.check)
-    apply_patch(data)
+    apply_patch(data, repair=not args.check)
     if args.check:
         print(f"Fork definition verified: {data['commit'][:7]} + DowFlow patch.")
         return 0
     build()
+    write_build_stamp(data)
     return 0
 
 

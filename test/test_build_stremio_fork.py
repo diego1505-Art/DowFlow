@@ -158,3 +158,77 @@ def test_a_machine_without_pnpm_says_so(monkeypatch, tmp_path) -> None:
 
     with pytest.raises(SystemExit, match="pnpm is required"):
         module.package_manager()
+
+
+def test_a_checkout_with_an_old_patch_is_reset_and_reapplied(monkeypatch, tmp_path) -> None:
+    module = _script()
+    fork = tmp_path / "films" / "stremio-web"
+    patch = tmp_path / "patch.diff"
+    monkeypatch.setattr(module, "FORK_DIR", fork)
+    monkeypatch.setattr(module, "patch_path", lambda data: patch)
+    commands: list[list[str]] = []
+
+    def fake_run(command, cwd, capture=False):
+        commands.append(command)
+        if command[:3] == ["git", "apply", "--reverse"]:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="conflict")
+        if command[:3] == ["git", "apply", "--check"]:
+            reset_done = any(c[:2] == ["git", "reset"] for c in commands)
+            return subprocess.CompletedProcess(
+                command,
+                0 if reset_done else 1,
+                stdout="",
+                stderr="" if reset_done else "conflict",
+            )
+        if command[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(command, 0, stdout="abc1234\n", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(module, "run", fake_run)
+
+    module.apply_patch({"commit": "abc1234", "patch_sha256": "sha"})
+
+    joined = [" ".join(command) for command in commands]
+    assert "git reset --hard abc1234" in joined, joined
+    assert "git clean -fd" in joined, joined
+    assert joined.index("git reset --hard abc1234") < joined.index(f"git apply {patch}"), joined
+    assert joined[-1] == f"git apply {patch}", joined
+
+
+def test_check_refuses_an_old_patch_without_touching_the_checkout(
+    monkeypatch, tmp_path
+) -> None:
+    module = _script()
+    fork = tmp_path / "films" / "stremio-web"
+    patch = tmp_path / "patch.diff"
+    monkeypatch.setattr(module, "FORK_DIR", fork)
+    monkeypatch.setattr(module, "patch_path", lambda data: patch)
+    commands: list[list[str]] = []
+
+    def fake_run(command, cwd, capture=False):
+        commands.append(command)
+        if command[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(command, 0, stdout="abc1234\n", stderr="")
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="conflict")
+
+    monkeypatch.setattr(module, "run", fake_run)
+
+    with pytest.raises(SystemExit, match="older patch"):
+        module.apply_patch({"commit": "abc1234", "patch_sha256": "sha"}, repair=False)
+
+    joined = [" ".join(command) for command in commands]
+    assert not any(command.startswith("git reset") for command in joined), joined
+    assert not any(command.startswith("git clean") for command in joined), joined
+    assert f"git apply {patch}" not in joined, joined
+
+
+def test_the_build_stamp_records_the_patch_checksum(monkeypatch, tmp_path) -> None:
+    module = _script()
+    fork = tmp_path / "films" / "stremio-web"
+    (fork / "build").mkdir(parents=True)
+    monkeypatch.setattr(module, "FORK_DIR", fork)
+
+    stamp = module.write_build_stamp({"patch_sha256": "abc123"})
+
+    assert stamp.name == ".dowflow-patch-sha256"
+    assert stamp.read_text(encoding="utf-8").strip() == "abc123"

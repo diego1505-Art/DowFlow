@@ -136,6 +136,24 @@ describe("PoTokenService", () => {
     expect(live()).toHaveLength(1);
   });
 
+  it("builds the minter before the first play when prewarmed", async () => {
+    const service = new PoTokenService("/preload.cjs");
+    let method = "";
+    service.prewarm();
+    await vi.advanceTimersByTimeAsync(0);
+    const win = live()[0]!;
+    expect(win).toBeDefined();
+    answer(win, (requested) => {
+      method = requested;
+      return { expiresAt: Date.now() + 60 * 60_000 };
+    });
+    electron.ipcOn.get("potoken:ready")?.({ sender: win.webContents });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(method).toBe("warm");
+    expect(live()).toHaveLength(1);
+  });
+
   it("only asks the worker for n values it has not solved yet", async () => {
     const service = new PoTokenService("/preload.cjs");
     const asked: string[][] = [];

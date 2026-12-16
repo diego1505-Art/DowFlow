@@ -9,7 +9,7 @@ const IDLE_SHUTDOWN_MS = 5 * 60_000;
 const MINT_CACHE_LIMIT = 256;
 const N_CACHE_LIMIT = 1024;
 
-export type WorkerMethod = "mint" | "tv-session" | "solve-n";
+export type WorkerMethod = "mint" | "warm" | "tv-session" | "solve-n";
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
@@ -161,6 +161,15 @@ export class PoTokenService {
     void this.start()
       .then(() => this.scheduleIdleShutdown())
       .catch(() => {});
+  }
+
+  prewarm(): void {
+    if (this.window && !this.window.isDestroyed()) {
+      this.scheduleIdleShutdown();
+      return;
+    }
+    this.cancelIdleShutdown();
+    void this.request("warm", {}).catch(() => this.scheduleIdleShutdown());
   }
 
   setPlaybackActive(active: boolean): void {

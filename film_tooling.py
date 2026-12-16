@@ -19,6 +19,8 @@ from pathlib import Path
 
 # Extensions a Windows command needs; anything missing is added to the child.
 REQUIRED_EXTENSIONS = (".COM", ".BAT", ".CMD")
+# Written into the Stremio bundle by the build script, read by film_service.
+STREMIO_PATCH_STAMP = ".dowflow-patch-sha256"
 
 
 def child_environment() -> dict[str, str]:

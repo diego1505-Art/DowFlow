@@ -294,6 +294,54 @@ describe("PlayerRuntime audio caching", () => {
     expect(usePlayerStore.getState().status).toBe("playing");
   });
 
+  it("starts a clicked track without waiting for its in-flight preload download", async () => {
+    const sessionSpy = mocks.resolvePlaybackStream.mockResolvedValue(urlStream);
+    let releasePreload!: (response: Response) => void;
+    const preloadDownload = new Promise<Response>((resolve) => {
+      releasePreload = resolve;
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(() => preloadDownload)
+      .mockResolvedValue(
+        new Response(
+          new Uint8Array([
+            0x1a, 0x45, 0xdf, 0xa3, 9, 10, 11, 12, 0, 0, 0, 0, 0, 0, 0, 0,
+          ]),
+          {
+            status: 206,
+            headers: { "content-type": "audio/webm" },
+          },
+        ),
+      );
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+
+    const nextTrack: Track = {
+      ...track,
+      id: "next-track-preloading",
+      title: "Next Track Preloading",
+    };
+    const preloading = playerRuntime!.preloadTrack(nextTrack);
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    await playerRuntime!.loadAndPlay(nextTrack);
+
+    expect(usePlayerStore.getState().status).toBe("playing");
+    expect(sessionSpy).toHaveBeenCalledTimes(2);
+    await vi.waitFor(async () => {
+      const storedAudio = await linerDb.getAudio(nextTrack.id);
+      expect(storedAudio?.byteSize).toBe(16);
+    });
+
+    releasePreload(
+      new Response(new Uint8Array([1]), {
+        status: 206,
+        headers: { "content-type": "audio/webm" },
+      }),
+    );
+    await preloading;
+  });
+
   it("evicts corrupt 0-byte audio blob from cache and fetches fresh stream", async () => {
     const playSpy = vi
       .spyOn(HTMLMediaElement.prototype, "play")

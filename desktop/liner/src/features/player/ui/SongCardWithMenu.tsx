@@ -173,7 +173,9 @@ function SongCardWithMenu({
       coverUrl={coverUrl}
       className={className}
       onPlay={onPlay}
-      onDoubleClick={handleDoubleClick}
+      onDoubleClick={
+        trackDoubleClickBehavior === "queue" ? handleDoubleClick : undefined
+      }
       duration={duration}
       releaseDate={releaseDate}
       explicit={explicit}

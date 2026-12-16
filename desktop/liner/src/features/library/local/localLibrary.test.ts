@@ -82,4 +82,68 @@ describe("local playlists", () => {
     playlists.deleteLocalPlaylist(created.id);
     expect(playlists.getLocalPlaylists()).toHaveLength(0);
   });
+
+  it("imports a shared playlist as a local playlist in one save", async () => {
+    const playlists = await import("./playlists");
+    const imported = playlists.importLocalPlaylist({
+      title: "  Shared mix  ",
+      description: "From a JSON file",
+      tracks: [track("a", "Song A"), track("b", "Song B")],
+    });
+
+    expect(playlists.isLocalPlaylistId(imported.id)).toBe(true);
+    expect(imported.title).toBe("Shared mix");
+    expect(imported.description).toBe("From a JSON file");
+    expect(imported.tracks.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(
+      imported.tracks.every((item) =>
+        item.playlistItemId?.startsWith("local-item:"),
+      ),
+    ).toBe(true);
+
+    const second = playlists.importLocalPlaylist({
+      title: "Shared mix",
+      tracks: [track("a", "Song A")],
+    });
+    expect(second.id).not.toBe(imported.id);
+
+    vi.resetModules();
+    const reloaded = await import("./playlists");
+    expect(reloaded.getLocalPlaylist(second.id)?.tracks[0].id).toBe("a");
+    expect(
+      reloaded.getLocalPlaylistSummaries().map((item) => item.title),
+    ).toContain("Shared mix");
+  });
+
+  it("imports the pending track in the same save", async () => {
+    const playlists = await import("./playlists");
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const imported = playlists.importLocalPlaylist({
+      title: "Shared mix",
+      tracks: [track("a", "Song A")],
+      pendingTrack: track("b", "Song B"),
+    });
+
+    expect(imported.tracks.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    setItem.mockRestore();
+  });
+
+  it("does not claim success when storage is full", async () => {
+    const playlists = await import("./playlists");
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+
+    expect(() =>
+      playlists.importLocalPlaylist({
+        title: "Too big",
+        tracks: [track("a", "Song A")],
+      }),
+    ).toThrow(/Could not save/);
+    expect(playlists.getLocalPlaylists()).toHaveLength(0);
+    setItem.mockRestore();
+  });
 });

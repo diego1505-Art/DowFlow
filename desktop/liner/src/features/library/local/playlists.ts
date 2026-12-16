@@ -103,19 +103,24 @@ let playlists: LocalPlaylist[] = read();
 let summariesCache = summaries(playlists);
 const listeners = new Set<() => void>();
 
-function update(next: LocalPlaylist[]): void {
+function update(next: LocalPlaylist[]): boolean {
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Keep the previous state when storage is full or unavailable so the
+      // interface does not claim that a playlist was saved when it was not.
+      return false;
+    }
+  }
   playlists = next;
   summariesCache = summaries(playlists);
   if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(playlists));
-    } catch {
-      // Keep the in-memory playlists when storage is unavailable.
-    }
     window.dispatchEvent(new Event(CHANGE_EVENT));
     window.dispatchEvent(new Event("library:changed"));
   }
   listeners.forEach((listener) => listener());
+  return true;
 }
 
 /** Stable until a local playlist changes. */
@@ -284,4 +289,50 @@ export function fillMissingDurations(
 export function deleteLocalPlaylist(id: string): void {
   if (!playlists.some((playlist) => playlist.id === id)) return;
   update(playlists.filter((playlist) => playlist.id !== id));
+}
+
+/**
+ * Recreate an imported JSON playlist on this device. All tracks get fresh
+ * item ids so they behave like tracks added by hand and the update is saved
+ * once, even for a large shared playlist.
+ */
+export function importLocalPlaylist(input: {
+  title: string;
+  description?: string;
+  tracks: readonly Track[];
+  pendingTrack?: Track;
+}): LocalPlaylist {
+  const now = new Date().toISOString();
+  const title = input.title.trim().slice(0, 200) || "Playlist";
+  const description = input.description?.trim().slice(0, 2000) || undefined;
+  const sourceTracks = input.pendingTrack
+    ? [...input.tracks, input.pendingTrack]
+    : input.tracks;
+  const tracks: Track[] = sourceTracks
+    .filter((track) => Boolean(track?.id && track?.title))
+    .map((track) => ({
+      ...track,
+      artists: track.artists ?? "",
+      coverUrl: track.coverUrl ?? "",
+      durationMs:
+        Number.isFinite(track.durationMs) && track.durationMs > 0
+          ? Math.round(track.durationMs)
+          : 0,
+      playCount: 0,
+      playlistItemId: newId(LOCAL_ITEM_PREFIX),
+      addedAt: now,
+    }));
+  const playlist: LocalPlaylist = {
+    id: newId(LOCAL_PLAYLIST_PREFIX),
+    title,
+    ...(description ? { description } : {}),
+    createdAt: now,
+    updatedAt: now,
+    revision: 1,
+    tracks,
+  };
+  if (!update([playlist, ...playlists])) {
+    throw new Error("Could not save the playlist on this device.");
+  }
+  return playlist;
 }

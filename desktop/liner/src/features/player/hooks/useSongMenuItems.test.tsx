@@ -9,6 +9,14 @@ import type { DropdownMenuItem } from "@/shared/ui/DropdownMenu";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+const { sharePlaylistByIdMock } = vi.hoisted(() => ({
+  sharePlaylistByIdMock: vi.fn(),
+}));
+
+vi.mock("@/features/library/hooks/usePlaylistShare", () => ({
+  sharePlaylistById: sharePlaylistByIdMock,
+}));
+
 vi.mock("@/features/library", () => ({
   usePlaylistsList: () => ({ data: { playlists: [] } }),
   useToggleTrackLike: () => vi.fn(),
@@ -35,7 +43,10 @@ vi.mock("@/languages", () => ({
         "common.remove_from_playlist": "Remove from playlist",
         "common.add_to_library": "Add to library",
         "common.share": "Share",
+        "common.share_playlist": "Share playlist",
         "common.link_copied": "Link copied",
+        "common.json_file_created": "JSON file created",
+        "common.json_export_failed": "Could not create the JSON file",
       };
       return dict[key] || key;
     },
@@ -55,6 +66,11 @@ describe("useSongMenuItems", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     vi.clearAllMocks();
+    sharePlaylistByIdMock.mockReset();
+    sharePlaylistByIdMock.mockResolvedValue({
+      status: "saved",
+      fileName: "Road trip.json",
+    });
     Object.assign(navigator, {
       clipboard: {
         writeText: vi.fn().mockResolvedValue(undefined),
@@ -107,7 +123,7 @@ describe("useSongMenuItems", () => {
     });
   });
 
-  it("includes share item when inside a playlist with remove-from-playlist option", () => {
+  it("includes share item when inside a playlist with remove-from-playlist option", async () => {
     const getResult = renderHookHelper({
       id: "track-456",
       title: "SANGRE !",
@@ -115,11 +131,13 @@ describe("useSongMenuItems", () => {
       coverUrl: "https://covers.tryliner.fun/test2.jpg",
       playlistId: "playlist-1",
       playlistItemId: "item-1",
+      playlistTitle: "Road trip",
     });
 
     const items = getResult();
     const ids = items.map((i) => i.id);
     expect(ids).toContain("share");
+    expect(ids).toContain("share-playlist");
     expect(ids).toContain("remove-from-playlist");
 
     const shareItem = items.find((item) => item.id === "share");
@@ -130,6 +148,45 @@ describe("useSongMenuItems", () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
       "https://link.tryliner.fun/track?id=track-456",
     );
+
+    const sharePlaylistItem = items.find(
+      (item) => item.id === "share-playlist",
+    );
+    expect(sharePlaylistItem?.label).toBe("Share playlist");
+    await act(async () => {
+      sharePlaylistItem?.onClick?.();
+    });
+    expect(sharePlaylistByIdMock).toHaveBeenCalledWith(
+      "playlist-1",
+      "Road trip",
+    );
+    expect(showToast).toHaveBeenCalledWith("JSON file created", "checkmark", {
+      description: "Road trip.json",
+    });
+  });
+
+  it("exports a playlist as a JSON file from the share item", async () => {
+    const getResult = renderHookHelper({
+      id: "local-playlist:pl-1",
+      title: "Road trip",
+      artists: "Me",
+      coverUrl: "",
+      searchType: "playlist",
+    });
+
+    const shareItem = getResult().find((item) => item.id === "share");
+    await act(async () => {
+      shareItem?.onClick?.();
+    });
+
+    expect(sharePlaylistByIdMock).toHaveBeenCalledWith(
+      "local-playlist:pl-1",
+      "Road trip",
+    );
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith("JSON file created", "checkmark", {
+      description: "Road trip.json",
+    });
   });
 
   it("includes share item for non-track entities (e.g. album)", () => {

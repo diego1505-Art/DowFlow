@@ -23,6 +23,7 @@ import {
 import { useTranslation } from "@/languages";
 import { showToast } from "@/shared/ui";
 import { buildShareUrl } from "@/shared/utils/share";
+import { sharePlaylistById } from "@/features/library/hooks/usePlaylistShare";
 import { toVideoId } from "@/shared/youtube";
 import { findYoutubeStandIn } from "../engine/youtubeStandIn";
 import { isLocalTrackId } from "@/shared/media/local";
@@ -182,8 +183,31 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
     t,
   ]);
 
+  const sharePlaylist = useCallback(
+    async (playlistIdToShare: string, playlistTitleToShare?: string) => {
+      const result = await sharePlaylistById(
+        playlistIdToShare,
+        playlistTitleToShare,
+      );
+      if (result.status === "saved") {
+        showToast(t("common.json_file_created"), "checkmark", {
+          description: result.fileName,
+        });
+      } else if (result.status === "error") {
+        showToast(t("common.json_export_failed"), "error", {
+          description: result.error,
+        });
+      }
+    },
+    [t],
+  );
+
   const handleShare = useCallback(() => {
     if (!id) return;
+    if (searchType === "playlist") {
+      void sharePlaylist(id, title);
+      return;
+    }
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       const type =
         (searchType as "track" | "album" | "artist" | "playlist") || "track";
@@ -192,7 +216,7 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
         description: artists ? `${title} — ${artists}` : title,
       });
     }
-  }, [id, searchType, title, artists, t]);
+  }, [id, searchType, title, artists, t, sharePlaylist]);
 
   const downloading = download?.status === "running";
   const downloaded = download?.status === "success";
@@ -281,6 +305,15 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
             progress: downloading ? downloadPercent : undefined,
             keepOpen: true,
             onClick: () => void handleDownload(),
+          },
+          {
+            id: "share-playlist",
+            label: t("common.share_playlist"),
+            icon: <ShareForwardLine size={15} />,
+            onClick: () => {
+              if (!playlistId) return;
+              void sharePlaylist(playlistId, playlistTitle);
+            },
           },
           {
             id: "share",
@@ -469,6 +502,7 @@ export function useSongMenuItems(ctx: SongMenuContext): DropdownMenuItem[] {
     handleLike,
     handleDownload,
     handleShare,
+    sharePlaylist,
     playlistsData,
     t,
   ]);

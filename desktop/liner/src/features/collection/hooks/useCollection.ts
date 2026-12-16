@@ -19,7 +19,7 @@ export interface CollectionPageData {
 
 const COLLECTION_STALE_MS = 5 * 60 * 1000;
 
-async function loadCollection(
+export async function fetchCollectionData(
   type: string,
   id: string,
 ): Promise<CollectionPageData> {
@@ -129,7 +129,7 @@ export function prefetchCollection(type: string, id: string): void {
   const cacheKey = `collection:${type}:${id}`;
   if (queryCache.get(cacheKey)) return;
   void queryCache
-    .fetchWithSwr(cacheKey, () => loadCollection(type, id), {
+    .fetchWithSwr(cacheKey, () => fetchCollectionData(type, id), {
       staleTimeMs: COLLECTION_STALE_MS,
     })
     .catch(() => undefined);
@@ -174,7 +174,7 @@ export function useCollection(type: string | null, id: string | null) {
     );
 
     void queryCache
-      .fetchWithSwr(cacheKey, () => loadCollection(type, id), {
+      .fetchWithSwr(cacheKey, () => fetchCollectionData(type, id), {
         staleTimeMs: COLLECTION_STALE_MS,
       })
       .then(({ data: result }) => {

@@ -41,7 +41,6 @@ import {
 } from "@mingcute/react";
 import { AnimatePresence, motion } from "framer-motion";
 import { LuPencil, LuTrash2, LuText, LuShuffle } from "react-icons/lu";
-import { buildShareUrl } from "@/shared/utils/share";
 import Button from "@/shared/ui/Button";
 import DropdownMenu from "@/shared/ui/DropdownMenu";
 import SongCardWithMenu from "@/features/player/ui/SongCardWithMenu";
@@ -54,6 +53,7 @@ import {
   useReorderPlaylistTracks,
   useTrackDurations,
   reloadLikedTracks,
+  usePlaylistShare,
 } from "../hooks";
 import { statusOf } from "@/features/connectivity";
 import { useListReorder } from "@/shared/hooks";
@@ -382,6 +382,7 @@ function LibraryPlaylistContent() {
   }, [sortedTracks, viewData, decodedId]);
 
   const { toast } = useToast();
+  const sharePlaylist = usePlaylistShare();
   const [addedToQueue, setAddedToQueue] = useState(false);
 
   const handleAddToQueue = useCallback(() => {
@@ -400,17 +401,18 @@ function LibraryPlaylistContent() {
     return () => clearTimeout(timer);
   }, [sortedTracks, viewData, toast, t]);
 
-  const handleShare = useCallback(() => {
-    if (typeof navigator !== "undefined" && navigator.clipboard && decodedId) {
-      navigator.clipboard.writeText(buildShareUrl("playlist", decodedId));
-      if (!isLocalPlaylistId(decodedId)) {
-        void api.updatePlaylist(decodedId, { isPublic: true }).catch(() => {});
-      }
-      toast(t("common.link_copied"), "checkmark", {
-        description: viewData?.title || undefined,
-      });
-    }
-  }, [decodedId, viewData?.title, toast, t]);
+  const handleShare = useCallback(async () => {
+    if (!decodedId || !viewData) return;
+    const tracks = currentTracks.map((track) => ({
+      ...track,
+      durationMs: track.durationMs || trackDurations(track.id) || 0,
+    }));
+    await sharePlaylist({
+      title: viewData.title,
+      description: viewData.bio || undefined,
+      tracks,
+    });
+  }, [currentTracks, decodedId, sharePlaylist, trackDurations, viewData]);
 
   const handleReorderCommit = useCallback(
     (fromIndex: number, toIndex: number, movingTrack: Track) => {

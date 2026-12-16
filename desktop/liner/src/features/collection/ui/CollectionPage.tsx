@@ -42,7 +42,7 @@ import {
 import { usePageBackdrop } from "@/shared/lib";
 import type { Track } from "@/shared/types";
 import { useTranslation } from "@/languages";
-import { useModalStore } from "@/features/library";
+import { useModalStore, usePlaylistShare } from "@/features/library";
 import { buildShareUrl } from "@/shared/utils/share";
 import { useExternalItems } from "@/features/library/hooks";
 import { useCollection } from "../hooks/useCollection";
@@ -189,6 +189,7 @@ function CollectionContent() {
   }, [search.matches, data, sortedTracks, playbackContext]);
 
   const { toast } = useToast();
+  const sharePlaylist = usePlaylistShare();
   const [addedToQueue, setAddedToQueue] = useState(false);
 
   const handlePlayAll = () => {
@@ -241,8 +242,18 @@ function CollectionContent() {
     }
   };
 
-  const handleShare = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard && decodedId) {
+  const handleShare = async () => {
+    if (!decodedId) return;
+    if (entityType === "playlist") {
+      if (!data) return;
+      await sharePlaylist({
+        title: data.title,
+        description: data.description,
+        tracks: data.tracks,
+      });
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard.writeText(buildShareUrl(entityType, decodedId));
       toast(t("common.link_copied"), "checkmark", {
         description: data?.title || undefined,

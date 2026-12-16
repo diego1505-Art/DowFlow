@@ -15,7 +15,18 @@ import type {
 import { useTranslation } from "@/languages";
 import { useModalStore } from "../store/modalStore";
 import { LuTrash2 } from "react-icons/lu";
-import { More2Fill, PlaylistFill, AddLine, Search3Fill } from "@mingcute/react";
+import {
+  More2Fill,
+  PlaylistFill,
+  AddLine,
+  Search3Fill,
+  ShareForwardLine,
+} from "@mingcute/react";
+import { useToast } from "@/shared/ui";
+import {
+  sharePlaylistById,
+  notifyPlaylistShareResult,
+} from "../hooks/usePlaylistShare";
 
 interface LibraryGridProps {
   items: LibraryItemViewModel[];
@@ -97,6 +108,7 @@ export function LibraryGridSkeleton({
 
 function useItemMenuItems(item: LibraryItemViewModel): DropdownMenuItem[] {
   const { t } = useTranslation();
+  const { toast } = useToast();
   return useMemo(() => {
     if (item.source) return [];
     const entityType =
@@ -106,6 +118,20 @@ function useItemMenuItems(item: LibraryItemViewModel): DropdownMenuItem[] {
           ? "album"
           : "playlist";
     return [
+      ...(item.kind === "playlist"
+        ? [
+            {
+              id: "share-playlist",
+              label: t("common.share"),
+              icon: <ShareForwardLine size={15} />,
+              onClick: () => {
+                void sharePlaylistById(item.id, item.title).then((result) =>
+                  notifyPlaylistShareResult(result, t, toast),
+                );
+              },
+            },
+          ]
+        : []),
       {
         id: "remove-from-library",
         label: t("common.remove_from_library"),
@@ -136,6 +162,7 @@ function useItemMenuItems(item: LibraryItemViewModel): DropdownMenuItem[] {
     item.isOwned,
     item.source,
     item.href,
+    toast,
     t,
   ]);
 }

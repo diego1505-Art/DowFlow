@@ -3,9 +3,20 @@ import type { CSSProperties } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import TextInput from "@/shared/ui/TextInput";
 import Tooltip from "@/shared/ui/Tooltip";
-import { CheckLine, InformationLine, LinkLine } from "@mingcute/react";
+import {
+  CheckLine,
+  FileLine,
+  InformationLine,
+  LinkLine,
+} from "@mingcute/react";
 import { useAddPlaylistTracks, useCreatePlaylist } from "../../hooks";
 import { notifyLibraryChanged } from "../../hooks/usePlaylists";
+import { importLocalPlaylist } from "../../local/playlists";
+import {
+  parsePlaylistFile,
+  PlaylistFileError,
+} from "@/shared/utils/playlistFile";
+import { pickPlaylistJsonFile } from "@/shared/utils/playlistShare";
 import Dialog from "@/shared/ui/Dialog";
 import {
   useToast,
@@ -190,14 +201,89 @@ export default function CreatePlaylistModal() {
     }
   }
 
+  function jsonImportErrorMessage(err: unknown): string {
+    if (err instanceof PlaylistFileError) {
+      if (err.code === "invalid_json") return t("common.json_invalid_file");
+      if (err.code === "invalid_track") return t("common.json_invalid_track");
+      return t("common.json_unsupported_file");
+    }
+    return t("common.json_import_failed");
+  }
+
+  async function finishJsonImport(content: string) {
+    const parsed = parsePlaylistFile(content, t("common.imported_playlist"));
+    const pending = pendingTrack
+      ? {
+          id: pendingTrack.id,
+          title: pendingTrack.title,
+          artists: pendingTrack.artists,
+          coverUrl: pendingTrack.coverUrl,
+          durationMs: pendingTrack.durationMs ?? 0,
+          playCount: 0,
+        }
+      : undefined;
+    const playlist = importLocalPlaylist({
+      title: parsed.title,
+      description: parsed.description,
+      tracks: parsed.tracks,
+      pendingTrack: pending,
+    });
+    if (pendingTrack) {
+      toast(t("common.added_to_playlist"), "checkmark", {
+        description: playlist.title,
+      });
+    } else {
+      toast(
+        t("common.playlist_imported", {
+          name: playlist.title,
+          count: parsed.tracks.length,
+        }),
+        "checkmark",
+      );
+    }
+    close();
+  }
+
+  async function runJsonImport(load: () => Promise<string | null>) {
+    if (importing) return;
+    setImportError("");
+    setImporting(true);
+    try {
+      const content = await load();
+      if (content === null) return;
+      await finishJsonImport(content);
+    } catch (err: unknown) {
+      setImportError(jsonImportErrorMessage(err));
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function handleImportFile() {
+    await runJsonImport(async () => {
+      const picked = await pickPlaylistJsonFile();
+      if (picked.status === "cancelled") return null;
+      if (picked.status === "error") {
+        throw new Error(picked.error || "import failed");
+      }
+      return picked.content;
+    });
+  }
+
   async function handleImport(overrideUrl?: string) {
     if (importing) return;
-    let target = (overrideUrl ?? importUrl).trim();
-    if (!target) {
+    const rawTarget = (overrideUrl ?? importUrl).trim();
+    if (!rawTarget) {
       setImportError(t("common.paste_link_first"));
       return;
     }
 
+    if (rawTarget.startsWith("{")) {
+      await runJsonImport(async () => rawTarget);
+      return;
+    }
+
+    let target = rawTarget;
     if (!target.startsWith("http://") && !target.startsWith("https://")) {
       target = `https://${target}`;
     }
@@ -426,6 +512,15 @@ export default function CreatePlaylistModal() {
                       )
                     }
                   />
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => void handleImportFile()}
+                    className="flex h-[42px] w-full items-center justify-center gap-[8px] rounded-item border-none bg-fill px-[14px] text-body font-[500] text-text-primary transition-colors duration-150 cursor-pointer hover:bg-fill-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FileLine size={16} />
+                    <span>{t("common.import_json_file")}</span>
+                  </button>
                   {importError && (
                     <span className="text-caption text-accent-primary">
                       {importError}

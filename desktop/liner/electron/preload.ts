@@ -24,6 +24,10 @@ import type {
   SavedTrackRecord,
   SavedTracksPartUsage,
 } from "./saved-tracks/types";
+import type {
+  PlaylistPickJsonResult,
+  PlaylistSaveJsonResult,
+} from "./playlist-files";
 
 export interface DiscordStatus {
   connected: boolean;
@@ -279,6 +283,11 @@ export interface LinerElectronApi {
     state: SavedLyricsState,
     lyrics?: unknown,
   ) => Promise<boolean>;
+  playlistSaveJson: (payload: {
+    suggestedName: string;
+    content: string;
+  }) => Promise<PlaylistSaveJsonResult>;
+  playlistPickJson: () => Promise<PlaylistPickJsonResult>;
   pathForFile: (file: File) => string;
 }
 
@@ -591,6 +600,9 @@ const api: LinerElectronApi = {
     ipcRenderer.invoke("saved-tracks:lyrics-get", trackId),
   savedTracksSetLyrics: (trackId, state, lyrics) =>
     ipcRenderer.invoke("saved-tracks:lyrics-set", trackId, state, lyrics),
+  playlistSaveJson: (payload) =>
+    ipcRenderer.invoke("playlist:save-json", payload),
+  playlistPickJson: () => ipcRenderer.invoke("playlist:pick-json"),
   pathForFile: (file) => webUtils.getPathForFile(file),
 };
 

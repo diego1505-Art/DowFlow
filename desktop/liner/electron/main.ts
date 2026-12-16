@@ -94,6 +94,7 @@ import {
   createSavedTrackLibrary,
   setupSavedTracks,
 } from "./saved-tracks/ipc.js";
+import { setupPlaylistFiles } from "./playlist-files.js";
 import { setupNetProbe } from "./netprobe/ipc.js";
 import {
   installNetSimulation,
@@ -631,6 +632,7 @@ if (!gotTheLock) {
     const savedTracks = createSavedTrackLibrary();
     setupLocalTracks(savedTracks);
     setupSavedTracks(savedTracks);
+    setupPlaylistFiles();
     installNetSimulation(session.defaultSession);
     setupNetProbe();
     touchBarManager = new TouchBarManager(

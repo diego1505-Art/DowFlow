@@ -19,6 +19,11 @@ export { useYoutubeLibraryItems } from "./useYoutubeLibraryItems";
 export { useIsTrackLiked } from "./useIsTrackLiked";
 export { useTrackDurations } from "./useTrackDurations";
 export {
+  usePlaylistShare,
+  sharePlaylistById,
+  notifyPlaylistShareResult,
+} from "./usePlaylistShare";
+export {
   useAddPlaylistTracks,
   useRemovePlaylistTracks,
   useReorderPlaylistTracks,

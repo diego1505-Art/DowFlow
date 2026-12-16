@@ -4,7 +4,6 @@ import WindowControls, {
   WINDOW_CONTROLS_LAYOUT_ID,
   WINDOW_CONTROLS_MORPH,
 } from "@/features/navigation/ui/WindowControls";
-import { QuitMusicButton } from "@/features/navigation/ui/QuitMusicButton";
 import { cn } from "@/shared/lib";
 import { HEADER_HEIGHT } from "@/shared/lib/layout";
 import { HistoryNavIsland } from "./HistoryNavIsland";
@@ -30,12 +29,6 @@ export const Header = forwardRef<HTMLElement, HeaderProps>(function Header(
         className,
       )}
     >
-      <div
-        data-no-window-drag
-        className="flex items-center gap-[8px] ml-[6px] mr-auto shrink-0"
-      >
-        <QuitMusicButton />
-      </div>
       <div className="flex items-center gap-[8px] mr-[6px] shrink-0">
         <HistoryNavIsland />
         <motion.div

@@ -264,12 +264,30 @@
         // local server. The menu stays open in both cases.
         const musicEntry = document.querySelector("[data-open-music]");
         const musicStatus = document.getElementById("musicLaunchStatus");
+        let musicStatusTimer = 0;
 
         function setMusicStatus(message, isError) {
             if (!musicStatus) return;
+            if (musicStatusTimer) {
+                window.clearTimeout(musicStatusTimer);
+                musicStatusTimer = 0;
+            }
             musicStatus.textContent = message;
             musicStatus.hidden = !message;
             musicStatus.classList.toggle("error", Boolean(isError));
+        }
+
+        // The launch call returns while the Music window is still appearing.
+        // Update the page once it succeeds instead of leaving "starting…" on
+        // screen forever, then clear the reminder when the menu is focused
+        // again after Music closes.
+        function announceMusicOpened() {
+            setMusicStatus("DowFlow Music is open.");
+            if (!musicStatus) return;
+            musicStatusTimer = window.setTimeout(() => {
+                musicStatusTimer = 0;
+                if (!musicStatus.classList.contains("error")) setMusicStatus("");
+            }, 5000);
         }
 
         async function openMusicApp() {
@@ -282,7 +300,7 @@
                     if (result && result.success === false) {
                         throw new Error(result.error || "Unable to start DowFlow Music.");
                     }
-                    setMusicStatus("DowFlow Music is starting…");
+                    announceMusicOpened();
                     return;
                 }
                 const response = await fetch("/api/music/open", { method: "POST" });
@@ -290,13 +308,19 @@
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "Unable to start DowFlow Music.");
                 }
-                setMusicStatus("DowFlow Music is starting…");
+                announceMusicOpened();
             } catch (error) {
                 setMusicStatus(error.message || "Unable to start DowFlow Music.", true);
             } finally {
                 musicEntry?.classList.remove("busy");
             }
         }
+
+        window.addEventListener("focus", () => {
+            if (!musicStatus || musicStatus.classList.contains("error")) return;
+            if (musicEntry?.classList.contains("busy")) return;
+            setMusicStatus("");
+        });
 
         musicEntry?.addEventListener("click", (event) => {
             event.preventDefault();

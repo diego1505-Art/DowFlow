@@ -219,9 +219,13 @@ describe("AppFrame Music shell", () => {
     expect(
       container.querySelector('[data-testid="liner-header"]'),
     ).not.toBeNull();
+    const sidebar = container.querySelector('[data-testid="liner-sidebar"]');
+    const header = container.querySelector('[data-testid="liner-header"]');
+    expect(sidebar).not.toBeNull();
     expect(
-      container.querySelector('[data-testid="liner-sidebar"]'),
+      sidebar?.querySelector('[data-testid="quit-music"] img'),
     ).not.toBeNull();
+    expect(header?.querySelector('[data-testid="quit-music"]')).toBeNull();
     expect(
       container.querySelector('[data-testid="liner-mini-player"]'),
     ).not.toBeNull();

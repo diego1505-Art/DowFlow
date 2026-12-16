@@ -1,10 +1,10 @@
-import { LeftLine } from "@mingcute/react";
+import logo from "@/assets/logo.svg";
 import { useTranslation } from "@/languages";
 import { useWindowAnimationStore } from "@/shared/ui";
 
 /**
- * Music is its own desktop window. Closing it is the way back to the DowFlow
- * menu that opened it: no embedded DowFlow page and no second window.
+ * Music is its own desktop window. The DowFlow mark at the top of the sidebar
+ * closes it and returns to the DowFlow menu, like the Stremio menu tab.
  */
 export function QuitMusicButton() {
   const { t } = useTranslation();
@@ -26,10 +26,16 @@ export function QuitMusicButton() {
       aria-label={label}
       title={label}
       onClick={closeMusic}
-      className="inline-flex cursor-pointer items-center gap-[6px] rounded-full border border-border-primary/40 bg-bg-panel/60 px-[10px] py-[5px] text-[11px] font-[600] text-text-primary backdrop-blur-md transition-colors hover:bg-border-alpha-14 active:scale-[0.98]"
+      className="flex items-center justify-center bg-transparent border-0 p-0 cursor-pointer active:scale-95 transition-transform duration-100"
     >
-      <LeftLine size={14} />
-      {label}
+      <img
+        src={logo}
+        alt="DowFlow Music"
+        width={30}
+        height={23}
+        className="h-[23px] w-auto object-contain select-none"
+        draggable={false}
+      />
     </button>
   );
 }

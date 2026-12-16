@@ -1535,14 +1535,8 @@ def liner_launcher_spec(
             f"--user-data-dir={profile}",
             *tail,
         ], app_dir
-    if packaged.is_file():
-        # Stale, but the only runnable build: better than refusing to open.
-        profile = liner_profile_directory(source_dir)
-        return [
-            str(packaged),
-            f"--user-data-dir={profile}",
-            *tail,
-        ], app_dir
+    # No current source build yet: let launch_music rebuild the current
+    # sources instead of silently opening a stale package.
     return None
 
 

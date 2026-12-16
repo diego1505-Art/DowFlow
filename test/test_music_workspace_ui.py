@@ -109,9 +109,10 @@ class MusicLaunchBrowserTests(unittest.TestCase):
             try:
                 page = browser.new_page()
                 page.add_init_script(
-                    "window.pywebview = { api: { open_music: async () => {"
+                    "window.pywebview = { api: { open_music: () => new Promise((resolve) => {"
                     " window.__musicOpened = (window.__musicOpened || 0) + 1;"
-                    " return { success: true }; } } };"
+                    " window.__finishMusicLaunch = () => resolve({ success: true });"
+                    " }) } };"
                 )
                 page.goto(self.base + "/")
                 page.locator('[data-menu-id="music"]').click()
@@ -119,6 +120,15 @@ class MusicLaunchBrowserTests(unittest.TestCase):
                 page.wait_for_function(
                     "() => document.querySelector('#musicLaunchStatus')"
                     ".textContent.includes('is starting')"
+                )
+                page.evaluate("window.__finishMusicLaunch()")
+                page.wait_for_function(
+                    "() => document.querySelector('#musicLaunchStatus')"
+                    ".textContent.includes('is open')"
+                )
+                page.evaluate("window.dispatchEvent(new Event('focus'))")
+                page.wait_for_function(
+                    "() => document.querySelector('#musicLaunchStatus').hidden === true"
                 )
 
                 self.assertEqual(len(page.context.pages), 1)
@@ -138,7 +148,7 @@ class MusicLaunchBrowserTests(unittest.TestCase):
                 page.locator('[data-menu-id="music"]').click()
                 page.wait_for_function(
                     "() => document.querySelector('#musicLaunchStatus')"
-                    ".textContent.includes('is starting')"
+                    ".textContent.includes('is open')"
                 )
 
                 self.assertEqual(self.state["open_calls"], 1)

@@ -1,6 +1,5 @@
 import { memo } from "react";
-import { Link } from "react-router-dom";
-import logo from "@/assets/logo.svg";
+import { QuitMusicButton } from "@/features/navigation/ui/QuitMusicButton";
 import { SidebarLibrary } from "./SidebarLibrary";
 import { SidebarNavItems } from "./SidebarNavItems";
 import { SidebarSettingsButton } from "./SidebarSettingsButton";
@@ -17,20 +16,7 @@ function Sidebar({ searchOpen, onSearchToggle }: SidebarProps) {
           library once it reaches the window bottom */}
       <div className="w-full min-h-0 flex flex-col rounded-item bg-bg-glass backdrop-blur-[20px]">
         <nav className="shrink-0 flex flex-col items-center gap-[20px] py-[16px]">
-          <Link
-            to="/"
-            title="DowFlow Music"
-            className="flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-          >
-            <img
-              src={logo}
-              alt="DowFlow Music"
-              width={30}
-              height={23}
-              className="h-[23px] w-auto object-contain select-none"
-              draggable={false}
-            />
-          </Link>
+          <QuitMusicButton />
           <SidebarNavItems
             searchOpen={searchOpen}
             onSearchToggle={onSearchToggle}

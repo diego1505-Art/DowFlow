@@ -1,7 +1,6 @@
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
 import { QuitMusicButton } from "./QuitMusicButton";
 
 (
@@ -27,21 +26,21 @@ describe("QuitMusicButton", () => {
     vi.restoreAllMocks();
   });
 
-  it("closes the Music window to return to the DowFlow menu", async () => {
+  it("closes the Music window from the DowFlow logo mark", async () => {
     const close = vi.fn().mockResolvedValue(undefined);
     (window as { linerElectron?: unknown }).linerElectron = { close };
 
     await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <QuitMusicButton />
-        </MemoryRouter>,
-      );
+      root.render(<QuitMusicButton />);
     });
 
     const button = container.querySelector('[data-testid="quit-music"]');
     expect(button).not.toBeNull();
     expect(button?.getAttribute("aria-label")).toBeTruthy();
+    expect(button?.querySelector("img")?.getAttribute("alt")).toBe(
+      "DowFlow Music",
+    );
+    expect(button?.textContent?.trim()).toBe("");
     expect(container.querySelector("a")).toBeNull();
 
     await act(async () => {
@@ -56,11 +55,7 @@ describe("QuitMusicButton", () => {
     const close = vi.spyOn(window, "close").mockImplementation(() => {});
 
     await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <QuitMusicButton />
-        </MemoryRouter>,
-      );
+      root.render(<QuitMusicButton />);
     });
 
     await act(async () => {

@@ -48,7 +48,7 @@ describe("Header", () => {
     ).not.toBeNull();
   });
 
-  it("always exposes the way back to the DowFlow menu", async () => {
+  it("keeps the back-to-menu logo out of the header", async () => {
     await act(async () => {
       mounted.root.render(
         <MemoryRouter initialEntries={["/"]}>
@@ -59,6 +59,6 @@ describe("Header", () => {
 
     expect(
       mounted.container.querySelector('[data-testid="quit-music"]'),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 });

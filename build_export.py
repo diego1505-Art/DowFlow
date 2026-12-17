@@ -97,7 +97,12 @@ _USER_DATA_ENTRIES = (
     "dowflow.db",
     "dowflow.db-wal",
     "dowflow.db-shm",
+    "dowflow-reliability.db",
+    "dowflow-sources.db",
     "config.json",
+    "film-library.json",
+    "film-ui.json",
+    "dowflow_music_index.json",
     "youtube_cookies.txt",
     "youtube.com_cookies.txt",
     "cookies.txt",
@@ -106,6 +111,8 @@ _USER_DATA_ENTRIES = (
     "browser_profile",
     "portable_data",
     "webview-data",
+    "music-profile",
+    "backups",
 )
 
 
@@ -677,6 +684,8 @@ def build_installer(
     output_dir: Path | None = None,
     progress_callback: Callable[[int, str, int | None], None] | None = None,
     liner_dir: Path | None = None,
+    install_dir: str | None = None,
+    app_id: str | None = None,
 ) -> Path:
     """Compress an already-built edition folder with Inno Setup.
 
@@ -726,13 +735,15 @@ def build_installer(
         f"/DDestDir={edition['dest']}",
         f"/DOutputBase={edition['setup']}",
         f"/DOutputDir={staging}",
-        f"/DAppId={edition['app_id']}",
+        f"/DAppId={app_id or edition['app_id']}",
         f"/DToolsDir={tools_dir}",
         f"/DIconFile={root / 'static' / 'dowflow.ico'}",
         str(root / "build" / "installer.iss"),
     ]
     if needs_media_tools:
         command.insert(-1, "/DMediaTools=1")
+    if install_dir:
+        command.insert(-1, f"/DInstallDir={install_dir}")
     if liner_dir is not None:
         command.insert(-1, f"/DLinerDir={liner_dir}")
     stop = threading.Event()
@@ -785,6 +796,8 @@ def build_executable(
     *,
     installer: bool = False,
     output_dir: Path | None = None,
+    install_dir: str | None = None,
+    app_id: str | None = None,
 ) -> Path:
     """Build the scope's one-directory app and optionally its installer.
 
@@ -942,12 +955,14 @@ def build_executable(
         liner_dir: Path | None = None
         if EDITIONS[scope].get("liner"):
             # Liner embeds the freshly built Music backend, so it has to be
-            # packaged after PyInstaller and before the installer.
+            # packaged after PyInstaller and before the installer.  The Liner
+            # app is already the installer source: passing it again as a
+            # second source would copy the same 710 MB tree twice.
             build_liner_app(
                 root,
                 progress_callback=lambda value, stage: report_progress(value, stage),
             )
-            liner_dir = liner_app_dir(root)
+            liner_dir = None
         elif EDITIONS[scope].get("bundles_music"):
             # The whole-menu setup ships the Music app too. Liner packages the
             # Music backend inside its resources, so that backend comes first.
@@ -972,6 +987,8 @@ def build_executable(
             output_dir,
             progress_callback=report_progress,
             liner_dir=liner_dir,
+            install_dir=install_dir,
+            app_id=app_id,
         )
     report_progress(100, "Complete")
     return result

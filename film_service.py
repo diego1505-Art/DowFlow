@@ -138,6 +138,25 @@ _PROCESSES: dict[str, subprocess.Popen] = {}
 # without a clean shutdown can still be cleaned up on the next start.
 _STATE_FILE = BASE_DIR / "logs" / "film-services.json"
 _STATE_LOCK = threading.Lock()
+# The Films page and the central Stremio mount can both request the stack at
+# the same time: serialize the probes and starts so Comet is spawned once.
+_STACK_START_LOCK = threading.Lock()
+_COMET_START_LOCK = threading.Lock()
+
+# Empty values of JSON-decoded settings in Comet's .env-sample crash
+# pydantic-settings before the server binds its port.
+_COMET_JSON_ENV_DEFAULTS = {
+    "DATABASE_READ_REPLICA_URLS": "[]",
+    "SCRAPER_TIMEOUT_OVERRIDES": "{}",
+    "INDEXER_MANAGER_INDEXERS": "[]",
+    "INDEXER_LANGUAGES": "[]",
+    "JACKETT_INDEXERS": "[]",
+    "PROWLARR_INDEXERS": "[]",
+    "COMETNET_BOOTSTRAP_NODES": "[]",
+    "COMETNET_MANUAL_PEERS": "[]",
+    "COMETNET_TRUSTED_POOLS": "[]",
+    "COMETNET_INGEST_POOLS": "[]",
+}
 
 
 # ── Locations ────────────────────────────────────────────────────────────────
@@ -1015,7 +1034,58 @@ def _stop_process(pid: int, timeout: float) -> bool:
     return _wait_for_exit(pid, 5.0)
 
 
+def _repair_comet_env(path: Path) -> bool:
+    """Give empty JSON settings a valid default so Comet can start.
+
+    Comet ships ``DATABASE_READ_REPLICA_URLS=''`` in its ``.env-sample``;
+    pydantic-settings decodes list and dict settings as JSON and refuses the
+    empty string, so the process died before answering.  Empty values become
+    ``[]`` or ``{}``; explicit values and comments are kept as they are.
+    """
+    try:
+        original = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    repaired: list[str] = []
+    names: list[str] = []
+    changed = False
+    for line in original.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        name, separator, rest = body.partition("=")
+        name = name.strip()
+        default = _COMET_JSON_ENV_DEFAULTS.get(name)
+        if not separator or default is None:
+            repaired.append(line)
+            continue
+        value, marker, comment = rest.partition("#")
+        if value.strip() not in {"", "''", '\"\"'}:
+            repaired.append(line)
+            continue
+        suffix = f" {marker}{comment}" if marker else ""
+        repaired.append(f"{name}={default}{suffix}{ending}")
+        names.append(name)
+        changed = True
+    if not changed:
+        return False
+    try:
+        path.write_text("".join(repaired), encoding="utf-8")
+    except OSError as error:
+        log.warning("[film] Comet .env could not be repaired: %s", error)
+        return False
+    log.info("[film] Repaired Comet .env settings: %s", ", ".join(names))
+    return True
+
+
 def _start_comet(running: bool | None = None) -> str | None:
+    # The stack, the status route and the Stremio mount can all ask for Comet
+    # at once: the probe and the spawn must be one step, or two writers open
+    # the same SQLite database.  A dedicated lock covers every caller.
+    with _COMET_START_LOCK:
+        return _start_comet_locked(running)
+
+
+def _start_comet_locked(running: bool | None = None) -> str | None:
     if running is None:
         running = responds(COMET_MANIFEST)
     if running:
@@ -1070,6 +1140,7 @@ def _start_comet(running: bool | None = None) -> str | None:
         python = directory / ".venv" / "bin" / "python"
     if not python.is_file():
         return "Comet has no Python environment yet. Run `uv sync` inside the Comet folder."
+    _repair_comet_env(directory / ".env")
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
     environment["PYTHONUNBUFFERED"] = "1"
@@ -1392,9 +1463,14 @@ def ensure_runtime(notify) -> list[str]:
         if not (comet / ".env").is_file() and (comet / ".env-sample").is_file():
             try:
                 shutil.copyfile(comet / ".env-sample", comet / ".env")
+                _repair_comet_env(comet / ".env")
                 notify("[SETUP] Created Comet's .env from .env-sample.")
             except OSError as error:
                 problems.append(f"Comet's .env could not be created: {error}")
+        elif (comet / ".env").is_file():
+            # A .env copied by an older version still carries the empty JSON
+            # list that stops Comet from starting; repair it in place.
+            _repair_comet_env(comet / ".env")
         if not (comet / ".venv").is_dir():
             uv = shutil.which("uv")
             if uv is None:
@@ -1428,29 +1504,32 @@ def ensure_service(name: str) -> str | None:
 def ensure_stack() -> list[str]:
     """Start every service of the Movies / Series app that is not up yet."""
     errors: list[str] = []
-    # A refused connection costs Windows two seconds, so the three services are
-    # probed at once here and the result is handed to each starter instead of
-    # each one waiting its turn on the same closed ports.
-    streaming_running, comet_running, extension_running, stremio_running = _probe_all()
-    starters = [
-        (_start_streaming_server, streaming_running),
-        (_start_comet, comet_running),
-    ]
-    if not _central_mode():
-        starters.extend(
-            (
-                (_start_extension, extension_running),
-                (_start_stremio_web, stremio_running),
+    # The page and the Stremio mount can both call this at launch: probe and
+    # start once, so two Comet processes are never spawned on the same port.
+    with _STACK_START_LOCK:
+        # A refused connection costs Windows two seconds, so the services are
+        # probed at once here and the result is handed to each starter instead
+        # of each one waiting its turn on the same closed ports.
+        streaming_running, comet_running, extension_running, stremio_running = _probe_all()
+        starters = [
+            (_start_streaming_server, streaming_running),
+            (_start_comet, comet_running),
+        ]
+        if not _central_mode():
+            starters.extend(
+                (
+                    (_start_extension, extension_running),
+                    (_start_stremio_web, stremio_running),
+                )
             )
-        )
-    for starter, running in starters:
-        try:
-            error = starter(running)
-        except Exception as exc:  # a missing folder or a broken checkout
-            log.error("[film] Service start failed: %s", exc, exc_info=True)
-            error = str(exc)
-        if error:
-            errors.append(error)
+        for starter, running in starters:
+            try:
+                error = starter(running)
+            except Exception as exc:  # a missing folder or a broken checkout
+                log.error("[film] Service start failed: %s", exc, exc_info=True)
+                error = str(exc)
+            if error:
+                errors.append(error)
     # Never delay the Movies window: a server that was just started may take a
     # few seconds to answer, and the tuning is only useful once it is up.
     threading.Thread(target=_apply_streaming_tuning, daemon=True).start()

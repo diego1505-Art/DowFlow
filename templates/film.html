@@ -158,7 +158,8 @@
             const origin = frameOrigin();
             if (origin && event.origin !== origin) return;
             if (event.data.type === "dowflow:menu") {
-                window.location.href = "/";
+                // A limited edition has no menu page behind it.  The Stremio
+                // Menu tab must not navigate away from the film or reload it.
                 return;
             }
             if (event.data.type === "dowflow:download") {

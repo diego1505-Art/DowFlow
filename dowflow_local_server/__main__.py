@@ -96,8 +96,17 @@ def _warm_film_engines() -> None:
     addon answer ``{"streams": []}`` and the DowFlow group silently
     disappears.  Warming the stack in the background gives the first film page
     a ready engine, and a failure is only logged.
+
+    A Video-only or Music-only setup ships no Films page: starting Comet and
+    the Streaming Server there downloads processes and writes a profile for a
+    feature the user did not install.  Only the editions that serve Films warm
+    their stack.
     """
     try:
+        from config import get_app_scope
+
+        if get_app_scope() not in {"all", "film"}:
+            return
         import film_service
 
         errors = film_service.ensure_stack()
@@ -130,12 +139,6 @@ def _stop_owned_services(registry) -> None:
         registry.manager.stop()
     except Exception as exc:
         LOGGER.warning("Engine cleanup failed: %s", exc)
-    try:
-        import film_service
-
-        film_service.stop_services()
-    except Exception:
-        pass
 
 
 def _watch_parent(registry) -> None:

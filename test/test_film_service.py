@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -184,6 +185,130 @@ class CometGuardTests(unittest.TestCase):
 
         processes.assert_not_called()
         spawn.assert_not_called()
+
+
+class CometEnvTests(unittest.TestCase):
+    """Comet must start with the .env DowFlow copies from .env-sample."""
+
+    def test_empty_json_settings_are_repaired_and_comments_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / ".env"
+            env.write_text(
+                "DATABASE_URL= # keep\n"
+                "DATABASE_READ_REPLICA_URLS='' # Optional JSON array\n"
+                "SCRAPER_TIMEOUT_OVERRIDES=\n"
+                "INDEXER_LANGUAGES=[\"fr\"] # explicit\n",
+                encoding="utf-8",
+            )
+
+            self.assertTrue(film_service._repair_comet_env(env))
+            repaired = env.read_text(encoding="utf-8")
+
+            self.assertIn("DATABASE_READ_REPLICA_URLS=[] # Optional JSON array", repaired)
+            self.assertIn("SCRAPER_TIMEOUT_OVERRIDES={}", repaired)
+            self.assertIn("DATABASE_URL= # keep", repaired)
+            self.assertIn("INDEXER_LANGUAGES=[\"fr\"] # explicit", repaired)
+            self.assertFalse(film_service._repair_comet_env(env))
+
+    def test_starting_comet_repairs_an_existing_env(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "comet"
+            (directory / ".venv" / "Scripts").mkdir(parents=True)
+            (directory / ".venv" / "Scripts" / "python.exe").write_bytes(b"exe")
+            env = directory / ".env"
+            env.write_text("DATABASE_READ_REPLICA_URLS=''\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(film_service, "comet_dir", return_value=directory),
+                mock.patch.object(film_service, "_comet_processes", return_value=[]),
+                mock.patch.object(film_service, "_spawn") as spawn,
+            ):
+                error = film_service._start_comet(running=False)
+
+            self.assertIsNone(error)
+            self.assertEqual(
+                env.read_text(encoding="utf-8").strip(),
+                "DATABASE_READ_REPLICA_URLS=[]",
+            )
+            spawn.assert_called_once()
+
+    def test_concurrent_stack_requests_start_comet_once(self) -> None:
+        calls: list[int] = []
+        started = False
+
+        def fake_start(running=False):
+            nonlocal started
+            if running:
+                return None
+            calls.append(1)
+            started = True
+            time.sleep(0.05)
+            return None
+
+        with (
+            mock.patch.object(
+                film_service,
+                "_probe_all",
+                side_effect=lambda: (False, started, False, False),
+            ),
+            mock.patch.object(film_service, "_start_streaming_server", return_value=None),
+            mock.patch.object(film_service, "_start_comet", side_effect=fake_start),
+            mock.patch.object(film_service, "_start_extension", return_value=None),
+            mock.patch.object(film_service, "_start_stremio_web", return_value=None),
+            mock.patch.object(film_service, "_central_mode", return_value=False),
+            mock.patch.object(film_service, "_apply_streaming_tuning", return_value=None),
+        ):
+            threads = [
+                threading.Thread(target=film_service.ensure_stack) for _ in range(2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(len(calls), 1)
+
+    def test_concurrent_direct_comet_starts_spawn_once(self) -> None:
+        spawn_calls: list[tuple] = []
+
+        def fake_processes(_directory: Path) -> list[int]:
+            if spawn_calls:
+                return [4242]
+            # Without a lock the second caller enters here too, before the
+            # first one has spawned, and both start Comet.
+            time.sleep(0.1)
+            return []
+
+        def fake_spawn(*args, **kwargs) -> None:
+            spawn_calls.append(args)
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "comet"
+            (directory / ".venv" / "Scripts").mkdir(parents=True)
+            (directory / ".venv" / "Scripts" / "python.exe").write_bytes(b"exe")
+            (directory / ".env").write_text("", encoding="utf-8")
+            with (
+                mock.patch.object(film_service, "comet_dir", return_value=directory),
+                mock.patch.object(
+                    film_service, "_comet_processes", side_effect=fake_processes
+                ),
+                mock.patch.object(
+                    film_service, "_wait_for_manifest", return_value=True
+                ),
+                mock.patch.object(film_service, "_spawn", side_effect=fake_spawn),
+            ):
+                threads = [
+                    threading.Thread(
+                        target=film_service._start_comet, kwargs={"running": False}
+                    )
+                    for _ in range(2)
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+
+        self.assertEqual(len(spawn_calls), 1)
 
 
 class ServiceStateTests(unittest.TestCase):
@@ -567,6 +692,27 @@ class FirstLaunchStremioTests(unittest.TestCase):
                 any("build_stremio_fork.py" in " ".join(command) for command in commands),
                 commands,
             )
+
+    def test_runtime_creates_a_usable_comet_env_from_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            comet = root / "films" / "comet"
+            (comet / ".venv").mkdir(parents=True)
+            (comet / ".env-sample").write_text(
+                "DATABASE_READ_REPLICA_URLS=''\nSCRAPER_TIMEOUT_OVERRIDES=\"\"\n",
+                encoding="utf-8",
+            )
+            commands: list[list[str]] = []
+
+            with mock.patch.object(
+                film_service, "_stremio_bundle_is_current", return_value=True
+            ):
+                problems = self._runtime(root, commands)
+
+            self.assertEqual(problems, [])
+            env_text = (comet / ".env").read_text(encoding="utf-8")
+            self.assertIn("DATABASE_READ_REPLICA_URLS=[]", env_text)
+            self.assertIn("SCRAPER_TIMEOUT_OVERRIDES={}", env_text)
 
     def test_a_foreign_checkout_is_not_moved_to_the_fork(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

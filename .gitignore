@@ -79,6 +79,9 @@ build/*
 build-output/
 build-work/
 
+# Temporary limited-distribution installers
+/dist-limitee/
+
 # DowFlow runtime update marker
 .dowflow-commit
 

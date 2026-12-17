@@ -55,9 +55,13 @@ def find_installed_data_root(executable_dir: Path | None = None) -> Path | None:
         # DowFlow install root.  An unpacked build keeps the native tools it
         # was shipped with in <edition>/data/tools; recognise that layout too
         # so build/out/DowFlow-Video runs without downloading FFmpeg again.
-        if candidate.name.casefold() == "dowflow" or (
-            data_root / "tools" / "ffmpeg.exe"
-        ).is_file():
+        # The limited setups install under DowFlow-Limitee: their marker file
+        # identifies the shared folder without a tools folder (Films, Music).
+        if (
+            candidate.name.casefold() == "dowflow"
+            or (data_root / "tools" / "ffmpeg.exe").is_file()
+            or (data_root / ".dowflow-data").is_file()
+        ):
             return data_root
     return None
 

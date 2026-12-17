@@ -189,9 +189,19 @@ def _central_mode() -> bool:
     return bool(current_app.config.get("DOWFLOW_CENTRAL_MODE"))
 
 
+def _central_serves_menu() -> bool:
+    """True when this process must render the whole menu, not one edition.
+
+    The menu edition and Liner embed the other pages, so their central server
+    keeps every category.  A Video or Films setup is downloaded on its own and
+    must open its own page instead of a menu that offers the other editions.
+    """
+    return _central_mode() and APP_SCOPE in {"all", "music"}
+
+
 def _visible_scope() -> str:
     """The categories the rendered pages may offer in this process."""
-    return "all" if _central_mode() else APP_SCOPE
+    return "all" if _central_serves_menu() else APP_SCOPE
 
 
 def _scope_allows_path(scope: str, path: str) -> bool:
@@ -234,7 +244,7 @@ def _scope_allows_path(scope: str, path: str) -> bool:
 
 @app.before_request
 def enforce_export_scope():
-    if IS_FROZEN and not _central_mode() and not _scope_allows_path(APP_SCOPE, request.path):
+    if IS_FROZEN and not _central_serves_menu() and not _scope_allows_path(APP_SCOPE, request.path):
         abort(404)
 
 
@@ -258,20 +268,23 @@ if DEBUG_MODE:
 @app.route("/")
 def index():
     """Main menu, or the direct entry point for a scoped executable."""
-    central = _central_mode()
-    if IS_FROZEN and APP_SCOPE != "all" and not central:
+    if IS_FROZEN:
         target = {
             "video": "/video",
             "film": "/film",
             "anime": "/anime",
         }.get(APP_SCOPE)
-        if target is None:
+        if target is not None:
+            # A standalone edition opens its own page, including when the
+            # unified local server hosts it.  Only the menu and Music build
+            # keep the menu (Liner embeds the other pages beside itself).
+            return redirect(target)
+        if APP_SCOPE == "music" and not _central_serves_menu():
             # The standalone Music edition is the Liner desktop app and its
             # bundled backend only exposes the API, so there is no page at
             # "/".  The central server Liner starts is different: it embeds
             # this menu, so it must render instead of redirecting forever.
             abort(404)
-        return redirect(target)
     return render_template(
         "menu.html",
         has_ffmpeg=has_ffmpeg(),

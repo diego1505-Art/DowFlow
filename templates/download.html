@@ -1785,9 +1785,6 @@
                 </div>
 
                 <div class="topbar-right">
-                    {% if app_scope is not defined or app_scope == "all" %}
-                    <a href="/" style="padding:9px 16px;border-radius:999px;text-decoration:none;font-size:0.86rem;font-weight:600;color:rgba(255,255,255,0.85);background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.12)">← Menu</a>
-                    {% endif %}
                     <div class="ffmpeg-status">
                         <span class="dot{% if has_ffmpeg %} online{% endif %}" id="ffmpegDot"></span>
                         <span id="ffmpegText">FFmpeg: {% if has_ffmpeg %}OK{% else %}not installed{% endif %}</span>
@@ -1871,7 +1868,7 @@
                     </div>
 
                     <form class="downloader-form" id="downloaderForm">
-                        <label class="field-label">Video URL</label>
+                        <label class="field-label" for="videoUrl">Video URL</label>
                         <div class="field-group">
                             <input
                                 id="videoUrl"
@@ -1897,14 +1894,14 @@
                         <div class="local-file-name" id="localFileName">No local file selected.</div>
                         <span class="download-folder-path" id="downloadFolderPath">Loading download folder...</span>
 
-                        <label class="field-label">Download type</label>
-                        <div class="download-type-selector">
+                        <span class="field-label" id="downloadTypeLabel">Download type</span>
+                        <div class="download-type-selector" role="group" aria-labelledby="downloadTypeLabel">
                             <button class="btn btn-secondary" type="button" data-type="audio">Audio</button>
                             <button class="btn btn-secondary active" type="button" data-type="video">Video</button>
                         </div>
 
                         <div class="format-selector" id="videoFormatSelector">
-                            <label class="field-label" style="font-size:0.82rem;margin-bottom:2px">Video format</label>
+                            <label class="field-label" for="videoFormatSelect" style="font-size:0.82rem;margin-bottom:2px">Video format</label>
                             <select class="format-select" id="videoFormatSelect">
                                 <option value="mp4" selected>MP4 (universal)</option>
                                 <option value="best">Auto (best available)</option>
@@ -1916,7 +1913,7 @@
                         </div>
 
                         <div class="format-selector visible" id="audioFormatSelector" style="display:none">
-                            <label class="field-label" style="font-size:0.82rem;margin-bottom:2px">Audio format</label>
+                            <label class="field-label" for="audioFormatSelect" style="font-size:0.82rem;margin-bottom:2px">Audio format</label>
                             <select class="format-select" id="audioFormatSelect">
                                 <option value="mp3" selected>MP3 (192 kbps)</option>
                                 <option value="best">Auto (best available)</option>
@@ -1953,7 +1950,7 @@
                         </div>
 
                         <div class="language-selector">
-                            <label class="field-label" style="font-size:0.82rem;margin-bottom:2px">Language (audio / subtitles)</label>
+                            <label class="field-label" for="languageSelect" style="font-size:0.82rem;margin-bottom:2px">Language (audio / subtitles)</label>
                             <select class="language-select" id="languageSelect">
                                 <option value="" selected>Auto (URL detection)</option>
                                 <optgroup label="── French ──">

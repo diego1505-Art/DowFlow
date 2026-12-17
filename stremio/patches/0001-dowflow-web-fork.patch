@@ -7727,8 +7727,7 @@ index 99d2c8f..9a771d4 100644
                      className={classnames(styles['layer'], styles['menu-layer'])}
                      stream={player.selected?.stream}
                      playbackDevices={playbackDevices}
--                    extraSubtitlesTracks={extraSubtitleTracks}
-+                    extraSubtitlesTracks={extraSubtitlesTracks}
+                     extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
 +                    downloadUrl={downloadUrl}
 +                    onDownload={onDownloadVideo}

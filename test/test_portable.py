@@ -632,6 +632,31 @@ class LocalVideoApiTests(unittest.TestCase):
         self.assertIn(b"dependencies-loading.js", portable_response.data)
         self.assertIn(b"dependencies-loading.css", portable_response.data)
 
+    def test_no_edition_shows_a_back_to_menu_button(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        self.assertNotIn("← Menu".encode(), client.get("/video").data)
+        with patch.object(app_module, "IS_FROZEN", True), patch.object(
+            app_module, "APP_SCOPE", "video"
+        ):
+            scoped = client.get("/video")
+
+        self.assertEqual(scoped.status_code, 200)
+        self.assertNotIn("← Menu".encode(), scoped.data)
+
+    def test_limited_install_root_data_is_recognised(self):
+        from config import find_installed_data_root
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "DowFlow-Limitee"
+            data = root / "data"
+            (root / "menu").mkdir(parents=True)
+            data.mkdir()
+            (data / ".dowflow-data").write_text("1", encoding="utf-8")
+
+            self.assertEqual(find_installed_data_root(root / "menu"), data)
+
     def test_menu_and_video_pages_render_portable_folder_controls(self):
         import app as app_module
 
@@ -679,6 +704,63 @@ class LocalVideoApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/video")
+
+    def test_central_scoped_edition_still_opens_its_own_page(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        try:
+            with patch.object(app_module, "IS_FROZEN", True), patch.object(
+                app_module, "APP_SCOPE", "video"
+            ):
+                app_module.app.config["DOWFLOW_CENTRAL_MODE"] = True
+                root = client.get("/", follow_redirects=False)
+                page = client.get("/video")
+                film = client.get("/film")
+        finally:
+            app_module.app.config.pop("DOWFLOW_CENTRAL_MODE", None)
+
+        self.assertEqual(root.status_code, 302)
+        self.assertEqual(root.headers["Location"], "/video")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("← Menu".encode(), page.data)
+        self.assertEqual(film.status_code, 404)
+
+    def test_central_film_edition_opens_the_film_page(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        try:
+            with patch.object(app_module, "IS_FROZEN", True), patch.object(
+                app_module, "APP_SCOPE", "film"
+            ):
+                app_module.app.config["DOWFLOW_CENTRAL_MODE"] = True
+                root = client.get("/", follow_redirects=False)
+                page = client.get("/film")
+                video = client.get("/video")
+        finally:
+            app_module.app.config.pop("DOWFLOW_CENTRAL_MODE", None)
+
+        self.assertEqual(root.status_code, 302)
+        self.assertEqual(root.headers["Location"], "/film")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(video.status_code, 404)
+
+    def test_central_music_edition_keeps_the_menu_for_liner(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        try:
+            with patch.object(app_module, "IS_FROZEN", True), patch.object(
+                app_module, "APP_SCOPE", "music"
+            ):
+                app_module.app.config["DOWFLOW_CENTRAL_MODE"] = True
+                response = client.get("/")
+        finally:
+            app_module.app.config.pop("DOWFLOW_CENTRAL_MODE", None)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"data-open-music", response.data)
 
     def test_export_name_is_safe_for_windows(self):
         self.assertEqual(build_export.sanitize_exe_name("My DowFlow.exe"), "My DowFlow")

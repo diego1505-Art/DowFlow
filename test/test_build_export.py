@@ -37,8 +37,26 @@ class UserDataIsolationTests(unittest.TestCase):
             (edition / "DowFlow.exe").write_text("exe", encoding="utf-8")
             (edition / "_internal").mkdir()
             (edition / "_internal" / "portable_data").mkdir()
-            files = ("dowflow.db", "dowflow.db-wal", "config.json", "youtube.com_cookies.txt")
-            folders = ("logs", "bin", "browser_profile", "portable_data")
+            files = (
+                "dowflow.db",
+                "dowflow.db-wal",
+                "dowflow.db-shm",
+                "dowflow-reliability.db",
+                "dowflow-sources.db",
+                "config.json",
+                "film-library.json",
+                "film-ui.json",
+                "dowflow_music_index.json",
+                "youtube.com_cookies.txt",
+            )
+            folders = (
+                "logs",
+                "bin",
+                "browser_profile",
+                "portable_data",
+                "music-profile",
+                "backups",
+            )
             for name in files:
                 (edition / name).write_text("data", encoding="utf-8")
             for name in folders:

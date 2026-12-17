@@ -34,6 +34,9 @@
 #ifndef AppId
   #define AppId "DowFlow.Menu"
 #endif
+#ifndef InstallDir
+  #define InstallDir "{localappdata}\DowFlow"
+#endif
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif
@@ -43,7 +46,7 @@ AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=DowFlow
-DefaultDirName={localappdata}\DowFlow
+DefaultDirName={#InstallDir}
 DefaultGroupName=DowFlow
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -131,6 +134,10 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+    // The limited setups use a different install root.  The marker tells the
+    // app that <install>\data is its own folder, not a fallback to an older
+    // %LOCALAPPDATA%\DowFlow\data with another user's playlists.
+    SaveStringToFile(ExpandConstant('{app}\data\.dowflow-data'), '1', False);
     if not WebView2Installed() then
     begin
       Bootstrapper := ExpandConstant('{app}\data\tools\webview2\MicrosoftEdgeWebview2Setup.exe');

@@ -655,7 +655,7 @@ class LocalVideoApiTests(unittest.TestCase):
             data.mkdir()
             (data / ".dowflow-data").write_text("1", encoding="utf-8")
 
-            self.assertEqual(find_installed_data_root(root / "menu"), data)
+            self.assertEqual(find_installed_data_root(root / "menu"), data.resolve())
 
     def test_menu_and_video_pages_render_portable_folder_controls(self):
         import app as app_module

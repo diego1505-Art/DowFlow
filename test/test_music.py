@@ -1,6 +1,10 @@
+import gc
+import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,9 +45,34 @@ class MusicCoverTests(unittest.TestCase):
         self.assertIsNone(music.fetch_cover_url("Artist", ""))
 
 
+def _cleanup_temporary_directory(temporary: tempfile.TemporaryDirectory, attempts: int = 20) -> None:
+    """Remove a test folder, retrying the short locks Windows puts on SQLite files."""
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(temporary.name)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt + 1 == attempts:
+                # A scanner can keep a just-closed database busy longer than
+                # the retry window; cleanup must not fail the test itself, but
+                # report a folder that still could not be removed.
+                temporary.cleanup()
+                if Path(temporary.name).exists():
+                    warnings.warn(
+                        f"Temporary directory could not be removed: {temporary.name}",
+                        ResourceWarning,
+                        stacklevel=2,
+                    )
+                return
+            gc.collect()
+            time.sleep(0.05)
+
+
 class MusicCoverBackfillTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.base = Path(self.temporary.name)
         self.folder = self.base / "music"
         self.folder.mkdir()
@@ -61,7 +90,7 @@ class MusicCoverBackfillTests(unittest.TestCase):
 
     def tearDown(self):
         self.music_folder.stop()
-        self.temporary.cleanup()
+        _cleanup_temporary_directory(self.temporary)
 
     @staticmethod
     def _image_get(requested):

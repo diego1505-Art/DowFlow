@@ -338,12 +338,14 @@ def _download_source_urls(folder: Path) -> dict[str, str]:
         db_path = Path(database.DB_PATH)
         if db_path.is_file():
             with closing(sqlite3.connect(str(db_path), timeout=5)) as connection:
-                rows = connection.execute(
+                query = (
                     "SELECT file_path, url FROM downloads "
                     "WHERE status = 'success' AND file_path IS NOT NULL "
                     "AND file_path <> '' AND url IS NOT NULL AND url <> '' "
                     "ORDER BY started_at DESC, id DESC"
-                ).fetchall()
+                )
+                with closing(connection.execute(query)) as cursor:
+                    rows = cursor.fetchall()
             for file_path, url in rows:
                 remember(file_path, url)
     except Exception as exc:

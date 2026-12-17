@@ -217,7 +217,10 @@ def test_blocked_registry_cleanup_still_stops_a_stale_film_service(
 
         server_main._watch_parent(Registry())
         deadline = time.time() + 5
-        while "exit" not in events and time.time() < deadline:
+        # The registry shutdown runs on the cleanup thread after the stale
+        # film service stops; the timeout can fire first on a slow runner, so
+        # wait for both events before checking them.
+        while ("exit" not in events or "registry" not in events) and time.time() < deadline:
             time.sleep(0.01)
         dummy.wait(timeout=5)
         assert dummy.poll() is not None

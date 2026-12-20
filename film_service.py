@@ -220,11 +220,31 @@ def streaming_server_dir() -> Path | None:
     pinned = SOURCE_DIR / "films" / "stremio-service"
     if (pinned / "stremio-service.exe").is_file():
         return pinned
+    # WinGet installs Stremio Service as a portable package under Packages
+    # (sometimes one folder deeper) or in Program Files; older releases used
+    # an Inno Setup installer.  The WinGet link resolves to the real folder.
+    candidates: list[Path] = []
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
-    if not local_app_data:
-        return None
-    packages = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
-    for candidate in sorted(packages.glob("Stremio.StremioService*"), reverse=True):
+    if local_app_data:
+        packages = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+        for folder in sorted(packages.glob("Stremio.StremioService*"), reverse=True):
+            candidates.append(folder)
+            candidates.extend(sorted(folder.glob("*")))
+        link = (
+            Path(local_app_data)
+            / "Microsoft"
+            / "WinGet"
+            / "Links"
+            / "stremio-service.exe"
+        )
+        if link.is_file():
+            candidates.append(link.resolve().parent)
+        candidates.append(Path(local_app_data) / "Programs" / "StremioService")
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable, "").strip()
+        if base:
+            candidates.append(Path(base) / "StremioService")
+    for candidate in candidates:
         if (candidate / "stremio-service.exe").is_file():
             return candidate
     return None
@@ -1348,11 +1368,19 @@ def _run_step(command: list[str], cwd: Path, timeout: float = 1800.0) -> tuple[b
 
 
 def _stremio_tooling_problem() -> str | None:
-    """The Node.js + pnpm requirement shared by every Stremio preparation."""
+    """The Git + Node.js + pnpm requirement shared by every Stremio preparation."""
+    if shutil.which("git") is None:
+        return (
+            "Stremio needs Git to download its sources; install Git "
+            "(winget install --id Git.Git -e) and launch again."
+        )
     if shutil.which("node") is None:
         return "Stremio needs Node.js 22 or newer; install it and launch again."
     if _pnpm_command() is None:
-        return "Stremio needs pnpm; install it (npm install -g pnpm) and launch again."
+        return (
+            "Stremio needs pnpm; install it "
+            "(winget install --id pnpm.pnpm -e or npm install -g pnpm) and launch again."
+        )
     return None
 
 
@@ -1417,7 +1445,10 @@ def ensure_runtime(notify) -> list[str]:
             continue
         git = shutil.which("git")
         if git is None:
-            problems.append(f"{label} is missing and Git is not installed.")
+            problems.append(
+                f"{label} is missing and Git is not installed. "
+                "Install Git (winget install --id Git.Git -e) and launch again."
+            )
             continue
         notify(
             f"[SETUP] Downloading {label} (first launch only, "
@@ -1474,7 +1505,10 @@ def ensure_runtime(notify) -> list[str]:
         if not (comet / ".venv").is_dir():
             uv = shutil.which("uv")
             if uv is None:
-                problems.append("Comet needs uv; install it (pip install uv) and launch again.")
+                problems.append(
+                    "Comet needs uv; install it "
+                    "(winget install --id astral-sh.uv -e or pip install uv) and launch again."
+                )
             else:
                 notify("[SETUP] Installing Comet dependencies (uv sync)...")
                 ok, detail = _run_step([uv, "sync", "--python", "3.13"], comet)

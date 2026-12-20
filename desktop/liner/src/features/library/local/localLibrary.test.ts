@@ -41,6 +41,46 @@ describe("local likes", () => {
   });
 });
 
+describe("local saved collections", () => {
+  it("keeps an album, artist or playlist across module reloads", async () => {
+    const saved = await import("./savedCollections");
+    saved.saveLocalCollection("artist", "a1", { name: "SZA", title: "SZA" });
+    saved.saveLocalCollection("album", "b1", { title: "SOS" });
+    saved.saveLocalCollection("artist", "a1", { name: "SZA", title: "SZA" });
+
+    expect(
+      saved.getLocalSavedCollections("artist").map((entry) => entry.id),
+    ).toEqual(["a1"]);
+    expect(saved.getLocalSavedCollections("playlist")).toEqual([]);
+
+    vi.resetModules();
+    const reloaded = await import("./savedCollections");
+    expect(
+      reloaded
+        .getLocalSavedCollections("album")
+        .map((entry) => entry.snapshot.title),
+    ).toEqual(["SOS"]);
+
+    reloaded.removeLocalCollection("artist", "a1");
+    expect(reloaded.getLocalSavedCollections("artist")).toEqual([]);
+  });
+
+  it("does not claim success when storage is full", async () => {
+    const saved = await import("./savedCollections");
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+
+    expect(() =>
+      saved.saveLocalCollection("artist", "a1", { name: "SZA" }),
+    ).toThrow(/Could not save/);
+    expect(saved.getLocalSavedCollections("artist")).toHaveLength(0);
+    setItem.mockRestore();
+  });
+});
+
 describe("local playlists", () => {
   it("creates a playlist and adds playable tracks", async () => {
     const playlists = await import("./playlists");

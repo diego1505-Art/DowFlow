@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -37,6 +37,14 @@ const electron = vi.hoisted(() => {
   return { ...state, module };
 });
 
+const dowflowBackend = vi.hoisted(() => ({
+  findDowflowMusicFolder: vi.fn(),
+}));
+
+vi.mock("./dowflow-backend.js", () => ({
+  findDowflowMusicFolder: dowflowBackend.findDowflowMusicFolder,
+}));
+
 vi.mock("electron", () => electron.module);
 
 import {
@@ -61,6 +69,7 @@ describe("playlist files", () => {
     vi.stubEnv("VITE_DEV_SERVER_URL", "");
     electron.handlers.clear();
     electron.getPath.mockReturnValue(os.tmpdir());
+    dowflowBackend.findDowflowMusicFolder.mockResolvedValue(null);
     tempDir = await mkdtemp(path.join(os.tmpdir(), "liner-playlist-test-"));
     setupPlaylistFiles();
   });
@@ -123,8 +132,23 @@ describe("playlist files", () => {
       filters?: unknown;
     };
     expect(options.defaultPath).toBe(
-      path.join(os.tmpdir(), "Ma playlist.json"),
+      path.join(os.tmpdir(), "dowflow-download", "Ma playlist.json"),
     );
+  });
+
+  it("offers DowFlow's download folder for the JSON export", async () => {
+    const folder = path.join(tempDir, "custom-root", "dowflow-download");
+    dowflowBackend.findDowflowMusicFolder.mockResolvedValue(folder);
+    const save = electron.handlers.get("playlist:save-json")!;
+    electron.showSaveDialog.mockResolvedValue({ canceled: true, filePath: "" });
+
+    await save(trustedEvent, { suggestedName: "mix.json", content: "{}" });
+
+    const options = electron.showSaveDialog.mock.calls[0][0] as {
+      defaultPath?: string;
+    };
+    expect(options.defaultPath).toBe(path.join(folder, "mix.json"));
+    expect((await stat(folder)).isDirectory()).toBe(true);
   });
 
   it("returns cancelled when the save dialog is closed", async () => {

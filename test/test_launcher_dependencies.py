@@ -297,6 +297,7 @@ def test_project_update_forces_dependency_refresh(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(launcher, "_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(launcher, "_restart_inside_venv", lambda root: None)
     monkeypatch.setattr(launcher, "_ensure_dependencies", fake_ensure)
+    monkeypatch.setattr(launcher, "_ensure_system_dependencies", lambda root: None)
     monkeypatch.setattr(launcher, "_ensure_film_runtime", lambda root: None)
     monkeypatch.setattr(launcher, "_start_update_log", lambda: None)
     monkeypatch.setattr(launcher, "_run_project_update", lambda root: True)

@@ -10,6 +10,10 @@ import {
   moveLocalPlaylistTrack,
   removeLocalPlaylistTrack,
 } from "../local/playlists";
+import {
+  removeLocalCollection,
+  saveLocalCollection,
+} from "../local/savedCollections";
 import { notifyLibraryChanged, evictPlaylistFromCache } from "./usePlaylists";
 import { setTrackLiked, toggleTrackLike } from "./useLikedTracks";
 
@@ -125,7 +129,7 @@ export function useDeletePlaylist() {
 
 export function useSaveExternalItem() {
   return useMutation(
-    ({
+    async ({
       type,
       id,
       snapshot,
@@ -133,12 +137,18 @@ export function useSaveExternalItem() {
       type: "album" | "artist" | "playlist";
       id: string;
       snapshot?: Record<string, unknown>;
-    }) =>
-      api.saveCollection(
+    }) => {
+      if (!getAuthSession()?.accessToken) {
+        // DowFlow has no account: the library entry stays on this device.
+        saveLocalCollection(type, id, snapshot);
+        return;
+      }
+      await api.saveCollection(
         `${type}s` as "albums" | "artists" | "playlists",
         id,
         snapshot,
-      ),
+      );
+    },
   );
 }
 
@@ -153,10 +163,15 @@ export function useRemoveExternalItem() {
       id: string;
       isOwned?: boolean;
     }) => {
+      const signedIn = Boolean(getAuthSession()?.accessToken);
       if (type === "playlist") {
         evictPlaylistFromCache(id);
         if (isLocalPlaylistId(id)) {
           deleteLocalPlaylist(id);
+          return;
+        }
+        if (!signedIn) {
+          removeLocalCollection("playlist", id);
           return;
         }
         if (isOwned === false) {
@@ -174,6 +189,10 @@ export function useRemoveExternalItem() {
           // fall back to removing from saved collections if playlist was not owned
           return api.removeCollection("playlists", id);
         }
+      }
+      if (!signedIn) {
+        removeLocalCollection(type, id);
+        return;
       }
       return api.removeCollection(`${type}s` as "albums" | "artists", id);
     },

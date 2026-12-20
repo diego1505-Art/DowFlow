@@ -60,6 +60,58 @@ class PrepareStreamingFfmpegTests(unittest.TestCase):
             self.assertEqual([item.name for item in directory.iterdir()], ["ffmpeg.exe"])
 
 
+class StreamingServerLookupTests(unittest.TestCase):
+    """The WinGet install must be found wherever it was extracted."""
+
+    def test_program_files_install_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            service = root / "StremioService"
+            service.mkdir()
+            (service / "stremio-service.exe").write_bytes(b"exe")
+            with (
+                mock.patch.object(film_service, "SOURCE_DIR", root / "app"),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "DOWFLOW_STREAMING_SERVER_DIR": "",
+                        "ProgramFiles": str(root),
+                        "ProgramFiles(x86)": str(root / "x86"),
+                        "LOCALAPPDATA": str(root / "local"),
+                    },
+                ),
+            ):
+                self.assertEqual(film_service.streaming_server_dir(), service)
+
+    def test_winget_portable_package_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            local = root / "Local"
+            package = (
+                local
+                / "Microsoft"
+                / "WinGet"
+                / "Packages"
+                / "Stremio.StremioService_8wekyb3d8bbwe"
+            )
+            nested = package / "stremio-service"
+            nested.mkdir(parents=True)
+            (nested / "stremio-service.exe").write_bytes(b"exe")
+            with (
+                mock.patch.object(film_service, "SOURCE_DIR", root / "app"),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "DOWFLOW_STREAMING_SERVER_DIR": "",
+                        "LOCALAPPDATA": str(local),
+                        "ProgramFiles": str(root / "ProgramFiles"),
+                        "ProgramFiles(x86)": str(root / "ProgramFiles32"),
+                    },
+                ),
+            ):
+                self.assertEqual(film_service.streaming_server_dir(), nested)
+
+
 class CometGuardTests(unittest.TestCase):
     """A Comet that is running but silent must be replaced, not trusted."""
 
@@ -713,6 +765,32 @@ class FirstLaunchStremioTests(unittest.TestCase):
             env_text = (comet / ".env").read_text(encoding="utf-8")
             self.assertIn("DATABASE_READ_REPLICA_URLS=[]", env_text)
             self.assertIn("SCRAPER_TIMEOUT_OVERRIDES={}", env_text)
+
+    def test_a_machine_without_git_gets_a_clear_message(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "build_stremio_fork.py").write_text(
+                "", encoding="utf-8"
+            )
+            commands: list[list[str]] = []
+
+            def fake_step(command, cwd, timeout=1800.0):
+                commands.append(command)
+                return True, ""
+
+            with (
+                mock.patch.object(film_service, "SOURCE_DIR", root),
+                mock.patch.object(film_service.shutil, "which", lambda name: None),
+                mock.patch.object(film_service, "_pnpm_command", return_value=["pnpm"]),
+                mock.patch.object(film_service, "_run_step", side_effect=fake_step),
+            ):
+                problems = film_service.ensure_runtime(lambda message: None)
+
+            assert any("Git" in problem for problem in problems), problems
+            assert not any(
+                "build_stremio_fork.py" in " ".join(command) for command in commands
+            ), commands
 
     def test_a_foreign_checkout_is_not_moved_to_the_fork(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

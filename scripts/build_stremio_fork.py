@@ -309,6 +309,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if shutil.which("git") is None:
+        raise SystemExit(
+            "Git is required to build the Stremio fork: install Git "
+            "(winget install --id Git.Git -e) and run again."
+        )
     data = upstream()
     patch_path(data)
     ensure_checkout(data, allow_clone=not args.check)

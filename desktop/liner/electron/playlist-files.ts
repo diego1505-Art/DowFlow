@@ -1,7 +1,8 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app, BrowserWindow, dialog } from "electron";
 import type { OpenDialogOptions, SaveDialogOptions } from "electron";
+import { findDowflowMusicFolder } from "./dowflow-backend.js";
 import { handleTrusted } from "./ipc-guard.js";
 
 export const MAX_PLAYLIST_JSON_BYTES = 10 * 1024 * 1024;
@@ -78,6 +79,24 @@ function eventWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow | null {
   return BrowserWindow.fromWebContents(event.sender);
 }
 
+/** DowFlow's download folder (`Downloads\dowflow-download`), or its fallback. */
+async function exportFolder(): Promise<string> {
+  let folder = await findDowflowMusicFolder();
+  if (!folder) {
+    try {
+      folder = path.join(app.getPath("downloads"), "dowflow-download");
+    } catch {
+      return "";
+    }
+  }
+  try {
+    await mkdir(folder, { recursive: true });
+  } catch {
+    // The save dialog still lets the user choose another folder.
+  }
+  return folder;
+}
+
 export function setupPlaylistFiles(): void {
   handleTrusted(
     "playlist:save-json",
@@ -94,12 +113,10 @@ export function setupPlaylistFiles(): void {
         return { success: false, error: "Invalid playlist file." };
       }
       const suggestedName = sanitizeJsonFileName(raw.suggestedName);
-      let defaultPath = suggestedName;
-      try {
-        defaultPath = path.join(app.getPath("documents"), suggestedName);
-      } catch {
-        // Keep the bare filename when the documents folder is unavailable.
-      }
+      const folder = await exportFolder();
+      const defaultPath = folder
+        ? path.join(folder, suggestedName)
+        : suggestedName;
       const options: SaveDialogOptions = {
         title: "Partager la playlist",
         defaultPath,

@@ -65,11 +65,14 @@ The Movies / Series stack needs the local `films/stremio-web` checkout and the S
 - Windows 10 or later.
 - Python 3.10 or later in `PATH`.
 - Microsoft Edge WebView2 Runtime for the native window (the installer ships it when missing).
-- Git for clone updates; ZIP installs use the GitHub API.
-- Node.js 20+ with pnpm is needed for LooStream and to run DowFlow Music from a source checkout. The first Music click installs and builds it once.
+- Git — downloads and updates the Movies / Series projects (Stremio, Comet) and applies project updates; ZIP installs use the GitHub API.
+- Node.js 22 or newer and pnpm — build and run the Stremio player. Node.js 20+ is also needed for LooStream and to run DowFlow Music from a source checkout; the first Music click installs and builds it once.
+- uv — installs Comet's Python environment.
+- Stremio Streaming Server (Stremio Service) — plays Movies / Series torrents (WinGet package `Stremio.StremioService`).
+- FFmpeg — merges video and audio and converts audio files (WinGet build `Gyan.FFmpeg`).
 - Internet connection for updates, metadata and the engines.
 
-`launcher.py` detects or installs Playwright Chromium and FFmpeg through WinGet when they are missing in source mode. A ZIP download has no `.git` folder, so the launcher checks the latest `main` commit through the GitHub API and can replace project files while preserving `.venv`, `downloads`, `config.json`, `dowflow.db` and `logs`.
+On a fresh Windows profile, `launcher.py` checks these tools before the Movies / Series setup. When one is missing, it lists why it is needed and offers to install the missing tools with WinGet. If you decline, or WinGet is unavailable, it prints the exact `winget install` command and download link for each tool, and DowFlow continues. `launcher.py` also installs the Python requirements and Playwright Chromium when they are missing. A ZIP download has no `.git` folder, so the launcher checks the latest `main` commit through the GitHub API and can replace project files while preserving `.venv`, `downloads`, `config.json`, `dowflow.db` and `logs`.
 
 ## Getting started
 

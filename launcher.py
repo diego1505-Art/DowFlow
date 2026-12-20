@@ -607,6 +607,25 @@ def _stop_film_services() -> None:
         _log(f"[INFO] Stopped Movies / Series services: {', '.join(stopped)}")
 
 
+def _ensure_system_dependencies(root: Path) -> None:
+    """Check Git, Node.js, pnpm, uv and FFmpeg, and offer to install them.
+
+    A fresh Windows profile has none of these tools: without this check the
+    Movies / Series setup failed later with an obscure FileNotFoundError and
+    the Video page only showed "FFmpeg: not installed".
+    """
+    del root
+    try:
+        from system_dependencies import ensure_system_dependencies
+    except Exception as error:  # never block DowFlow on this check
+        _log(f"[WARNING] Tool check skipped: {error}")
+        return
+    try:
+        ensure_system_dependencies(_log, _confirm)
+    except Exception as error:
+        _log(f"[WARNING] Tool check failed: {error}")
+
+
 def _ensure_film_runtime(root: Path) -> None:
     """Check the Movies / Series projects, install them on a first launch.
 
@@ -1843,6 +1862,7 @@ def main() -> int:
         if environment_code is not None:
             return environment_code
         _ensure_dependencies(root)
+        _ensure_system_dependencies(root)
         _ensure_film_runtime(root)
 
     _start_update_log()

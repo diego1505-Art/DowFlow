@@ -25,6 +25,16 @@ def _fresh_flag(root: Path, fingerprint: str = "") -> Path:
     return flag
 
 
+def test_confirm_accepts_o_for_oui(monkeypatch) -> None:
+    monkeypatch.setattr(launcher, "_write", lambda *args, **kwargs: None)
+    answers = iter(["O", "o", "oui", "y", "yes", "n", "", "non"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    results = [launcher._confirm("Install Git now? [O/n] ") for _ in range(8)]
+
+    assert results == [True, True, True, True, True, False, False, False]
+
+
 def test_fresh_flag_without_a2wsgi_runs_requirements_install(
     tmp_path, monkeypatch
 ) -> None:

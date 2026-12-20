@@ -42,6 +42,7 @@ PRESERVED_NAMES = frozenset(
     name.casefold()
     for name in (
         ".venv",
+        "bin",
         "downloads",
         "logs",
         "build-work",
@@ -124,10 +125,10 @@ def _delete_update_log() -> None:
 def _confirm(prompt: str) -> bool:
     _write(prompt)
     try:
-        answer = input("> ")
+        answer = input("> ").strip().lower()
     except (EOFError, OSError):
         return False
-    return answer.strip().lower().startswith("y")
+    return answer in {"o", "oui", "y", "yes"}
 
 
 # ── Project location ─────────────────────────────────────────────────────────

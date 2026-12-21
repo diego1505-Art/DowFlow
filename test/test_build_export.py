@@ -201,7 +201,9 @@ class MediaToolStagingTests(unittest.TestCase):
     def test_film_build_prepares_and_stages_media_tools(self) -> None:
         self.assertIn("film", build_export.MEDIA_TOOL_SCOPES)
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            # build_executable() resolves the project root; Windows TEMP paths
+            # use 8.3 short names (RUNNER~1), so compare resolved paths.
+            root = Path(folder).resolve()
 
             class FakeProcess:
                 stdout = iter(())
@@ -237,7 +239,7 @@ class MediaToolStagingTests(unittest.TestCase):
 
     def test_film_installer_installs_media_tools(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             edition = build_export.EDITIONS["film"]
             source = root / "build" / "out" / edition["name"]
             source.mkdir(parents=True)

@@ -179,7 +179,7 @@ class FilmDownloadEndToEndTests(unittest.TestCase):
         self.assertEqual(job["status"], "success", job)
         self.assertTrue(seen_progress, f"no progress was reported: {job}")
         saved = Path(job["result"]["filepath"])
-        self.assertEqual(saved.parent, self.output)
+        self.assertEqual(saved.parent.resolve(), self.output.resolve())
         # The attachment name replaces the "0" of the Streaming Server URL.
         self.assertEqual(saved.name, "Sample.Movie.mp4")
         self.assertEqual(saved.stat().st_size, len(server.payload))

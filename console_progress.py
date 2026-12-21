@@ -2,13 +2,17 @@
 
 ``launcher.py`` runs in one Windows console.  Git, Node.js, FFmpeg and the
 first-launch Python/Chromium setup used to print nothing for minutes, so the
-terminal looked frozen.  These helpers draw a single ASCII line with a
-carriage return (no ANSI codes), so they work in cmd.exe, PowerShell and
-Windows Terminal, and stay silent when stdout is redirected (logs, tests).
+terminal looked frozen.  These helpers draw an animated single line with a
+carriage return.  When the console accepts ANSI colours (Windows Terminal,
+recent cmd.exe once virtual-terminal mode is enabled, PowerShell, Unix
+terminals) the line is coloured; otherwise it falls back to plain ASCII.
+Output stays silent when stdout is redirected (logs, tests).
 """
 
 from __future__ import annotations
 
+import os
+import re
 import sys
 import threading
 import time
@@ -17,7 +21,19 @@ from contextlib import contextmanager
 BAR_WIDTH = 24
 SPINNER_FRAMES = ("|", "/", "-", "\\")
 REFRESH_SECONDS = 0.1
-SPINNER_INTERVAL_SECONDS = 0.12
+SPINNER_INTERVAL_SECONDS = 0.1
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+WHITE = "\033[1;97m"
+CYAN = "\033[1;96m"
+GREEN = "\033[1;92m"
+YELLOW = "\033[1;93m"
+MAGENTA = "\033[1;95m"
+BLUE = "\033[1;94m"
+GREY = "\033[90m"
+SPINNER_COLORS = (CYAN, GREEN, YELLOW, MAGENTA)
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 
 def _is_interactive(stream) -> bool:
@@ -25,6 +41,45 @@ def _is_interactive(stream) -> bool:
         return bool(stream.isatty())
     except (AttributeError, ValueError):
         return False
+
+
+def _enable_windows_ansi(stream) -> bool:
+    """Turn on virtual-terminal processing so ANSI colours draw correctly."""
+    try:
+        import ctypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        kernel32 = ctypes.windll.kernel32
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        if mode.value & 0x0004:  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            return True
+        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
+    except Exception:
+        return False
+
+
+def supports_color(stream) -> bool:
+    """True when ANSI colours can be shown on that stream."""
+    if os.environ.get("NO_COLOR") or os.environ.get("DOWFLOW_NO_COLOR"):
+        return False
+    if not _is_interactive(stream):
+        return False
+    if os.name == "nt":
+        return _enable_windows_ansi(stream)
+    return os.environ.get("TERM", "").strip().lower() != "dumb"
+
+
+def _paint(text: str, code: str, enabled: bool) -> str:
+    if not enabled or not text:
+        return text
+    return f"{code}{text}{RESET}"
+
+
+def _visible_length(text: str) -> int:
+    return len(_ANSI_RE.sub("", text))
 
 
 def format_size(value: float) -> str:
@@ -50,10 +105,21 @@ def format_duration(seconds: float) -> str:
     return f"{remainder}s"
 
 
-def format_bar(ratio: float, width: int = BAR_WIDTH) -> str:
+def _bar_color(ratio: float) -> str:
+    if ratio >= 1.0:
+        return GREEN
+    if ratio >= 0.5:
+        return YELLOW
+    return CYAN
+
+
+def format_bar(ratio: float, width: int = BAR_WIDTH, *, color: bool = False) -> str:
     clamped = max(0.0, min(1.0, ratio))
     filled = int(round(clamped * width))
-    return "[" + "#" * filled + "-" * (width - filled) + "]"
+    if not color:
+        return "[" + "#" * filled + "-" * (width - filled) + "]"
+    body = _paint("#" * filled, _bar_color(clamped), True) + _paint("-" * (width - filled), GREY, True)
+    return f"{_paint('[', GREY, True)}{body}{_paint(']', GREY, True)}"
 
 
 def format_download(
@@ -64,36 +130,46 @@ def format_download(
     *,
     spinner: str = "|",
     width: int = BAR_WIDTH,
+    color: bool = False,
 ) -> str:
     speed = downloaded / elapsed if elapsed > 0.05 else 0.0
     speed_text = f"{format_size(speed)}/s" if speed > 0 else ""
+    label_text = _paint(label, CYAN, color)
     if total and total > 0:
         ratio = min(1.0, max(0.0, downloaded / total))
-        line = (
-            f"  {label}  {format_bar(ratio, width)} {ratio * 100:3.0f}%  "
-            f"{format_size(downloaded)} / {format_size(total)}"
-        )
+        percent_text = _paint(f"{ratio * 100:3.0f}%", _bar_color(ratio), color)
+        sizes_text = _paint(f"{format_size(downloaded)} / {format_size(total)}", WHITE, color)
+        line = f"  {label_text}  {format_bar(ratio, width, color=color)} {percent_text}  {sizes_text}"
         if speed_text:
-            line += f"  {speed_text}"
+            line += f"  {_paint(speed_text, MAGENTA, color)}"
         if speed > 0 and downloaded < total:
-            line += f"  ETA {format_duration((total - downloaded) / speed)}"
+            eta = format_duration((total - downloaded) / speed)
+            line += f"  {_paint(f'ETA {eta}', BLUE, color)}"
         return line
-    line = f"  {spinner} {label}  {format_size(downloaded)} downloaded"
+    spinner_index = SPINNER_FRAMES.index(spinner) if spinner in SPINNER_FRAMES else 0
+    spinner_text = _paint(spinner, SPINNER_COLORS[spinner_index % len(SPINNER_COLORS)], color)
+    size_text = _paint(f"{format_size(downloaded)} downloaded", WHITE, color)
+    line = f"  {spinner_text} {label_text}  {size_text}"
     if speed_text:
-        line += f"  {speed_text}"
+        line += f"  {_paint(speed_text, MAGENTA, color)}"
     return line
 
 
-def format_percent(label: str, percent: float, *, width: int = BAR_WIDTH) -> str:
+def format_percent(label: str, percent: float, *, width: int = BAR_WIDTH, color: bool = False) -> str:
     ratio = max(0.0, min(1.0, percent / 100.0))
-    return f"  {label}  {format_bar(ratio, width)} {ratio * 100:3.0f}%"
+    percent_text = _paint(f"{ratio * 100:3.0f}%", _bar_color(ratio), color)
+    return f"  {_paint(label, CYAN, color)}  {format_bar(ratio, width, color=color)} {percent_text}"
 
 
-def format_spinner(label: str, elapsed: float, frame: int) -> str:
-    return (
-        f"  {SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]} {label} "
-        f"({format_duration(elapsed)})"
+def format_spinner(label: str, elapsed: float, frame: int, *, color: bool = False) -> str:
+    position = frame % len(SPINNER_FRAMES)
+    glyph = _paint(
+        SPINNER_FRAMES[position],
+        SPINNER_COLORS[position % len(SPINNER_COLORS)],
+        color,
     )
+    time_text = _paint(f"({format_duration(elapsed)})", GREY, color)
+    return f"  {glyph} {_paint(label, CYAN, color)} {time_text}"
 
 
 class DownloadProgress:
@@ -106,12 +182,14 @@ class DownloadProgress:
         *,
         stream=None,
         clock=time.monotonic,
+        color: bool | None = None,
     ) -> None:
         self.label = label
         self.total = total
         self.stream = sys.stdout if stream is None else stream
         self.clock = clock
         self.interactive = _is_interactive(self.stream)
+        self.color = supports_color(self.stream) if color is None else color
         self.started = self.clock()
         self._last_render = -REFRESH_SECONDS
         self._width = 0
@@ -119,7 +197,8 @@ class DownloadProgress:
         self._done = False
 
     def _render(self, text: str, *, end: bool = False) -> None:
-        padding = " " * max(0, self._width - len(text))
+        visible = _visible_length(text)
+        padding = " " * max(0, self._width - visible)
         try:
             self.stream.write("\r" + text + padding)
             if end:
@@ -128,7 +207,7 @@ class DownloadProgress:
         except (OSError, ValueError):
             self.interactive = False
             return
-        self._width = 0 if end else len(text)
+        self._width = 0 if end else visible
 
     def _end_line(self) -> None:
         try:
@@ -159,6 +238,7 @@ class DownloadProgress:
             self.total,
             now - self.started,
             spinner=self._next_frame(),
+            color=self.color,
         )
         self._render(line)
 
@@ -170,7 +250,7 @@ class DownloadProgress:
         if not complete and now - self._last_render < REFRESH_SECONDS:
             return
         self._last_render = now
-        line = format_percent(self.label, percent)
+        line = format_percent(self.label, percent, color=self.color)
         if complete:
             self._render(line, end=True)
             self._done = True
@@ -188,6 +268,7 @@ class DownloadProgress:
                 self.total,
                 self.clock() - self.started,
                 spinner=self._next_frame(),
+                color=self.color,
             )
             self._render(line, end=True)
         elif self._width:
@@ -214,11 +295,13 @@ class Spinner:
         *,
         stream=None,
         interval: float = SPINNER_INTERVAL_SECONDS,
+        color: bool | None = None,
     ) -> None:
         self.label = label
         self.stream = sys.stdout if stream is None else stream
         self.interval = interval
         self.interactive = _is_interactive(self.stream)
+        self.color = supports_color(self.stream) if color is None else color
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -231,24 +314,23 @@ class Spinner:
             return self
         self._started = time.monotonic()
         with self._lock:
-            self._draw(format_spinner(self.label, 0.0, 0))
+            self._draw(format_spinner(self.label, 0.0, 0, color=self.color))
         if not self.interactive:
             return self
-        self._thread = threading.Thread(
-            target=self._run, name="dowflow-spinner", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, name="dowflow-spinner", daemon=True)
         self._thread.start()
         return self
 
     def _draw(self, text: str) -> None:
-        padding = " " * max(0, self._width - len(text))
+        visible = _visible_length(text)
+        padding = " " * max(0, self._width - visible)
         try:
             self.stream.write("\r" + text + padding)
             self.stream.flush()
         except (OSError, ValueError):
             self.interactive = False
             return
-        self._width = len(text)
+        self._width = visible
 
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
@@ -258,7 +340,10 @@ class Spinner:
                     return
                 self._draw(
                     format_spinner(
-                        self.label, time.monotonic() - self._started, self._frame
+                        self.label,
+                        time.monotonic() - self._started,
+                        self._frame,
+                        color=self.color,
                     )
                 )
 
@@ -279,9 +364,9 @@ class Spinner:
 
 
 @contextmanager
-def spinning(label: str, *, stream=None):
+def spinning(label: str, *, stream=None, color: bool | None = None):
     """Show an animated line while the block runs, then erase it."""
-    spinner = Spinner(label, stream=stream).start()
+    spinner = Spinner(label, stream=stream, color=color).start()
     try:
         yield spinner
     finally:

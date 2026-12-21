@@ -77,7 +77,8 @@ class BuildRequirementsTests(unittest.TestCase):
         self.assertEqual(command[:2], [build_ui.sys.executable, "-c"])
         self.assertIn("a2wsgi", command[2])
 
-    def test_film_build_probe_does_not_require_ejs(self) -> None:
+    def test_music_build_probe_does_not_require_ejs(self) -> None:
+        self.assertNotIn("music", build_ui.MEDIA_TOOL_SCOPES)
         with mock.patch.object(build_ui.subprocess, "run") as probe:
             probe.return_value.returncode = 0
             self.assertTrue(
@@ -87,6 +88,18 @@ class BuildRequirementsTests(unittest.TestCase):
             )
 
         self.assertNotIn("yt_dlp_ejs", probe.call_args.args[0][2])
+
+    def test_film_build_probe_requires_ejs(self) -> None:
+        self.assertIn("film", build_ui.MEDIA_TOOL_SCOPES)
+        with mock.patch.object(build_ui.subprocess, "run") as probe:
+            probe.return_value.returncode = 0
+            self.assertTrue(
+                build_ui.ensure_build_requirements(
+                    mock.Mock(), requires_media_tools="film" in build_ui.MEDIA_TOOL_SCOPES
+                )
+            )
+
+        self.assertIn("yt_dlp_ejs", probe.call_args.args[0][2])
 
     def test_missing_requirement_installs_build_requirements(self) -> None:
         with (

@@ -198,13 +198,53 @@ class MediaToolStagingTests(unittest.TestCase):
         self.assertIn('Source: "{#ToolsDir}\\ffmpeg\\.ffmpeg.sha256"', text)
         self.assertIn('Excludes: "\\data\\*"', text)
 
-    def test_film_installer_does_not_require_media_tools(self) -> None:
+    def test_film_build_prepares_and_stages_media_tools(self) -> None:
+        self.assertIn("film", build_export.MEDIA_TOOL_SCOPES)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            class FakeProcess:
+                stdout = iter(())
+
+                def __init__(self, command, **kwargs) -> None:
+                    built = kwargs["env"]["DOWFLOW_BUILD_NAME"]
+                    output = root / "build" / "out" / built
+                    output.mkdir(parents=True, exist_ok=True)
+                    (output / f"{built}.exe").write_text("exe", encoding="utf-8")
+
+                def wait(self) -> int:
+                    return 0
+
+            with (
+                mock.patch.object(build_export.subprocess, "Popen", FakeProcess),
+                mock.patch.object(
+                    build_export.importlib.util, "find_spec", return_value=object()
+                ),
+                mock.patch.object(
+                    build_export, "prepare_tools", return_value=root / "build" / "tools"
+                ) as prepare,
+                mock.patch.object(build_export, "stage_media_tools") as stage,
+            ):
+                build_export.build_executable(
+                    "film", "DowFlow-Films", project_root=root
+                )
+
+            prepare.assert_called_once()
+            stage.assert_called_once_with(
+                root / "build" / "out" / "DowFlow-Films",
+                root / "build" / "tools",
+            )
+
+    def test_film_installer_installs_media_tools(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             edition = build_export.EDITIONS["film"]
             source = root / "build" / "out" / edition["name"]
             source.mkdir(parents=True)
             (source / f"{edition['name']}.exe").write_bytes(b"exe")
+            tools = root / "build" / "tools"
+            tools.mkdir(parents=True)
+            (tools / ".tools.ready").write_text("{}", encoding="utf-8")
             (root / "static").mkdir()
             (root / "static" / "dowflow.ico").write_bytes(b"icon")
             captured = {}
@@ -234,7 +274,7 @@ class MediaToolStagingTests(unittest.TestCase):
                 )
 
             self.assertEqual(result.name, f"{edition['setup']}.exe")
-            self.assertNotIn("/DMediaTools=1", captured["command"])
+            self.assertIn("/DMediaTools=1", captured["command"])
 
 
 class MusicBundlingTests(unittest.TestCase):

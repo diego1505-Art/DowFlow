@@ -238,7 +238,9 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         # Movies / Series runs the local Stremio stack from its own page; the
         # Stremio fork keeps its library in /api/film-library, so a film-only
         # build must expose it too or the page silently loses every entry.
-        return path in {"/film", "/api/film-library"} or path.startswith("/api/films/")
+        # The player's Download button saves through /download-async, using the
+        # same download engine and media tools as the Video edition.
+        return path in {"/film", "/api/film-library", "/download-async"} or path.startswith("/api/films/")
     return path == f"/{scope}"
 
 

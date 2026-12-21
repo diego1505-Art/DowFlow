@@ -514,6 +514,22 @@ class PortableConfigurationTests(unittest.TestCase):
         self.assertEqual(progress["status"], "ready")
         self.assertIn("not required", progress["stage"])
 
+    def test_film_edition_starts_media_tool_setup(self):
+        progress = {"status": "pending", "percent": 0, "stage": "Waiting", "error": None}
+        with patch.object(bootstrap, "IS_FROZEN", True), patch.object(
+            bootstrap, "get_app_scope", return_value="film"
+        ), patch.object(bootstrap, "_PROGRESS", progress), patch.object(
+            bootstrap, "_DEPENDENCY_THREAD", None
+        ), patch.object(
+            bootstrap, "ensure_external_dependencies"
+        ) as ensure:
+            thread = bootstrap.start_dependency_setup()
+            self.assertIsNotNone(thread)
+            thread.join(timeout=2)
+
+        ensure.assert_called_once()
+        self.assertEqual(progress["status"], "ready")
+
     def test_legacy_node_runtime_is_reused_without_downloading_it(self):
         with tempfile.TemporaryDirectory() as temporary:
             tools = Path(temporary) / "tools"

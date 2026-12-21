@@ -56,7 +56,7 @@ def find_installed_data_root(executable_dir: Path | None = None) -> Path | None:
         # was shipped with in <edition>/data/tools; recognise that layout too
         # so build/out/DowFlow-Video runs without downloading FFmpeg again.
         # The limited setups install under DowFlow-Limitee: their marker file
-        # identifies the shared folder without a tools folder (Films, Music).
+        # identifies the shared folder without a tools folder (Music, Anime).
         if (
             candidate.name.casefold() == "dowflow"
             or (data_root / "tools" / "ffmpeg.exe").is_file()

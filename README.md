@@ -241,7 +241,7 @@ The windowed build uses `pywebview` and WebView2 instead of a browser window; Tk
 | Movies / Series | `DowFlow-Films-Setup.exe` |
 | Anime | `DowFlow-Anime-Setup.exe` |
 
-A build only produces the edition you picked. Each installer copies its edition to `%LOCALAPPDATA%\DowFlow\menu\` or `submenus\<edition>\`, while `%LOCALAPPDATA%\DowFlow\data\` stays shared. The whole-menu setup also installs DowFlow Music (Liner). Build tools (FFmpeg, Node, Chromium) are cached in `build/tools/` and copied to `data\tools`.
+A build only produces the edition you picked. Each installer copies its edition to `%LOCALAPPDATA%\DowFlow\menu\` or `submenus\<edition>\`, while `%LOCALAPPDATA%\DowFlow\data\` stays shared. The whole-menu setup also installs DowFlow Music (Liner). Build tools (FFmpeg, Node, Chromium) are cached in `build/tools/` and copied to `data\tools`; the Whole menu, Video and Movies / Series setups ship them (the Movies / Series player's Download button uses the same download engine). Music and Anime ship no media tools. Every edition stays a one-directory application: the heavy files sit in `_internal/` and `data\tools`, never in the executable itself.
 
 **Release policy:** until the Liner permission is granted, do not publish the
 Music installer or the whole-menu installer that embeds it. The `music` and

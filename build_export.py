@@ -28,9 +28,10 @@ from config import SUBPROCESS_CREATION_FLAGS
 
 EXPORT_SCOPES = {"all", "video", "music", "film", "anime"}
 # Editions that download video/audio and therefore need FFmpeg, Node, Chromium
-# and yt-dlp-ejs.  Music is the Liner app; Films uses its own streaming stack;
+# and yt-dlp-ejs.  Movies / Series downloads through its player's Download
+# button, so it needs the same tools as Video.  Music is the Liner app and
 # Anime is a coming-soon page.  They must not pay for or fail on these tools.
-MEDIA_TOOL_SCOPES = frozenset({"all", "video"})
+MEDIA_TOOL_SCOPES = frozenset({"all", "video", "film"})
 
 
 def default_output_dir() -> Path:
@@ -934,8 +935,8 @@ def build_executable(
     result = executable
     # Build the media tools once for the edition.  The setup installs them in
     # the shared data folder; the unpacked build keeps its own copy so it can
-    # be launched directly.  Music (Liner), Films and Anime do not need the
-    # video toolchain, so a clean build of those editions stays tool-free.
+    # be launched directly.  Music (Liner) and Anime do not need the video
+    # toolchain, so a clean build of those editions stays tool-free.
     tools_dir = root / "build" / "tools"
     if scope in MEDIA_TOOL_SCOPES:
         report_progress(87, "Preparing media tools")

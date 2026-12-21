@@ -29,6 +29,9 @@ def test_film_scope_exposes_its_page_and_shared_library() -> None:
     # The Stremio fork syncs its library through this endpoint; without it every
     # saved film disappears from a film-only build.
     assert _scope_allows_path("film", "/api/film-library") is True
+    # The Stremio player's Download button saves the stream through the shared
+    # download engine; without this route it failed with HTTP 404.
+    assert _scope_allows_path("film", "/download-async") is True
     assert _scope_allows_path("film", "/api/music/download") is False
     assert _scope_allows_path("film", "/video") is False
 

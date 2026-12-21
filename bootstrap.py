@@ -77,14 +77,15 @@ def start_dependency_setup(force: bool = False) -> threading.Thread | None:
     """Start verification and installation without blocking the Flask server.
 
     Only editions that download video/audio need FFmpeg, Node and Chromium.
-    Music (Liner), Films and Anime install the same shared tools through the
-    setup, but their own runtime must never start a 200 MB download (Music
-    ships no media tools by design).
+    The Whole menu, Video and Movies / Series setups ship these shared tools;
+    the Movies / Series player downloads through the same engine as Video.
+    Music (Liner) and Anime ship no media tools by design, so their runtime
+    must never start a 200 MB download.
     """
     global _DEPENDENCY_THREAD
     if not IS_FROZEN:
         return None
-    if get_app_scope() not in {"all", "video"}:
+    if get_app_scope() not in {"all", "video", "film"}:
         _set_progress(100, "Media tools are not required for this edition", status="ready")
         return None
     with _PROGRESS_LOCK:

@@ -143,7 +143,7 @@ a = Analysis(
         "setuptools",
         "test_download",
         "test_music",
-        *( ["music", "music_dataset"] if BUILD_SCOPE == "video" else []),
+                *(["music", "music_dataset"] if BUILD_SCOPE in {"video", "film"} else []),
     ],
     noarchive=False,
     optimize=0,

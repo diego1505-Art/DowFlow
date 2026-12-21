@@ -43,6 +43,48 @@ def _is_interactive(stream) -> bool:
         return False
 
 
+_quick_edit_disabled = False
+ENABLE_QUICK_EDIT_MODE = 0x0040
+ENABLE_EXTENDED_FLAGS = 0x0080
+
+
+def _mode_without_quick_edit(mode: int) -> int:
+    """Console input mode with QuickEdit off and extended flags on."""
+    return (mode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+
+
+def disable_quick_edit() -> None:
+    """Turn off Windows QuickEdit so a click cannot pause console output.
+
+    With QuickEdit, a click in the console window selects text and freezes
+    every write until Enter or Escape is pressed: the progress spinner stops
+    moving and the launcher looks dead.  The flag lives in the input buffer
+    mode, shared by the whole console, so it is cleared once.
+    """
+    global _quick_edit_disabled
+    if os.name != "nt" or _quick_edit_disabled:
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.GetStdHandle.argtypes = [ctypes.c_uint32]
+        kernel32.GetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetConsoleMode.restype = ctypes.c_int
+        kernel32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.SetConsoleMode.restype = ctypes.c_int
+        handle = kernel32.GetStdHandle(0xFFFFFFF6)  # STD_INPUT_HANDLE (-10)
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return
+        if not kernel32.SetConsoleMode(handle, _mode_without_quick_edit(mode.value)):
+            return
+        _quick_edit_disabled = True
+    except Exception:
+        return
+
+
 def _enable_windows_ansi(stream) -> bool:
     """Turn on virtual-terminal processing so ANSI colours draw correctly."""
     try:
@@ -68,6 +110,7 @@ def supports_color(stream) -> bool:
     if not _is_interactive(stream):
         return False
     if os.name == "nt":
+        disable_quick_edit()
         return _enable_windows_ansi(stream)
     return os.environ.get("TERM", "").strip().lower() != "dumb"
 
@@ -312,6 +355,7 @@ class Spinner:
     def start(self) -> "Spinner":
         if not self.interactive:
             return self
+        disable_quick_edit()
         self._started = time.monotonic()
         with self._lock:
             self._draw(format_spinner(self.label, 0.0, 0, color=self.color))
@@ -353,7 +397,11 @@ class Spinner:
             return
         self._stop.set()
         thread.join(timeout=2.0)
-        with self._lock:
+        # A paused console can block the spinner thread inside a write while
+        # it holds the lock: never wait for that lock forever.
+        if not self._lock.acquire(timeout=1.0):
+            return
+        try:
             if self._width:
                 try:
                     self.stream.write("\r" + " " * self._width + "\r")
@@ -361,6 +409,8 @@ class Spinner:
                 except (OSError, ValueError):
                     pass
                 self._width = 0
+        finally:
+            self._lock.release()
 
 
 @contextmanager

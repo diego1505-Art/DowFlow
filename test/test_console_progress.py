@@ -228,6 +228,18 @@ def test_color_disabled_when_not_a_terminal(monkeypatch) -> None:
     assert console_progress.supports_color(io.StringIO()) is False
 
 
+def test_quick_edit_flag_is_cleared_and_other_mode_bits_are_kept() -> None:
+    mode = 0x0001 | 0x0004 | console_progress.ENABLE_QUICK_EDIT_MODE
+    cleaned = console_progress._mode_without_quick_edit(mode)
+
+    assert not cleaned & console_progress.ENABLE_QUICK_EDIT_MODE
+    assert cleaned & console_progress.ENABLE_EXTENDED_FLAGS
+    assert cleaned & 0x0001
+    assert cleaned & 0x0004
+    assert console_progress._mode_without_quick_edit(cleaned) == cleaned
+    assert console_progress.disable_quick_edit() is None
+
+
 def test_spinner_is_silent_when_redirected() -> None:
     stream = io.StringIO()
     with console_progress.spinning("Installing", stream=stream):

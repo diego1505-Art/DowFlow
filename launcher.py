@@ -1879,6 +1879,7 @@ def _open_music_from_menu(root: Path) -> dict:
 def main() -> int:
     root = project_root()
     frozen = getattr(sys, "frozen", False)
+    console_progress.disable_quick_edit()
     _allow_local_https_in_webview()
 
     _write("")

@@ -4,14 +4,6 @@ DowFlow is a Windows desktop application for downloading, organizing and playing
 
 Use DowFlow only for personal purposes and with content you have the right to download, play and keep.
 
-> **Music edition distribution notice (2 December 2026):** DowFlow Music is
-> built on Liner, whose source-available licence forbids public redistribution
-> of modified binaries without written permission. The
-> `DowFlow-Music-Setup.exe` installer and the whole-menu installer that bundles
-> it are **not published** until that permission is granted or the shell is
-> replaced. The local build (`start.bat music`) remains available for personal,
-> non-commercial use. See `docs/merge/BLOCKERS_RESOLUTION_REPORT.md` §2.
-
 ## What DowFlow does
 
 - Downloads video and audio through one persistent queue (`download_core.py`): `yt-dlp` with `aria2c` multi-connection transfers, VTT subtitles, adaptive quality and resumable transfers.

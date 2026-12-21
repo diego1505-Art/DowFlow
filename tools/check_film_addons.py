@@ -22,17 +22,14 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# The addons DowFlow installs on the profile (src/common/dependencyAddons.js).
+# The addons DowFlow installs on the profile (src/common/dependencyAddons.js):
+# Stremio's three core addons and DowFlow Ultimate. Third-party addons are not
+# seeded by DowFlow any more.
 ADDONS = [
     ("Cinemeta", "https://v3-cinemeta.strem.io"),
     ("OpenSubtitles v3", "https://opensubtitles-v3.strem.io"),
     ("Local Files", "http://127.0.0.1:11470/local-addon"),
-    ("Comet", "http://127.0.0.1:8000"),
-    ("Torrentio", "https://torrentio.strem.fun"),
-    ("AnimES", "https://pigamer37.alwaysdata.net"),
-    ("My Lists", "https://mylistsaddon.com"),
-    ("Hyper", "https://hyper.stravo.site/local"),
-    ("Stravo II", "https://v2.stravo.site/local"),
+    ("DowFlow Ultimate", "http://127.0.0.1:8765/addon"),
 ]
 
 # Well-known titles that were never opened in DowFlow (the library holds other

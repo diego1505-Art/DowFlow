@@ -85,7 +85,9 @@ DowFlow does not install the Stremio Streaming Server automatically. Install it 
    ```
 
 2. If WinGet is not available, download and install Stremio Service from <https://www.stremio.com/download-service>.
-3. Launch DowFlow again: it finds the service automatically, wherever WinGet or the installer put it. Without it, the other Movies / Series features keep working.
+3. Launch DowFlow again: it finds the service automatically, wherever WinGet or the installer put it. Without it, torrents end on the player's "Video is not supported" screen, so the Movies page shows a warning with that install command; the other Movies / Series features keep working.
+
+The WinGet package is a zip of Stremio Service that ships `ffmpeg.exe` and `ffprobe.exe` without the DLLs they import; the manual installer installs them. When no Stremio Desktop (which carries a working FFmpeg) is found, DowFlow downloads the eight matching libraries once (about 62 MB) into its data folder (`stremio-ffmpeg`) on the first Movies / Series launch and restarts the Streaming Server with them; the page shows the download progress. The libraries come from Stremio's pinned `v0.1.22` release and are checked by size before use.
 
 ## Getting started
 
@@ -111,7 +113,7 @@ Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the folder cont
 
 ## DowFlow Ultimate (Stremio addon)
 
-The addon is the only Stremio entry DowFlow needs. It is served by the central server at:
+The addon is the only Stremio entry DowFlow needs. DowFlow seeds nothing else next to Stremio's three core addons (Cinemeta, OpenSubtitles v3, Local Files), and any third-party addon you install yourself keeps an Uninstall button; the Torrentio, AnimES, My Lists, Hyper, Stravo II and TorrentClaw entries seeded by older versions are removed from the profile on launch. It is served by the central server at:
 
 ```text
 http://127.0.0.1:8765/manifest.json
@@ -130,7 +132,7 @@ http://127.0.0.1:8765/configure
 
 | Engine | Default | Requirements |
 |---|---|---|
-| **Comet** | Enabled | Local Comet on `127.0.0.1:8000`; DowFlow only relays its streams |
+| **Comet** | Enabled | Local Comet on `127.0.0.1:8000`; DowFlow only relays its streams. When Comet's `.env` has no scraper enabled (the `.env-sample` default), DowFlow enables the public Torrentio, Zilean and StremThru scrapers with a 15 s live timeout |
 | **WAStream** | Optional | Source domain, debrid API key and a TMDB token |
 | **LooStream** | Optional | Nickname; a TMDB key unlocks identifier-based sources |
 | **Keyless local** | Enabled | Nothing: public `apibay` index, no key and no Docker |

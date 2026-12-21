@@ -124,10 +124,10 @@ index f366b7b..00b9f4a 100644
                          </ShortcutsProvider>
 diff --git a/src/App/DefaultAddons.js b/src/App/DefaultAddons.js
 new file mode 100644
-index 0000000..fbbff98
+index 0000000..fe0e86c
 --- /dev/null
 +++ b/src/App/DefaultAddons.js
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,203 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +// DowFlow's addon dependencies: they are installed once per profile, then kept
@@ -147,6 +147,9 @@ index 0000000..fbbff98
 +const MANIFEST_ATTEMPTS = 2;
 +const BOOTING_MANIFEST_ATTEMPTS = 24;
 +const BOOTING_MANIFEST_DELAY_MS = 1500;
++// A host that accepts the connection but never answers must not hold the sync
++// open for ever: each attempt gets its own deadline.
++const MANIFEST_TIMEOUT_MS = 8000;
 +
 +// Comparing the manifest of every installed addon costs one request each, for
 +// releases that are rare: it is done twice a day instead of on every load.
@@ -163,13 +166,17 @@ index 0000000..fbbff98
 +
 +const fetchManifest = async (transportUrl, attempts) => {
 +    for (let attempt = 1; attempt <= attempts; attempt++) {
++        const controller = new AbortController();
++        const deadline = setTimeout(() => controller.abort(), MANIFEST_TIMEOUT_MS);
 +        try {
-+            const response = await fetch(transportUrl, { cache: 'no-store' });
++            const response = await fetch(transportUrl, { cache: 'no-store', signal: controller.signal });
 +            if (response.ok) {
 +                return await response.json();
 +            }
 +        } catch (error) {
 +            // The service may still be starting; another attempt is allowed.
++        } finally {
++            clearTimeout(deadline);
 +        }
 +        if (attempt < attempts) {
 +            await sleep(BOOTING_MANIFEST_DELAY_MS);
@@ -224,9 +231,11 @@ index 0000000..fbbff98
 +            });
 +        };
 +
-+        // Older DowFlow versions installed Comet as its own addon.  The new
-+        // extension embeds the same engine, so a stale profile entry would show
-+        // duplicate streams.  Remove it once the new bundle loads.
++        // Older DowFlow versions installed Comet as its own addon and seeded
++        // third-party addons next to it.  The extension now embeds the Comet
++        // engine and gathers the stream indexes itself, so those stale entries
++        // would only duplicate or slow the stream list.  Remove them once the
++        // new bundle loads.
 +        const retireObsoleteAddons = () => {
 +            addons.forEach((addon) => {
 +                const manifestId = addon && addon.manifest && addon.manifest.id;
@@ -1117,15 +1126,17 @@ index 0000000..b35f66b
 +};
 diff --git a/src/common/dependencyAddons.js b/src/common/dependencyAddons.js
 new file mode 100644
-index 0000000..5347b2e
+index 0000000..21508f4
 --- /dev/null
 +++ b/src/common/dependencyAddons.js
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,136 @@
 +// Copyright (C) 2026 DowFlow
 +
-+// The addons DowFlow ships with. They are the base configuration of the
-+// Movies / Series page: each one is installed on launch when the profile does
-+// not have it yet, and none of them can be uninstalled from the Addons page.
++// The addons DowFlow depends on: Stremio's three core addons (installed and
++// protected by the core) and DowFlow's own addon, which is installed on launch
++// when the profile does not have it yet. None of them can be uninstalled from
++// the Addons page. Third-party addons are not seeded and stay under the user's
++// control: the Addons page keeps a working Uninstall button for them.
 +// Their manifests are compared with the published ones, from time to time, so
 +// an addon update is picked up automatically.
 +// The page is served by the central DowFlow server and tells the app where it
@@ -1178,36 +1189,6 @@ index 0000000..5347b2e
 +        // The extension is started with the page and answers a few seconds later.
 +        booting: true,
 +    },
-+    {
-+        manifestId: 'com.stremio.torrentio.addon',
-+        name: 'Torrentio',
-+        transportUrl: 'https://torrentio.strem.fun/manifest.json',
-+    },
-+    {
-+        manifestId: 'com.animeflv.stremio.addon',
-+        name: 'AnimES',
-+        transportUrl: 'https://pigamer37.alwaysdata.net/manifest.json',
-+    },
-+    {
-+        manifestId: 'app.my-list',
-+        name: 'My Lists',
-+        transportUrl: 'https://mylistsaddon.com/manifest.json',
-+    },
-+    {
-+        manifestId: 'org.fayallc.hyper',
-+        name: 'Hyper',
-+        transportUrl: 'https://hyper.stravo.site/local/manifest.json',
-+    },
-+    {
-+        manifestId: 'org.fayallc.stravo-ii',
-+        name: 'Stravo II',
-+        transportUrl: 'https://v2.stravo.site/local/manifest.json',
-+    },
-+    {
-+        manifestId: 'com.torrentclaw.addon',
-+        name: 'TorrentClaw',
-+        transportUrl: 'https://torrentclaw.com/api/stremio/manifest.json',
-+    },
 +];
 +
 +// The addons the core installs on its own are never seeded: installing them
@@ -1222,7 +1203,20 @@ index 0000000..5347b2e
 +    }
 +};
 +
-+const OBSOLETE_ADDON_IDS = ['stremio.comet.fast'];
++// Addons an older DowFlow version installed in the profile and that must go:
++// Comet was a separate addon before the extension embedded its engine, and the
++// third-party addons seeded next to it were slow, paywalled or offline, which
++// made the stream list long to load and led to sources that never played.
++// DowFlow Ultimate already gathers their streams through Comet and Keyless.
++const OBSOLETE_ADDON_IDS = [
++    'stremio.comet.fast',
++    'com.stremio.torrentio.addon',
++    'com.animeflv.stremio.addon',
++    'app.my-list',
++    'org.fayallc.hyper',
++    'org.fayallc.stravo-ii',
++    'com.torrentclaw.addon',
++];
 +const DEPENDENCY_MANIFEST_IDS = DEPENDENCY_ADDONS.map((addon) => addon.manifestId);
 +const DEPENDENCY_HOSTS = DEPENDENCY_ADDONS
 +    .map((addon) => transportHost(addon.transportUrl))
@@ -7379,7 +7373,7 @@ index e2a87da..c555d16 100644
  
  module.exports = OptionsMenu;
 diff --git a/src/routes/Player/Player.js b/src/routes/Player/Player.js
-index 99d2c8f..9a771d4 100644
+index 99d2c8f..fd5c02c 100644
 --- a/src/routes/Player/Player.js
 +++ b/src/routes/Player/Player.js
 @@ -35,6 +35,7 @@ const { default: useKeyboardSeek } = require('./useKeyboardSeek');
@@ -7723,9 +7717,7 @@ index 99d2c8f..9a771d4 100644
                  />
              </ContextMenu>
              <HorizontalNavBar
-@@ -1166,8 +1361,10 @@ const Player = () => {
-                     className={classnames(styles['layer'], styles['menu-layer'])}
-                     stream={player.selected?.stream}
+@@ -1168,6 +1363,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}

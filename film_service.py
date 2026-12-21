@@ -10,7 +10,10 @@ The Streaming Server ships its own FFprobe build that cannot load its FFmpeg
 DLLs on its own (Windows STATUS_DLL_NOT_FOUND). The Stremio Desktop folder has
 a working FFmpeg/FFprobe plus the matching DLLs, so we hand those binaries to
 the service through ``FFPROBE_BIN``/``FFMPEG_BIN`` and put their folder on
-``PATH`` before starting it.
+``PATH`` before starting it.  The WinGet package of the service is a zip that
+ships ffmpeg.exe/ffprobe.exe without any of those DLLs: when no Stremio
+Desktop is installed, DowFlow downloads the missing libraries once into its
+own data folder and gives the server that copy.
 """
 
 from __future__ import annotations
@@ -159,6 +162,23 @@ _COMET_JSON_ENV_DEFAULTS = {
     "COMETNET_TRUSTED_POOLS": "[]",
     "COMETNET_INGEST_POOLS": "[]",
 }
+
+# Comet's .env-sample ships every scraper turned off, so a fresh install
+# answered every stream request with an empty list and DowFlow Ultimate showed
+# no stream at all.  These public indexers need no account or API key; they
+# live on different hosts, so one that is unreachable or blocked does not
+# silence the others.
+_COMET_DEFAULT_SCRAPERS = (
+    "SCRAPE_TORRENTIO",
+    "SCRAPE_ZILEAN",
+    "SCRAPE_STREMTHRU",
+)
+_COMET_SCRAPER_MODES = frozenset(
+    {"true", "1", "yes", "on", "live", "background", "both"}
+)
+# Comet waits for its slowest scraper and the addon gives Comet 25 s: a scraper
+# that never answers must not use the whole budget.
+_COMET_DEFAULT_LIVE_TIMEOUT = 15
 
 
 # ── Locations ────────────────────────────────────────────────────────────────
@@ -683,15 +703,226 @@ def _spawn(name: str, command: list[str], cwd: Path, env: dict[str, str] | None 
     log.info("[film] Started %s (pid %d), log: %s", name, process.pid, log_path)
 
 
+# The Stremio Service WinGet package is a zip with ffmpeg.exe/ffprobe.exe but
+# none of the DLLs they import (the manual installer puts them beside the
+# binaries).  Both then die at launch with STATUS_DLL_NOT_FOUND, every probe
+# and conversion fails and the player shows "Video is not supported".  These
+# are the libraries of Stremio's pinned release; DowFlow downloads them once
+# into its own data folder and hands the server that copy.
+_STREAMING_FFMPEG_SOURCE = (
+    "https://raw.githubusercontent.com/Stremio/stremio-service/v0.1.22"
+    "/resources/bin/windows/"
+)
+_STREAMING_FFMPEG_LIBRARIES = {
+    "avcodec-58.dll": 45243368,
+    "avdevice-58.dll": 1590248,
+    "avfilter-7.dll": 9627112,
+    "avformat-58.dll": 6075368,
+    "avutil-56.dll": 910312,
+    "postproc-55.dll": 142824,
+    "swresample-3.dll": 133096,
+    "swscale-5.dll": 586728,
+}
+_STREAMING_FFMPEG_LOCK = threading.Lock()
+_STREAMING_FFMPEG_DOWNLOAD = {"active": False, "done": 0, "total": 0, "error": ""}
+_STREAMING_SERVER_START_LOCK = threading.Lock()
+
+
+def _streaming_ffmpeg_folder() -> Path:
+    """DowFlow's own copy of the Streaming Server's FFmpeg binaries."""
+    return BASE_DIR / "stremio-ffmpeg"
+
+
+def _streaming_ffmpeg_complete(folder: Path) -> bool:
+    """True when ``folder`` holds ffmpeg, ffprobe and every DLL they import."""
+    expected = {"ffmpeg.exe": 0, "ffprobe.exe": 0, **_STREAMING_FFMPEG_LIBRARIES}
+    for name, size in expected.items():
+        try:
+            candidate = folder / name
+            if not candidate.is_file():
+                return False
+            if size and candidate.stat().st_size != size:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _streaming_ffmpeg_libraries_in(directory: Path) -> bool:
+    """True when the server folder already has the DLLs beside its binaries."""
+    for folder in (directory, directory / "ffmpeg"):
+        if all((folder / name).is_file() for name in _STREAMING_FFMPEG_LIBRARIES):
+            return True
+    return False
+
+
+def _streaming_ffmpeg_repair_needed(directory: Path) -> bool:
+    """True when the server's own FFmpeg cannot start on this machine."""
+    if stremio_desktop_dir() is not None:
+        return False
+    if _streaming_ffmpeg_libraries_in(directory):
+        return False
+    return not _streaming_ffmpeg_complete(_streaming_ffmpeg_folder())
+
+
+def _streaming_ffmpeg_pending_bytes(folder: Path) -> int:
+    pending = 0
+    for name, size in _STREAMING_FFMPEG_LIBRARIES.items():
+        try:
+            if (folder / name).is_file() and (folder / name).stat().st_size == size:
+                continue
+        except OSError:
+            pass
+        pending += size
+    return pending
+
+
+def _streaming_ffmpeg_status() -> dict:
+    with _STREAMING_FFMPEG_LOCK:
+        active = bool(_STREAMING_FFMPEG_DOWNLOAD["active"])
+        done = int(_STREAMING_FFMPEG_DOWNLOAD["done"])
+        total = int(_STREAMING_FFMPEG_DOWNLOAD["total"])
+        error = str(_STREAMING_FFMPEG_DOWNLOAD["error"] or "")
+    percent = 0 if total <= 0 else min(100, int(done * 100 / total))
+    return {"downloading": active, "percent": percent, "error": error}
+
+
+def _download_file(url: str, destination: Path, expected_size: int) -> bool:
+    """Download one file, replacing it only when the whole file arrived."""
+    temporary = destination.with_name(destination.name + ".part")
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+            )
+        },
+    )
+    received = 0
+    try:
+        with urllib.request.urlopen(request, timeout=60.0) as response, temporary.open("wb") as handle:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                handle.write(block)
+                received += len(block)
+                with _STREAMING_FFMPEG_LOCK:
+                    _STREAMING_FFMPEG_DOWNLOAD["done"] = (
+                        int(_STREAMING_FFMPEG_DOWNLOAD["done"]) + len(block)
+                    )
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        log.warning("[film] %s could not be downloaded: %s", destination.name, error)
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        return False
+    if expected_size and received != expected_size:
+        log.warning(
+            "[film] %s is incomplete (%d/%d bytes)", destination.name, received, expected_size
+        )
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        return False
+    try:
+        temporary.replace(destination)
+    except OSError as error:
+        log.warning("[film] %s could not be saved: %s", destination.name, error)
+        return False
+    return True
+
+
+def _download_streaming_ffmpeg(target: Path, directory: Path) -> bool:
+    """Fetch the missing FFmpeg DLLs into ``target``; True when all are there."""
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        log.warning("[film] FFmpeg folder could not be created: %s", error)
+        return False
+    for name in ("ffmpeg.exe", "ffprobe.exe"):
+        destination = target / name
+        source = directory / name
+        if destination.is_file() or not source.is_file():
+            continue
+        try:
+            shutil.copyfile(source, destination)
+        except OSError as error:
+            log.warning("[film] %s could not be copied for the Streaming Server: %s", name, error)
+            return False
+    for name, size in _STREAMING_FFMPEG_LIBRARIES.items():
+        destination = target / name
+        try:
+            if destination.is_file() and destination.stat().st_size == size:
+                continue
+        except OSError:
+            pass
+        if not _download_file(f"{_STREAMING_FFMPEG_SOURCE}{name}", destination, size):
+            return False
+    return _streaming_ffmpeg_complete(target)
+
+
+def _repair_streaming_ffmpeg_worker(directory: Path) -> None:
+    target = _streaming_ffmpeg_folder()
+    try:
+        log.info(
+            "[film] Streaming Server FFmpeg libraries are missing; downloading "
+            "them once into %s",
+            target,
+        )
+        with _STREAMING_FFMPEG_LOCK:
+            _STREAMING_FFMPEG_DOWNLOAD.update(
+                active=True,
+                done=0,
+                total=_streaming_ffmpeg_pending_bytes(target),
+                error="",
+            )
+        if not _download_streaming_ffmpeg(target, directory):
+            with _STREAMING_FFMPEG_LOCK:
+                _STREAMING_FFMPEG_DOWNLOAD["error"] = "download failed"
+            return
+        log.info("[film] Streaming Server FFmpeg is ready in %s; restarting the server", target)
+        # FFPROBE_BIN/FFMPEG_BIN are read at launch only: restart the server
+        # now that a working pair is available.
+        for pid in _streaming_processes(directory):
+            _stop_process(pid, 10.0)
+        time.sleep(0.5)
+        _start_streaming_server(running=False)
+    finally:
+        with _STREAMING_FFMPEG_LOCK:
+            _STREAMING_FFMPEG_DOWNLOAD["active"] = False
+
+
+def _queue_streaming_ffmpeg_repair(directory: Path) -> None:
+    """Start the one-time DLL download when the server's FFmpeg cannot run."""
+    if not _streaming_ffmpeg_repair_needed(directory):
+        return
+    with _STREAMING_FFMPEG_LOCK:
+        if _STREAMING_FFMPEG_DOWNLOAD["active"]:
+            return
+        _STREAMING_FFMPEG_DOWNLOAD["active"] = True
+    threading.Thread(
+        target=_repair_streaming_ffmpeg_worker,
+        args=(directory,),
+        daemon=True,
+        name="dowflow-ffmpeg-repair",
+    ).start()
+
+
 def _streaming_environment() -> dict[str, str]:
     """Give the Streaming Server FFmpeg binaries it can actually load."""
     environment = os.environ.copy()
-    desktop = stremio_desktop_dir()
-    if desktop is None:
+    folder = stremio_desktop_dir()
+    if folder is None and _streaming_ffmpeg_complete(_streaming_ffmpeg_folder()):
+        folder = _streaming_ffmpeg_folder()
+    if folder is None:
         return environment
-    environment["PATH"] = str(desktop) + os.pathsep + environment.get("PATH", "")
+    environment["PATH"] = str(folder) + os.pathsep + environment.get("PATH", "")
     for variable, binary in (("FFPROBE_BIN", "ffprobe.exe"), ("FFMPEG_BIN", "ffmpeg.exe")):
-        candidate = desktop / binary
+        candidate = folder / binary
         if candidate.is_file():
             environment[variable] = str(candidate)
     return environment
@@ -858,11 +1089,19 @@ def _prune_streaming_cache() -> None:
 
 
 def _start_streaming_server(running: bool | None = None) -> str | None:
+    # The stack, the status route and the FFmpeg repair thread can all ask for
+    # the server at once: probe and spawn as one step.
+    with _STREAMING_SERVER_START_LOCK:
+        return _start_streaming_server_locked(running)
+
+
+def _start_streaming_server_locked(running: bool | None = None) -> str | None:
     directory = streaming_server_dir()
     # Done before the probe: a server that is already running picks the fixed
     # binaries up on its next probe or conversion, without a restart.
     if directory is not None:
         _prepare_streaming_ffmpeg(directory)
+        _queue_streaming_ffmpeg_repair(directory)
     if running is None:
         running = responds(STREAMING_SERVER_SETTINGS)
     if running:
@@ -1099,6 +1338,81 @@ def _repair_comet_env(path: Path) -> bool:
     return True
 
 
+def _comet_env_value(rest: str) -> str:
+    """The value of a .env line, without its inline comment or quotes."""
+    value, _marker, _comment = rest.partition("#")
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        value = value[1:-1].strip()
+    return value
+
+
+def _enable_default_comet_scrapers(path: Path) -> bool:
+    """Turn on DowFlow's public scrapers when Comet has none enabled.
+
+    A ``.env`` copied from ``.env-sample`` has every ``SCRAPE_*`` setting at
+    ``False``, and Comet's ScraperManager skips a disabled scraper: the engine
+    started fine but returned no stream.  Only a file with no enabled scraper
+    is changed; a configuration where the user enabled one is kept as it is.
+    The live timeout drops to 15 s so one dead indexer cannot outlast the 25 s
+    the addon waits for Comet.
+    """
+    try:
+        original = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    lines = original.splitlines(keepends=True)
+    enabled = False
+    for line in lines:
+        name, separator, rest = line.rstrip("\r\n").partition("=")
+        name = name.strip()
+        if not separator or not name.startswith("SCRAPE_"):
+            continue
+        if _comet_env_value(rest).lower() in _COMET_SCRAPER_MODES:
+            enabled = True
+            break
+    if enabled:
+        return False
+
+    updated: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        name, separator, rest = body.partition("=")
+        name = name.strip()
+        if separator and name in _COMET_DEFAULT_SCRAPERS:
+            _value, marker, comment = rest.partition("#")
+            suffix = f" {marker}{comment}" if marker else ""
+            updated.append(f"{name}=live{suffix}{ending}")
+            seen.add(name)
+            continue
+        if separator and name == "LIVE_SCRAPE_TIMEOUT":
+            value, marker, comment = rest.partition("#")
+            if value.strip() in {"", "30"}:
+                suffix = f" {marker}{comment}" if marker else ""
+                updated.append(
+                    f"{name}={_COMET_DEFAULT_LIVE_TIMEOUT}{suffix}{ending}"
+                )
+                continue
+        updated.append(line)
+    missing = [name for name in _COMET_DEFAULT_SCRAPERS if name not in seen]
+    if missing:
+        if updated and not updated[-1].endswith(("\n", "\r")):
+            updated[-1] += "\n"
+        updated.extend(f"{name}=live\n" for name in missing)
+    try:
+        path.write_text("".join(updated), encoding="utf-8")
+    except OSError as error:
+        log.warning("[film] Comet .env could not enable the default scrapers: %s", error)
+        return False
+    log.info(
+        "[film] Enabled Comet's default scrapers: %s",
+        ", ".join(_COMET_DEFAULT_SCRAPERS),
+    )
+    return True
+
+
 def _start_comet(running: bool | None = None) -> str | None:
     # The stack, the status route and the Stremio mount can all ask for Comet
     # at once: the probe and the spawn must be one step, or two writers open
@@ -1163,6 +1477,7 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
     if not python.is_file():
         return "Comet has no Python environment yet. Run `uv sync` inside the Comet folder."
     _repair_comet_env(directory / ".env")
+    _enable_default_comet_scrapers(directory / ".env")
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
     environment["PYTHONUNBUFFERED"] = "1"
@@ -1505,6 +1820,7 @@ def ensure_runtime(notify) -> list[str]:
             try:
                 shutil.copyfile(comet / ".env-sample", comet / ".env")
                 _repair_comet_env(comet / ".env")
+                _enable_default_comet_scrapers(comet / ".env")
                 notify("[SETUP] Created Comet's .env from .env-sample.")
             except OSError as error:
                 problems.append(f"Comet's .env could not be created: {error}")
@@ -1512,6 +1828,7 @@ def ensure_runtime(notify) -> list[str]:
             # A .env copied by an older version still carries the empty JSON
             # list that stops Comet from starting; repair it in place.
             _repair_comet_env(comet / ".env")
+            _enable_default_comet_scrapers(comet / ".env")
         if not (comet / ".venv").is_dir():
             uv = shutil.which("uv")
             if uv is None:
@@ -1643,6 +1960,7 @@ def status() -> dict:
                 "label": "Stremio Streaming Server",
                 "running": streaming_running,
                 "available": streaming_server_dir() is not None,
+                "ffmpeg_setup": _streaming_ffmpeg_status(),
             },
             "comet": {
                 "label": "Comet (torrent engine)",

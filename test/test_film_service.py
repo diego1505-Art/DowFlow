@@ -280,9 +280,50 @@ class CometEnvTests(unittest.TestCase):
             self.assertIsNone(error)
             self.assertEqual(
                 env.read_text(encoding="utf-8").strip(),
-                "DATABASE_READ_REPLICA_URLS=[]",
+                "DATABASE_READ_REPLICA_URLS=[]\n"
+                "SCRAPE_TORRENTIO=live\n"
+                "SCRAPE_ZILEAN=live\n"
+                "SCRAPE_STREMTHRU=live",
             )
             spawn.assert_called_once()
+
+    def test_comet_without_any_scraper_gets_dowflow_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / ".env"
+            env.write_text(
+                "DATABASE_URL=sqlite:///comet.db\n"
+                "SCRAPE_LOCK_TTL=300\n"
+                "LIVE_SCRAPE_TIMEOUT=30 # Max runtime\n"
+                "SCRAPE_TORRENTIO=False # Torrentio\n"
+                "SCRAPE_ZILEAN=False\n"
+                "SCRAPE_NYAA=False\n",
+                encoding="utf-8",
+            )
+
+            self.assertTrue(film_service._enable_default_comet_scrapers(env))
+            updated = env.read_text(encoding="utf-8")
+
+            self.assertIn("SCRAPE_TORRENTIO=live # Torrentio", updated)
+            self.assertIn("SCRAPE_ZILEAN=live\n", updated)
+            self.assertIn("SCRAPE_STREMTHRU=live\n", updated)
+            self.assertIn("LIVE_SCRAPE_TIMEOUT=15 # Max runtime", updated)
+            self.assertIn("SCRAPE_NYAA=False\n", updated)
+            self.assertIn("DATABASE_URL=sqlite:///comet.db\n", updated)
+            self.assertFalse(film_service._enable_default_comet_scrapers(env))
+
+    def test_comet_scrapers_enabled_by_the_user_are_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / ".env"
+            original = (
+                "LIVE_SCRAPE_TIMEOUT=30\n"
+                "SCRAPE_TORRENTIO=False\n"
+                "SCRAPE_NYAA=live # user choice\n"
+                "SCRAPE_STREMTHRU=background\n"
+            )
+            env.write_text(original, encoding="utf-8")
+
+            self.assertFalse(film_service._enable_default_comet_scrapers(env))
+            self.assertEqual(env.read_text(encoding="utf-8"), original)
 
     def test_concurrent_stack_requests_start_comet_once(self) -> None:
         calls: list[int] = []
@@ -811,6 +852,138 @@ class FirstLaunchStremioTests(unittest.TestCase):
                 any("build_stremio_fork.py" in " ".join(command) for command in commands),
                 commands,
             )
+
+
+class StreamingFfmpegRepairTests(unittest.TestCase):
+    """The WinGet Stremio Service zip ships FFmpeg without the DLLs it imports."""
+
+    LIBRARIES = {"avcodec-58.dll": 4, "avutil-56.dll": 3}
+
+    def _server_dir(self, folder: str) -> Path:
+        directory = Path(folder) / "stremio-service"
+        directory.mkdir(parents=True)
+        for name in ("ffmpeg.exe", "ffprobe.exe"):
+            (directory / name).write_bytes(b"exe")
+        return directory
+
+    def test_a_server_with_its_dlls_needs_no_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = self._server_dir(folder)
+            for name in self.LIBRARIES:
+                (directory / name).write_bytes(b"dll")
+            with (
+                mock.patch.object(film_service, "_STREAMING_FFMPEG_LIBRARIES", self.LIBRARIES),
+                mock.patch.object(film_service, "stremio_desktop_dir", return_value=None),
+                mock.patch.object(
+                    film_service,
+                    "_streaming_ffmpeg_folder",
+                    return_value=Path(folder) / "dowflow-ffmpeg",
+                ),
+            ):
+                self.assertFalse(film_service._streaming_ffmpeg_repair_needed(directory))
+
+    def test_the_winget_install_needs_its_missing_dlls(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = self._server_dir(folder)
+            with (
+                mock.patch.object(film_service, "_STREAMING_FFMPEG_LIBRARIES", self.LIBRARIES),
+                mock.patch.object(film_service, "stremio_desktop_dir", return_value=None),
+                mock.patch.object(
+                    film_service,
+                    "_streaming_ffmpeg_folder",
+                    return_value=Path(folder) / "dowflow-ffmpeg",
+                ),
+            ):
+                self.assertTrue(film_service._streaming_ffmpeg_repair_needed(directory))
+
+    def test_the_missing_libraries_are_downloaded_next_to_the_binaries(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = self._server_dir(folder)
+            target = Path(folder) / "dowflow-ffmpeg"
+            payloads = {"avcodec-58.dll": b"abcd", "avutil-56.dll": b"xyz"}
+
+            class FakeResponse:
+                def __init__(self, body: bytes) -> None:
+                    self.body = body
+                    self.offset = 0
+
+                def read(self, size: int = -1) -> bytes:
+                    chunk = self.body[self.offset:self.offset + size]
+                    self.offset += len(chunk)
+                    return chunk
+
+                def __enter__(self) -> "FakeResponse":
+                    return self
+
+                def __exit__(self, *args) -> None:
+                    return None
+
+            def fake_urlopen(request, timeout=0):
+                name = str(request.full_url).rsplit("/", 1)[-1]
+                return FakeResponse(payloads[name])
+
+            with (
+                mock.patch.object(film_service, "_STREAMING_FFMPEG_LIBRARIES", self.LIBRARIES),
+                mock.patch.object(
+                    film_service.urllib.request, "urlopen", side_effect=fake_urlopen
+                ) as urlopen,
+            ):
+                ok = film_service._download_streaming_ffmpeg(target, directory)
+
+            self.assertTrue(ok)
+            self.assertEqual((target / "ffmpeg.exe").read_bytes(), b"exe")
+            self.assertEqual((target / "avcodec-58.dll").read_bytes(), b"abcd")
+            self.assertEqual((target / "avutil-56.dll").read_bytes(), b"xyz")
+            self.assertEqual(urlopen.call_count, 2)
+
+    def test_an_incomplete_download_is_not_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "dowflow-ffmpeg"
+            target.mkdir()
+            destination = target / "avcodec-58.dll"
+
+            class Truncated:
+                def __init__(self) -> None:
+                    self.body = b"ab"
+
+                def read(self, size: int = -1) -> bytes:
+                    chunk, self.body = self.body, b""
+                    return chunk
+
+                def __enter__(self) -> "Truncated":
+                    return self
+
+                def __exit__(self, *args) -> None:
+                    return None
+
+            with mock.patch.object(
+                film_service.urllib.request, "urlopen", return_value=Truncated()
+            ):
+                self.assertFalse(
+                    film_service._download_file(
+                        "https://example.test/avcodec-58.dll", destination, 4
+                    )
+                )
+            self.assertFalse(destination.exists())
+            self.assertFalse(destination.with_name("avcodec-58.dll.part").exists())
+
+    def test_the_repaired_copy_is_handed_to_the_streaming_server(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "dowflow-ffmpeg"
+            target.mkdir()
+            (target / "ffmpeg.exe").write_bytes(b"exe")
+            (target / "ffprobe.exe").write_bytes(b"exe")
+            for name, size in self.LIBRARIES.items():
+                (target / name).write_bytes(b"x" * size)
+            with (
+                mock.patch.object(film_service, "_STREAMING_FFMPEG_LIBRARIES", self.LIBRARIES),
+                mock.patch.object(film_service, "stremio_desktop_dir", return_value=None),
+                mock.patch.object(film_service, "_streaming_ffmpeg_folder", return_value=target),
+            ):
+                environment = film_service._streaming_environment()
+
+            self.assertEqual(environment["FFMPEG_BIN"], str(target / "ffmpeg.exe"))
+            self.assertEqual(environment["FFPROBE_BIN"], str(target / "ffprobe.exe"))
 
 
 class FilmStatusTests(unittest.TestCase):

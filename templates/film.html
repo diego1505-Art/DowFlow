@@ -28,6 +28,31 @@
         #dowflowNotice.visible { opacity: 1; transform: translate(-50%, 0); }
         #dowflowNotice[data-error="1"] { border-color: #7d2a2a; background: #2a1a1c; }
 
+        /* Without the Stremio Streaming Server every torrent ends on "Video is
+           not supported": warn before a stream is picked, with the command
+           that installs the server. Dismissable, drawn above the frame. */
+        #dowflowStreamingWarning {
+            position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+            display: none; align-items: flex-start; gap: 12px; z-index: 15;
+            width: min(680px, calc(100% - 36px)); padding: 12px 12px 12px 16px;
+            border-radius: 10px; background: #2a1f12; color: #f6e7cf;
+            border: 1px solid #6d4b1f; box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+            font-size: 13.5px; line-height: 1.45;
+        }
+        #dowflowStreamingWarning[data-visible="1"] { display: flex; }
+        #dowflowStreamingWarning code {
+            display: block; margin-top: 6px; padding: 6px 8px; border-radius: 6px;
+            background: rgba(0, 0, 0, .35); color: #fff3dd;
+            font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px;
+            word-break: break-all; user-select: all;
+        }
+        #dowflowStreamingWarningClose {
+            flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px;
+            background: transparent; color: #f6e7cf; font-size: 18px; line-height: 1;
+            cursor: pointer;
+        }
+        #dowflowStreamingWarningClose:hover { background: rgba(255, 255, 255, .12); }
+
         /* The local player can fail to start (missing folder, broken checkout,
            a port taken by another program): say so instead of staying black. */
         #dowflowBoot {
@@ -52,6 +77,10 @@
 <body>
     <iframe id="stremioFrame" title="Stremio" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write"></iframe>
     <div id="dowflowNotice" role="status" aria-live="polite"></div>
+    <div id="dowflowStreamingWarning" role="alert">
+        <div id="dowflowStreamingWarningText"></div>
+        <button id="dowflowStreamingWarningClose" type="button" aria-label="Dismiss">&times;</button>
+    </div>
     <div id="dowflowBoot" role="alert">
         <div class="dowflow-boot-card">
             <h2>Movies / Series could not start</h2>
@@ -184,6 +213,78 @@
         // downloading".
         const STREAMING_SERVER = STACK.streaming_server_url || "http://127.0.0.1:11470/";
 
+        // The player can only play a torrent or a proxied stream through the
+        // Stremio Streaming Server.  Without it the <video> element receives a
+        // playlist it cannot decode and shows "Video is not supported": say it
+        // before a stream is picked, with the command that installs the server.
+        const WINGET_STREAMING_SERVER = "winget install --id Stremio.StremioService -e --accept-package-agreements --accept-source-agreements";
+        const STREAMING_MISSING = "Torrents cannot play: the Stremio Streaming Server is not installed. "
+            + "Install it in PowerShell, then restart DowFlow:";
+        const STREAMING_STOPPED = "The Stremio Streaming Server is not answering: torrents will end on "
+            + "\"Video is not supported\". Restart DowFlow; if it still fails, check that port 11470 is free.";
+        const STREAMING_PREPARING = "Preparing torrent playback: downloading the Streaming Server's FFmpeg libraries once (";
+        const STREAMING_SETUP_FAILED = "The Streaming Server's FFmpeg libraries could not be downloaded. "
+            + "Check the Internet connection, then restart DowFlow.";
+        let streamingWarningDismissed = false;
+
+        function showStreamingWarning(message, command) {
+            const box = document.getElementById("dowflowStreamingWarning");
+            const text = document.getElementById("dowflowStreamingWarningText");
+            if (!box || !text) return;
+            text.textContent = message;
+            if (command) {
+                const code = document.createElement("code");
+                code.textContent = command;
+                text.appendChild(code);
+            }
+            box.dataset.visible = "1";
+        }
+
+        function hideStreamingWarning() {
+            const box = document.getElementById("dowflowStreamingWarning");
+            if (box) box.dataset.visible = "";
+        }
+
+        document.getElementById("dowflowStreamingWarningClose").addEventListener("click", () => {
+            streamingWarningDismissed = true;
+            hideStreamingWarning();
+        });
+
+        // The frame opens before the Streaming Server has finished starting:
+        // look again a few seconds later and say if it never answered. When
+        // its FFmpeg libraries are being downloaded (the WinGet package ships
+        // ffmpeg.exe without the DLLs it needs), show the progress until the
+        // server is restarted with a working pair.
+        function verifyStreamingServer(delay, retries) {
+            window.setTimeout(async () => {
+                const status = await refresh();
+                const streaming = status && status.services && status.services.streaming_server;
+                if (!streaming || streamingWarningDismissed) return;
+                if (!streaming.available) {
+                    showStreamingWarning(STREAMING_MISSING, WINGET_STREAMING_SERVER);
+                    return;
+                }
+                const setup = streaming.ffmpeg_setup || {};
+                if (setup.downloading) {
+                    showStreamingWarning(STREAMING_PREPARING + (setup.percent || 0) + "%).");
+                    verifyStreamingServer(2500, retries);
+                    return;
+                }
+                if (setup.error) {
+                    showStreamingWarning(STREAMING_SETUP_FAILED);
+                    return;
+                }
+                if (streaming.running) {
+                    hideStreamingWarning();
+                    return;
+                }
+                showStreamingWarning(STREAMING_STOPPED);
+                if (retries > 0) {
+                    verifyStreamingServer(2500, retries - 1);
+                }
+            }, delay);
+        }
+
         // The library is shared through DowFlow's server: Stremio is told where
         // that endpoint lives, and whether this window is the app (which seeds
         // the shared copy) or a browser tab (which follows it).
@@ -204,6 +305,7 @@
             if (loaded || !url) return;
             loaded = true;
             frame.src = stremioUrl(url);
+            verifyStreamingServer(12000, 12);
         }
 
         async function refresh() {
@@ -242,6 +344,10 @@
 
         async function boot() {
             hideBootError();
+            const initialStreaming = STACK.services && STACK.services.streaming_server;
+            if (initialStreaming && !initialStreaming.available) {
+                showStreamingWarning(STREAMING_MISSING, WINGET_STREAMING_SERVER);
+            }
             // No loading screen: the frame stays black for the few seconds the
             // local Stremio server needs, then it is shown.
             const web = STACK.services && STACK.services.stremio_web;

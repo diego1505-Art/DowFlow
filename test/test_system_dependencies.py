@@ -273,7 +273,7 @@ def test_install_archive_checks_the_hash_and_extracts_the_folder(tmp_path, monke
     monkeypatch.setattr(
         system_dependencies,
         "_download",
-        lambda url, destination: destination.write_bytes(archive.read_bytes()),
+        lambda url, destination, label="": destination.write_bytes(archive.read_bytes()),
     )
     destination = tmp_path / "tools" / "node"
 
@@ -291,7 +291,7 @@ def test_install_archive_rejects_a_bad_hash(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         system_dependencies,
         "_download",
-        lambda url, destination: destination.write_bytes(archive.read_bytes()),
+        lambda url, destination, label="": destination.write_bytes(archive.read_bytes()),
     )
     destination = tmp_path / "tools" / "uv"
 

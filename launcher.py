@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+import console_progress
 from build_export import liner_sources_are_built
 from build_export import newest_mtime as _newest_mtime
 from config import SUBPROCESS_CREATION_FLAGS, get_data_root
@@ -129,6 +130,23 @@ def _confirm(prompt: str) -> bool:
     except (EOFError, OSError):
         return False
     return answer in {"o", "oui", "y", "yes"}
+
+
+def _setup_command(
+    command: list[str], cwd: Path, label: str
+) -> subprocess.CompletedProcess[str]:
+    """Run a setup command under a spinner; keep its output for failures."""
+    with console_progress.spinning(label):
+        return subprocess.run(
+            command,
+            cwd=str(cwd),
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
 
 
 # ── Project location ─────────────────────────────────────────────────────────
@@ -413,10 +431,10 @@ def _restart_inside_venv(root: Path) -> int | None:
     python = _venv_python(root)
     if python is None:
         _log("[SETUP] Creating the virtual environment (first launch)...")
-        created = subprocess.run(
+        created = _setup_command(
             [sys.executable, "-m", "venv", str(root / ".venv")],
-            cwd=str(root),
-            check=False,
+            root,
+            "Creating the Python virtual environment",
         )
         if created.returncode != 0:
             _log("[ERROR] Could not create .venv. Install Python 3.10+ in PATH and retry.")
@@ -550,18 +568,23 @@ def _ensure_dependencies(root: Path) -> None:
     _log("[SETUP] Checking dependencies...")
     failed = False
     if install_requirements:
-        installed = subprocess.run(
-            _pip_command("-r", "requirements.txt"), cwd=str(root), check=False
+        installed = _setup_command(
+            _pip_command("-r", "requirements.txt"),
+            root,
+            "Installing Python dependencies",
         )
         if installed.returncode != 0:
             failed = True
+            detail = _last_output_line(installed)
+            if detail:
+                _log(f"[WARNING] Python dependencies could not be installed: {detail}")
         # A fresh venv has no Playwright when the probe above runs, and a new
         # version needs another Chromium build: the answer is only reliable
         # once pip has installed the pinned requirements.
         chromium_installed = _chromium_is_installed()
     if update_yt_dlp:
-        updated = subprocess.run(
-            _pip_command("-U", "yt-dlp"), cwd=str(root), check=False
+        updated = _setup_command(
+            _pip_command("-U", "yt-dlp"), root, "Updating yt-dlp"
         )
         if updated.returncode != 0 and not failed:
             # Offline or PyPI down: the installed yt-dlp still works, so the
@@ -570,11 +593,15 @@ def _ensure_dependencies(root: Path) -> None:
 
     if not chromium_installed:
         _log("[SETUP] Installing Playwright Chromium (once per Playwright version)...")
-        if subprocess.run(
+        playwright_install = _setup_command(
             [sys.executable, "-m", "playwright", "install", "chromium"],
-            cwd=str(root),
-            check=False,
-        ).returncode != 0:
+            root,
+            "Downloading and installing Playwright Chromium",
+        )
+        if playwright_install.returncode != 0:
+            detail = _last_output_line(playwright_install)
+            if detail:
+                _log(f"[WARNING] Playwright Chromium could not be installed: {detail}")
             failed = True
         elif not _chromium_is_available():
             failed = True
@@ -1691,7 +1718,8 @@ def _ensure_electron_runtime(root: Path, liner: Path) -> None:
             "desktop/liner/node_modules and click Music again"
         )
     _log("[MUSIC] Downloading the Electron runtime...")
-    completed = _run_music_command([_node_for_music(root), str(installer)], electron)
+    with console_progress.spinning("Downloading the Electron runtime"):
+        completed = _run_music_command([_node_for_music(root), str(installer)], electron)
     detail = _music_output_tail(completed)
     if completed.returncode or not (electron / "dist" / name).is_file():
         raise RuntimeError(detail or "the Electron runtime could not be downloaded")
@@ -1722,7 +1750,8 @@ def _prepare_music_sources(root: Path) -> None:
             "[MUSIC] First run: installing the Music dependencies "
             "(this takes a few minutes)..."
         )
-        completed = _run_music_command(command, liner)
+        with console_progress.spinning("Installing DowFlow Music dependencies"):
+            completed = _run_music_command(command, liner)
         if completed.returncode:
             detail = _music_output_tail(completed)
             raise RuntimeError(detail or "the Music dependencies could not be installed")
@@ -1730,7 +1759,8 @@ def _prepare_music_sources(root: Path) -> None:
     from build_export import _liner_toolchain
 
     _log("[MUSIC] Building the Music sources...")
-    _liner_toolchain(root, liner)
+    with console_progress.spinning("Building DowFlow Music"):
+        _liner_toolchain(root, liner)
 
 
 def liner_build_is_current(root: Path) -> bool:

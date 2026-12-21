@@ -160,10 +160,7 @@ def _install_ffmpeg(bin_folder: Path | None = None, progress_callback=None) -> s
         _read_url(
             FFMPEG_ARCHIVE_URL,
             archive_path,
-            progress_callback=(
-                lambda value: progress_callback(10 + value * 40 // 100)
-                if progress_callback is not None else None
-            ),
+            progress_callback=progress_callback,
         )
         if _sha256(archive_path) != expected_hash:
             raise RuntimeError("FFmpeg checksum mismatch; the archive was not installed.")
@@ -373,7 +370,14 @@ def ensure_external_dependencies(progress_callback=None) -> None:
     if not ffmpeg_ready or (
         latest_ffmpeg_hash and installed_ffmpeg_hash != latest_ffmpeg_hash
     ):
-        _install_ffmpeg(bin_folder, (lambda value: progress_callback(value, "Updating FFmpeg")) if progress_callback else None)
+        _install_ffmpeg(
+            bin_folder,
+            (
+                lambda value: progress_callback(10 + value * 40 // 100, "Updating FFmpeg")
+            )
+            if progress_callback
+            else None,
+        )
     elif progress_callback:
         progress_callback(50, "FFmpeg is up to date")
 

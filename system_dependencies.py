@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.request import Request, urlopen
 
+import console_progress
 from config import SUBPROCESS_CREATION_FLAGS, get_bin_folder
 from film_tooling import shim_command
 
@@ -262,12 +263,24 @@ def _read_url(url: str) -> bytes:
         return response.read()
 
 
-def _download(url: str, destination: Path) -> None:
+def _download(url: str, destination: Path, label: str = "file") -> None:
     request = Request(url, headers={"User-Agent": "DowFlow/1.0"})
     with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response, destination.open(
         "wb"
     ) as handle:
-        shutil.copyfileobj(response, handle, length=1024 * 1024)
+        total_header = response.headers.get("Content-Length")
+        total = int(total_header) if total_header and str(total_header).isdigit() else None
+        progress = console_progress.DownloadProgress(f"Downloading {label}", total)
+        downloaded = 0
+        try:
+            while chunk := response.read(256 * 1024):
+                handle.write(chunk)
+                downloaded += len(chunk)
+                progress.update(downloaded)
+        except BaseException:
+            progress.clear()
+            raise
+        progress.finish(downloaded)
 
 
 def _sha256(path: Path) -> str:
@@ -304,20 +317,22 @@ def _install_archive(
     checksum: str | None,
     destination: Path,
     executable: str,
+    label: str = "archive",
 ) -> None:
     """Download a zip, check its checksum, then copy it to ``destination``."""
     with tempfile.TemporaryDirectory(prefix="dowflow-tool-") as temporary:
         archive = Path(temporary) / "archive.zip"
-        _download(url, archive)
+        _download(url, archive, label)
         if checksum and _sha256(archive) != checksum.lower():
             raise RuntimeError("checksum mismatch; the archive was not installed.")
-        extracted = Path(temporary) / "extracted"
-        _extract_zip(archive, extracted)
-        root = _archive_root(extracted, executable)
-        if root is None:
-            raise RuntimeError(f"the archive did not contain {executable}.")
-        destination.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(root, destination, dirs_exist_ok=True)
+        with console_progress.spinning(f"Extracting {label}"):
+            extracted = Path(temporary) / "extracted"
+            _extract_zip(archive, extracted)
+            root = _archive_root(extracted, executable)
+            if root is None:
+                raise RuntimeError(f"the archive did not contain {executable}.")
+            destination.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(root, destination, dirs_exist_ok=True)
 
 
 def _git_archive() -> tuple[str, str | None]:
@@ -399,11 +414,12 @@ def _install_pnpm_npm(log) -> None:
         raise RuntimeError("npm is missing; install Node.js first.")
     log("[SETUP] Installing pnpm with npm...")
     try:
-        completed = subprocess.run(
-            [*shim_command(npm), "install", "-g", "pnpm"],
-            check=False,
-            timeout=INSTALL_TIMEOUT_SECONDS,
-        )
+        with console_progress.spinning("Installing pnpm with npm"):
+            completed = subprocess.run(
+                [*shim_command(npm), "install", "-g", "pnpm"],
+                check=False,
+                timeout=INSTALL_TIMEOUT_SECONDS,
+            )
     except (OSError, subprocess.SubprocessError) as error:
         raise RuntimeError(str(error)) from error
     if completed.returncode != 0:
@@ -415,20 +431,26 @@ def _install_from_download(dependency: Dependency, log) -> None:
     bin_folder = get_bin_folder()
     if dependency.key == "git":
         url, checksum = _git_archive()
-        _install_archive(url, checksum, bin_folder / "git", "cmd/git.exe")
+        _install_archive(url, checksum, bin_folder / "git", "cmd/git.exe", "Git")
     elif dependency.key == "node":
         url, checksum = _node_archive()
-        _install_archive(url, checksum, bin_folder / "node", "node.exe")
+        _install_archive(url, checksum, bin_folder / "node", "node.exe", "Node.js")
     elif dependency.key == "pnpm":
         _install_pnpm_npm(log)
     elif dependency.key == "uv":
         url, checksum = _uv_archive()
-        _install_archive(url, checksum, bin_folder / "uv", "uv.exe")
+        _install_archive(url, checksum, bin_folder / "uv", "uv.exe", "uv")
     elif dependency.key == "ffmpeg":
         from bootstrap import _install_ffmpeg
 
         bin_folder.mkdir(parents=True, exist_ok=True)
-        _install_ffmpeg(bin_folder)
+        progress = console_progress.DownloadProgress("Downloading FFmpeg")
+        try:
+            _install_ffmpeg(bin_folder, progress.update_percent)
+        except BaseException:
+            progress.clear()
+            raise
+        progress.finish()
     else:
         raise RuntimeError(f"no download is known for {dependency.key}.")
 

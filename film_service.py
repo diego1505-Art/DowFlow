@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import console_progress
 from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
 from film_tooling import STREMIO_PATCH_STAMP
 from film_tooling import child_environment as _child_environment
@@ -1454,7 +1455,10 @@ def ensure_runtime(notify) -> list[str]:
             f"[SETUP] Downloading {label} (first launch only, "
             "this can take several minutes)..."
         )
-        ok, detail = _run_step([git, "clone", "--depth", "1", repo, str(path)], films_root)
+        with console_progress.spinning(f"Downloading {label}"):
+            ok, detail = _run_step(
+                [git, "clone", "--depth", "1", repo, str(path)], films_root
+            )
         if not ok:
             problems.append(f"{label} could not be downloaded: {detail}")
 
@@ -1476,9 +1480,10 @@ def ensure_runtime(notify) -> list[str]:
                     "[SETUP] Building the DowFlow Stremio fork "
                     "(this can take a few minutes)..."
                 )
-                ok, detail = _run_step(
-                    [sys.executable, str(fork_script)], SOURCE_DIR
-                )
+                with console_progress.spinning("Building the DowFlow Stremio fork"):
+                    ok, detail = _run_step(
+                        [sys.executable, str(fork_script)], SOURCE_DIR
+                    )
                 if not ok:
                     problems.append(
                         f"The DowFlow Stremio fork could not be built: {detail}"
@@ -1511,7 +1516,10 @@ def ensure_runtime(notify) -> list[str]:
                 )
             else:
                 notify("[SETUP] Installing Comet dependencies (uv sync)...")
-                ok, detail = _run_step([uv, "sync", "--python", "3.13"], comet)
+                with console_progress.spinning(
+                    "Installing Comet dependencies (uv sync)"
+                ):
+                    ok, detail = _run_step([uv, "sync", "--python", "3.13"], comet)
                 if not ok:
                     problems.append(f"Comet dependencies could not be installed: {detail}")
 

@@ -15,6 +15,7 @@ log = get_logger("jobs")
 
 _LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _MAX_JOBS = 200
 
 # Allowed fields in job.result (never the raw yt-dlp info dictionary)
@@ -79,6 +80,7 @@ def _new_job(url: str, meta: dict[str, Any] | None = None) -> str:
             )
             for jid, _ in finished[: max(1, len(finished) // 4)]:
                 _JOBS.pop(jid, None)
+                _CANCEL_EVENTS.pop(jid, None)
         _JOBS[job_id] = {
             "id": job_id,
             "url": url,
@@ -112,6 +114,10 @@ def update_job(job_id: str, **fields: Any) -> None:
     with _LOCK:
         job = _JOBS.get(job_id)
         if not job:
+            return
+        # A canceled job is closed: a late progress event must not reopen it
+        # while its transfer thread finishes stopping.
+        if job.get("status") == "canceled" and fields.get("status") != "canceled":
             return
         job.update(fields)
 
@@ -149,8 +155,54 @@ def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
         return [_public_job(job) for job in items[:limit]]
 
 
+def _cancel_requested(job_id: str) -> bool:
+    with _LOCK:
+        event = _CANCEL_EVENTS.get(job_id)
+        return bool(event and event.is_set())
+
+
+def _cancel_error() -> BaseException:
+    """yt-dlp's own cancel exception, which aborts a transfer at once."""
+    try:
+        from yt_dlp.utils import DownloadCancelled
+
+        return DownloadCancelled("Canceled by user")
+    except Exception:  # pragma: no cover - yt-dlp always ships it
+        return RuntimeError("Canceled by user")
+
+
+def _is_cancelled_error(error: BaseException) -> bool:
+    try:
+        from yt_dlp.utils import DownloadCancelled
+    except Exception:  # pragma: no cover - yt-dlp always ships it
+        return False
+    return isinstance(error, DownloadCancelled)
+
+
+def cancel_job(job_id: str) -> bool:
+    """Ask a queued or running job to stop at its next progress event.
+
+    The progress hook raises yt-dlp's cancel exception so the bytes stop
+    moving at once; the partial file stays on disk.  The job is marked
+    ``canceled`` right away so a polling page stops waiting.
+    """
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if not job or job.get("status") not in {"queued", "running"}:
+            return False
+        _CANCEL_EVENTS.setdefault(job_id, threading.Event()).set()
+        job["status"] = "canceled"
+        job["speed"] = None
+        job["eta"] = None
+        job["message"] = "Canceled by user"
+        job["finished_at"] = time.time()
+    return True
+
+
 def make_progress_hook(job_id: str) -> Callable[[dict[str, Any]], None]:
     def hook(d: dict[str, Any]) -> None:
+        if _cancel_requested(job_id):
+            raise _cancel_error()
         status = d.get("status")
         if status == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
@@ -210,53 +262,80 @@ def start_download_job(
     def runner() -> None:
         from download_core import slot
 
-        with slot("video"):
-            update_job(job_id, message="Starting...")
-            try:
-                kwargs_with_hook = dict(kwargs)
-                kwargs_with_hook["progress_hook"] = make_progress_hook(job_id)
-                result = download_fn(url, **kwargs_with_hook)
-                result_dict = result if isinstance(result, dict) else {}
-                safe = sanitize_job_result(result_dict or None)
-                filepath = (safe or {}).get("filepath") or result_dict.get("filepath")
-                if result_dict.get("skipped"):
+        try:
+            with slot("video"):
+                if _cancel_requested(job_id):
                     update_job(
                         job_id,
-                        status="skipped",
-                        progress=100.0,
-                        message=(safe or {}).get("reason") or "Skipped",
-                        result=safe,
+                        status="canceled",
+                        message="Canceled by user",
                         finished_at=time.time(),
                     )
-                elif filepath:
-                    update_job(
-                        job_id,
-                        status="success",
-                        progress=100.0,
-                        message=(safe or {}).get("filename") or "OK",
-                        result=safe,
-                        finished_at=time.time(),
-                    )
-                else:
+                    return
+                update_job(job_id, message="Starting...")
+                try:
+                    kwargs_with_hook = dict(kwargs)
+                    kwargs_with_hook["progress_hook"] = make_progress_hook(job_id)
+                    result = download_fn(url, **kwargs_with_hook)
+                    result_dict = result if isinstance(result, dict) else {}
+                    safe = sanitize_job_result(result_dict or None)
+                    filepath = (safe or {}).get("filepath") or result_dict.get("filepath")
+                    if _cancel_requested(job_id):
+                        update_job(
+                            job_id,
+                            status="canceled",
+                            message="Canceled by user",
+                            finished_at=time.time(),
+                        )
+                    elif result_dict.get("skipped"):
+                        update_job(
+                            job_id,
+                            status="skipped",
+                            progress=100.0,
+                            message=(safe or {}).get("reason") or "Skipped",
+                            result=safe,
+                            finished_at=time.time(),
+                        )
+                    elif filepath:
+                        update_job(
+                            job_id,
+                            status="success",
+                            progress=100.0,
+                            message=(safe or {}).get("filename") or "OK",
+                            result=safe,
+                            finished_at=time.time(),
+                        )
+                    else:
+                        update_job(
+                            job_id,
+                            status="failed",
+                            progress=100.0,
+                            message=(safe or {}).get("error") or "Failed",
+                            error=(safe or {}).get("error"),
+                            result=safe,
+                            finished_at=time.time(),
+                        )
+                except Exception as e:
+                    if _cancel_requested(job_id) or _is_cancelled_error(e):
+                        update_job(
+                            job_id,
+                            status="canceled",
+                            message="Canceled by user",
+                            finished_at=time.time(),
+                        )
+                        return
+                    log.error("Job %s failed: %s", job_id, e, exc_info=True)
                     update_job(
                         job_id,
                         status="failed",
                         progress=100.0,
-                        message=(safe or {}).get("error") or "Failed",
-                        error=(safe or {}).get("error"),
-                        result=safe,
+                        message=str(e),
+                        error=str(e),
                         finished_at=time.time(),
                     )
-            except Exception as e:
-                log.error("Job %s failed: %s", job_id, e, exc_info=True)
-                update_job(
-                    job_id,
-                    status="failed",
-                    progress=100.0,
-                    message=str(e),
-                    error=str(e),
-                    finished_at=time.time(),
-                )
+        finally:
+            with _LOCK:
+                _CANCEL_EVENTS.pop(job_id, None)
 
     threading.Thread(target=runner, name=f"dl-{job_id}", daemon=True).start()
     return job_id

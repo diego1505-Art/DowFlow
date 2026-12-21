@@ -2401,7 +2401,7 @@ https://example.com/video..."
                 if (typeof onProgress === "function") {
                     onProgress(job);
                 }
-                if (["success", "failed", "skipped"].includes(job.status)) {
+                if (["success", "failed", "skipped", "canceled"].includes(job.status)) {
                     return job;
                 }
                 await sleep(pollMs);

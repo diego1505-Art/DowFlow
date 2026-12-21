@@ -28,6 +28,57 @@
         #dowflowNotice.visible { opacity: 1; transform: translate(-50%, 0); }
         #dowflowNotice[data-error="1"] { border-color: #7d2a2a; background: #2a1a1c; }
 
+        /* Downloads started from the player's ⋯ menu: progress, Cancel and
+           the saved file, drawn above the Stremio frame. */
+        #dowflowDownloads {
+            position: fixed; right: 18px; bottom: 18px; z-index: 16;
+            display: flex; flex-direction: column; gap: 10px;
+            width: min(380px, calc(100% - 36px));
+            pointer-events: none;
+        }
+        .dowflow-download {
+            pointer-events: auto; padding: 12px 14px; border-radius: 12px;
+            background: #1d1f27; color: #f2f3f7; border: 1px solid #2f3340;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+            font-size: 13px; line-height: 1.4;
+        }
+        .dowflow-download[data-state="success"] { border-color: #2c6b45; }
+        .dowflow-download[data-state="failed"] { border-color: #7d2a2a; background: #2a1a1c; }
+        .dowflow-download-head { display: flex; align-items: flex-start; gap: 10px; }
+        .dowflow-download-text { flex: 1; min-width: 0; }
+        .dowflow-download-title { font-weight: 600; overflow-wrap: anywhere; }
+        .dowflow-download-detail {
+            margin-top: 3px; color: #aab0bd; font-size: 12px; overflow-wrap: anywhere;
+        }
+        .dowflow-download-close {
+            flex: none; width: 22px; height: 22px; border: 0; border-radius: 6px;
+            background: transparent; color: #aab0bd; font-size: 16px; line-height: 1;
+            cursor: pointer;
+        }
+        .dowflow-download-close:hover { background: rgba(255, 255, 255, .12); color: #f2f3f7; }
+        .dowflow-download-close[hidden] { display: none; }
+        .dowflow-download-bar {
+            margin-top: 8px; height: 5px; border-radius: 999px;
+            background: #2c3040; overflow: hidden;
+        }
+        .dowflow-download-fill {
+            height: 100%; width: 0%; background: #4f8cff;
+            transition: width .2s ease;
+        }
+        .dowflow-download[data-state="success"] .dowflow-download-fill { background: #3fb46f; }
+        .dowflow-download[data-state="failed"] .dowflow-download-fill { background: #c25050; }
+        .dowflow-download[data-state="canceled"] .dowflow-download-fill { background: #6b7080; }
+        .dowflow-download-actions {
+            margin-top: 9px; display: flex; justify-content: flex-end;
+        }
+        .dowflow-download-actions[hidden] { display: none; }
+        .dowflow-download-cancel {
+            padding: 5px 12px; border-radius: 7px; border: 1px solid #3a4152;
+            background: #232733; color: #f2f3f7; font-size: 12.5px; cursor: pointer;
+        }
+        .dowflow-download-cancel:hover { background: #2b3040; }
+        .dowflow-download-cancel:disabled { opacity: .6; cursor: default; }
+
         /* Without the Stremio Streaming Server every torrent ends on "Video is
            not supported": warn before a stream is picked, with the command
            that installs the server. Dismissable, drawn above the frame. */
@@ -77,6 +128,7 @@
 <body>
     <iframe id="stremioFrame" title="Stremio" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write"></iframe>
     <div id="dowflowNotice" role="status" aria-live="polite"></div>
+    <div id="dowflowDownloads" aria-live="polite"></div>
     <div id="dowflowStreamingWarning" role="alert">
         <div id="dowflowStreamingWarningText"></div>
         <button id="dowflowStreamingWarningClose" type="button" aria-label="Dismiss">&times;</button>
@@ -108,6 +160,209 @@
         // page cannot download by itself (WebView2 downloads are disabled) and
         // DowFlow already owns the download folder and its job list.
         let lastDownload = { url: null, at: 0 };
+        const downloadCards = new Map();
+        const DOWNLOAD_TERMINAL = new Set(["success", "failed", "skipped", "canceled"]);
+
+        function formatSpeed(bytesPerSecond) {
+            let value = Number(bytesPerSecond);
+            if (!isFinite(value) || value <= 0) return "";
+            const units = ["B/s", "KB/s", "MB/s", "GB/s"];
+            let index = 0;
+            while (value >= 1024 && index < units.length - 1) {
+                value /= 1024;
+                index += 1;
+            }
+            return (value >= 100 ? value.toFixed(0) : value.toFixed(1)) + " " + units[index];
+        }
+
+        function formatEta(seconds) {
+            const total = Math.round(Number(seconds));
+            if (!isFinite(total) || total <= 0) return "";
+            const minutes = Math.floor(total / 60);
+            const rest = total % 60;
+            return minutes
+                ? minutes + " min " + String(rest).padStart(2, "0") + " s"
+                : rest + " s";
+        }
+
+        function createDownloadCard(jobId) {
+            const panel = document.getElementById("dowflowDownloads");
+            const card = document.createElement("div");
+            card.className = "dowflow-download";
+            card.dataset.state = "running";
+
+            const head = document.createElement("div");
+            head.className = "dowflow-download-head";
+            const text = document.createElement("div");
+            text.className = "dowflow-download-text";
+            const title = document.createElement("div");
+            title.className = "dowflow-download-title";
+            title.textContent = "Starting download...";
+            const detail = document.createElement("div");
+            detail.className = "dowflow-download-detail";
+            text.append(title, detail);
+
+            const close = document.createElement("button");
+            close.type = "button";
+            close.className = "dowflow-download-close";
+            close.textContent = "×";
+            close.setAttribute("aria-label", "Close");
+            close.hidden = true;
+            close.addEventListener("click", () => {
+                downloadCards.delete(jobId);
+                card.remove();
+            });
+            head.append(text, close);
+
+            const bar = document.createElement("div");
+            bar.className = "dowflow-download-bar";
+            const fill = document.createElement("div");
+            fill.className = "dowflow-download-fill";
+            bar.append(fill);
+
+            const actions = document.createElement("div");
+            actions.className = "dowflow-download-actions";
+            const cancel = document.createElement("button");
+            cancel.type = "button";
+            cancel.className = "dowflow-download-cancel";
+            cancel.textContent = "Cancel";
+            actions.append(cancel);
+
+            const state = { jobId, card, title, detail, fill, actions, cancel, close };
+            cancel.addEventListener("click", async () => {
+                cancel.disabled = true;
+                cancel.textContent = "Canceling...";
+                try {
+                    const response = await fetch(`/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+                    const data = await response.json().catch(() => ({}));
+                    if (!response.ok || !data.success) {
+                        throw new Error(data.error || "HTTP " + response.status);
+                    }
+                    if (data.job) {
+                        renderDownloadCard(state, data.job);
+                    }
+                } catch (error) {
+                    cancel.disabled = false;
+                    cancel.textContent = "Cancel";
+                    notify("Cancel failed: " + (error && error.message ? error.message : error), true);
+                }
+            });
+
+            card.append(head, bar, actions);
+            panel.append(card);
+            return state;
+        }
+
+        function renderDownloadCard(state, job) {
+            const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+            const status = String(job.status || "running");
+            const result = job.result || {};
+            state.card.dataset.state = status;
+            if (status === "success") {
+                state.title.textContent = "Saved: " + (result.filename || job.message || "file");
+                state.detail.textContent = result.filepath || result.relative_path || "";
+                state.fill.style.width = "100%";
+                state.actions.hidden = true;
+                state.close.hidden = false;
+                return;
+            }
+            if (status === "skipped") {
+                state.title.textContent = result.filename
+                    ? "Already downloaded: " + result.filename
+                    : "Download skipped";
+                state.detail.textContent = result.reason || job.message || "";
+                state.fill.style.width = "100%";
+                state.actions.hidden = true;
+                state.close.hidden = false;
+                return;
+            }
+            if (status === "failed") {
+                state.title.textContent = "Download failed";
+                state.detail.textContent = job.error || job.message || "Unknown error";
+                state.fill.style.width = "100%";
+                state.actions.hidden = true;
+                state.close.hidden = false;
+                return;
+            }
+            if (status === "canceled") {
+                state.title.textContent = "Download canceled";
+                state.detail.textContent = "";
+                state.fill.style.width = pct + "%";
+                state.actions.hidden = true;
+                state.close.hidden = false;
+                return;
+            }
+            state.title.textContent = status === "queued"
+                ? "Queued..."
+                : (pct > 0 ? "Downloading " + pct.toFixed(0) + "%" : (job.message || "Starting..."));
+            const parts = [];
+            const speed = formatSpeed(job.speed);
+            if (speed) parts.push(speed);
+            const eta = formatEta(job.eta);
+            if (eta) parts.push("ETA " + eta);
+            state.detail.textContent = parts.join(" · ");
+            state.fill.style.width = pct + "%";
+            state.actions.hidden = false;
+            state.close.hidden = true;
+        }
+
+        function failDownloadCard(state, message) {
+            state.card.dataset.state = "failed";
+            state.title.textContent = "Download failed";
+            state.detail.textContent = message;
+            state.actions.hidden = true;
+            state.close.hidden = false;
+        }
+
+        async function trackDownload(jobId) {
+            const state = createDownloadCard(jobId);
+            downloadCards.set(jobId, state);
+            let failures = 0;
+            try {
+                while (downloadCards.has(jobId)) {
+                    let response;
+                    try {
+                        response = await fetch(`/jobs/${encodeURIComponent(jobId)}`);
+                    } catch (error) {
+                        failures += 1;
+                        if (failures >= 5) {
+                            failDownloadCard(state, "DowFlow is not answering.");
+                            return;
+                        }
+                        await new Promise((resolve) => setTimeout(resolve, 1500));
+                        continue;
+                    }
+                    const data = await response.json().catch(() => ({}));
+                    if (response.status === 404) {
+                        failDownloadCard(state, "DowFlow no longer follows this download (it may have restarted).");
+                        return;
+                    }
+                    if (!response.ok || !data.success || !data.job) {
+                        failures += 1;
+                        if (failures >= 5) {
+                            failDownloadCard(state, data.error || "Download status unavailable.");
+                            return;
+                        }
+                        await new Promise((resolve) => setTimeout(resolve, 1500));
+                        continue;
+                    }
+                    failures = 0;
+                    renderDownloadCard(state, data.job);
+                    if (DOWNLOAD_TERMINAL.has(data.job.status)) {
+                        if (data.job.status === "success") {
+                            const saved = (data.job.result || {}).filename || "file";
+                            notify("Download complete: " + saved);
+                        } else if (data.job.status === "failed") {
+                            notify("Download failed: " + (data.job.error || data.job.message || "Unknown error"), true);
+                        }
+                        return;
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 1000));
+                }
+            } catch (error) {
+                failDownloadCard(state, error && error.message ? error.message : String(error));
+            }
+        }
 
         async function startDownload(url) {
             if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
@@ -120,18 +375,26 @@
                 return;
             }
             lastDownload = { url, at: now };
-            notify("Starting download...");
             try {
                 const response = await fetch("/download-async", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ url, type: "video" }),
+                    // interruptible: yt-dlp keeps the native downloader, so
+                    // progress moves and Cancel can stop the transfer.
+                    body: JSON.stringify({ url, type: "video", interruptible: true }),
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "HTTP " + response.status);
                 }
-                notify(data.async === false ? "File ready: " + data.filename : "Download started. It continues in the background.");
+                if (data.async === false) {
+                    notify("File ready: " + data.filename);
+                    return;
+                }
+                if (!data.job_id) {
+                    throw new Error("No download job was started.");
+                }
+                trackDownload(data.job_id);
             } catch (error) {
                 notify("Download failed: " + (error && error.message ? error.message : error), true);
             }

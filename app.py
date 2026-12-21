@@ -42,6 +42,7 @@ from config import (
 )
 from database import download_stats
 from folder_picker import select_cookie_file, select_download_folder
+from jobs import cancel_job as cancel_download_job
 from jobs import create_job, get_job, list_jobs, start_download_job, update_job
 from logger import get_logger
 from playlist import download_media
@@ -239,8 +240,11 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         # Stremio fork keeps its library in /api/film-library, so a film-only
         # build must expose it too or the page silently loses every entry.
         # The player's Download button saves through /download-async, using the
-        # same download engine and media tools as the Video edition.
-        return path in {"/film", "/api/film-library", "/download-async"} or path.startswith("/api/films/")
+        # same download engine and media tools as the Video edition.  The page
+        # follows the job and can cancel it through /jobs/<id>.
+        return path in {"/film", "/api/film-library", "/download-async"} or path.startswith(
+            ("/api/films/", "/jobs/")
+        )
     return path == f"/{scope}"
 
 
@@ -928,6 +932,15 @@ def jobs_status(job_id: str):
     return jsonify({"success": True, "job": job})
 
 
+@app.post("/jobs/<job_id>/cancel")
+def jobs_cancel(job_id: str):
+    """Stop a queued or running /download-async job."""
+    if get_job(job_id) is None:
+        return jsonify({"success": False, "error": "Job not found."}), 404
+    changed = cancel_download_job(job_id)
+    return jsonify({"success": True, "changed": bool(changed), "job": get_job(job_id)})
+
+
 @app.route("/download-async", methods=["POST"])
 def download_async():
     """Start a download in the background and return its job ID."""
@@ -949,6 +962,9 @@ def download_async():
             language = language.strip() or None
         write_subtitles = bool(data.get("write_subtitles", False))
         adaptive_quality = bool(data.get("adaptive_quality", True))
+        # The Movies / Series page asks for an interruptible transfer so its
+        # Cancel button can stop the bytes through the progress hook.
+        interruptible = bool(data.get("interruptible", False))
 
         job_id = start_download_job(
             download_media,
@@ -961,6 +977,7 @@ def download_async():
             language=language,
             write_subtitles=write_subtitles,
             adaptive_quality=adaptive_quality,
+            interruptible=interruptible,
         )
         log.info("[download-async] job=%s url=%s", job_id, source_value[:120])
         return jsonify({"success": True, "async": True, "job_id": job_id})

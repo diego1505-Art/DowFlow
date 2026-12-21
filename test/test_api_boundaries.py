@@ -30,8 +30,11 @@ def test_film_scope_exposes_its_page_and_shared_library() -> None:
     # saved film disappears from a film-only build.
     assert _scope_allows_path("film", "/api/film-library") is True
     # The Stremio player's Download button saves the stream through the shared
-    # download engine; without this route it failed with HTTP 404.
+    # download engine; without this route it failed with HTTP 404.  The page
+    # then follows the job and can cancel it through /jobs/<id>.
     assert _scope_allows_path("film", "/download-async") is True
+    assert _scope_allows_path("film", "/jobs/abc123") is True
+    assert _scope_allows_path("film", "/jobs/abc123/cancel") is True
     assert _scope_allows_path("film", "/api/music/download") is False
     assert _scope_allows_path("film", "/video") is False
 

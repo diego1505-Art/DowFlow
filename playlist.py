@@ -5,7 +5,7 @@ import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 import yt_dlp
@@ -222,6 +222,71 @@ def _cookie_retry_options(ydl_opts: dict[str, Any], cookie_file: str | None) -> 
 
 def _relative_download_path(filepath: str, base_output_path: str) -> str:
     return os.path.relpath(filepath, start=base_output_path).replace("\\", "/")
+
+
+_LOCAL_FILE_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _filename_from_content_disposition(header: str) -> str | None:
+    """Return the plain file name carried by a Content-Disposition header."""
+    if not header:
+        return None
+    value = str(header).strip()
+    extended = re.search(r"filename\*\s*=\s*([A-Za-z0-9._-]*)'[^']*'([^;]+)", value, re.I)
+    if extended:
+        charset = extended.group(1).strip() or "utf-8"
+        raw = extended.group(2).strip().strip('"')
+        try:
+            candidate = unquote(raw, encoding=charset, errors="replace")
+        except (LookupError, ValueError):
+            candidate = unquote(raw)
+    else:
+        plain = re.search(r'filename\s*=\s*"([^"]+)"', value, re.I) or re.search(
+            r"filename\s*=\s*([^;]+)", value, re.I
+        )
+        if not plain:
+            return None
+        candidate = unquote(plain.group(1).strip().strip('"'))
+    # Some servers send a full path; keep the base name only.
+    candidate = candidate.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not candidate or candidate in {".", ".."} or re.search(r'[<>:"/\\|?*\x00-\x1f]', candidate):
+        return None
+    return candidate[:200]
+
+
+def _probe_local_attachment_name(url: str, timeout: float = 5.0) -> str | None:
+    """Read the real file name of a local direct link from its headers.
+
+    Stremio's Streaming Server serves a torrent as
+    ``http://127.0.0.1:11470/<infoHash>/<fileIdx>?download=1``: the URL holds
+    no file name, so yt-dlp would save ``0.mp4``.  The same response carries
+    ``Content-Disposition: attachment; filename="Movie.mkv"``.  Only loopback
+    links without a media extension are probed, so ordinary site downloads
+    make no extra request.
+    """
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if (parsed.hostname or "").lower() not in _LOCAL_FILE_HOSTS:
+        return None
+    if Path(parsed.path).suffix.lower() in VIDEO_EXTENSIONS | AUDIO_EXTENSIONS:
+        return None
+    from urllib.request import ProxyHandler, build_opener
+
+    # The local streaming server never goes through a proxy.
+    opener = build_opener(ProxyHandler({}))
+    for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0", **extra}, method=method)
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                header = response.headers.get("Content-Disposition", "")
+        except Exception:
+            continue
+        name = _filename_from_content_disposition(header)
+        if name:
+            return name
+    return None
 
 
 def _collect_created_files(output_path: str, before_files: set[str]) -> list[str]:
@@ -933,6 +998,10 @@ def download_media(
         # ── 2. yt-dlp standard ───────────────────────────────────────────────────
         try:
             extractor_used = "yt-dlp"
+            # A local streaming link (Stremio's /<hash>/<idx>?download=1) has
+            # no file name in its URL; read the attachment name from the
+            # response headers so the film is not saved as "0.mp4".
+            filename_hint = _probe_local_attachment_name(url)
             result = _ydlp_download(
                 url,
                 output_path=target_output_path,
@@ -947,6 +1016,7 @@ def download_media(
                 download_id=dl_id,
                 ratelimit=ratelimit,
                 interruptible=interruptible,
+                filename_hint=filename_hint,
             )
         except Exception as e:
             if _is_cancelled_error(e):
@@ -1252,6 +1322,7 @@ def _ydlp_download(
     download_id: int | None = None,
     ratelimit: int | str | None = None,
     interruptible: bool = False,
+    filename_hint: str | None = None,
 ) -> dict[str, Any]:
     """Internal yt-dlp download implementation (extended version).
 
@@ -1339,9 +1410,17 @@ def _ydlp_download(
                 container if (has_ffmpeg and container and f_meta["merge"]) else None
             )
 
+        template = "%(title).200s"
+        if filename_hint:
+            # Keep the name the server gave (the film's file name); percent
+            # signs are dropped so yt-dlp never reads them as a placeholder.
+            hint_stem = os.path.splitext(filename_hint)[0]
+            cleaned = re.sub(r'[<>:"/\\|?*%\x00-\x1f]+', " ", hint_stem).strip()[:200]
+            if cleaned:
+                template = cleaned
         opts: dict[str, Any] = {
             "format": format_str,
-            "outtmpl": os.path.join(output_path, "%(title).200s.%(ext)s").replace("\\", "/"),
+            "outtmpl": os.path.join(output_path, f"{template}.%(ext)s").replace("\\", "/"),
             "quiet": True, # Keep output quiet for all sites.
             "noprogress": True,
             "no_warnings": False,
@@ -1536,6 +1615,14 @@ def _ydlp_download(
             base_name = os.path.basename(original_file)
             name_part, extension = os.path.splitext(base_name)
 
+            if filename_hint:
+                hint_ext = os.path.splitext(filename_hint)[1].lower()
+                if hint_ext in VIDEO_EXTENSIONS | AUDIO_EXTENSIONS:
+                    # The attachment name is authoritative: the Streaming
+                    # Server sends the torrent's real container, while yt-dlp
+                    # may have fallen back to ".unknown_video".
+                    extension = hint_ext
+
             clean_name = _slugify_filename(name_part)
             new_file = os.path.join(dir_name, f"{clean_name}{extension}")
 
@@ -1559,8 +1646,11 @@ def _ydlp_download(
 
         subtitle_paths = _collect_subtitle_sidecars(selected_file, created_files, output_path)
 
+        title = info.get("title") if isinstance(info, dict) else "download"
+        if filename_hint:
+            title = os.path.splitext(filename_hint)[0] or title
         return {
-            "title": info.get("title") if isinstance(info, dict) else "download",
+            "title": title,
             "filepath": selected_file,
             "filename": os.path.basename(selected_file) if selected_file else None,
             "collision_renamed": collision_renamed,

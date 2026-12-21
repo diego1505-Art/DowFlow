@@ -859,6 +859,8 @@
       "checking_updates": "Verificando…",
       "up_to_date": "Atualizado",
       "latest_version_toast": "Você está usando a versão mais recente (v{version})",
+      "updates_unavailable_toast": "As atualizações automáticas não estão disponíveis nesta versão. Baixe a versão mais recente do GitHub.",
+      "update_check_failed_toast": "Não foi possível verificar as atualizações.",
       "build_info": "Versão de produção · Electron 44 · React 19",
       "tech_stack_title": "Tecnologia e engine",
       "tech_electron": "Electron 44 e Web Audio",

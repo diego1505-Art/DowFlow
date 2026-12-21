@@ -1092,6 +1092,8 @@
       "checking_updates": "Checking…",
       "up_to_date": "Up to date",
       "latest_version_toast": "You are running the latest version (v{version})",
+      "updates_unavailable_toast": "Automatic updates are unavailable in this version. Download the latest version from GitHub.",
+      "update_check_failed_toast": "Could not check for updates.",
       "build_info": "Production release · Electron 44 · React 19",
       "tech_stack_title": "Technology & Engine",
       "tech_electron": "Electron 44 & Web Audio",

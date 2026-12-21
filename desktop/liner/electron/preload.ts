@@ -194,6 +194,7 @@ export interface LinerElectronApi {
     version?: string;
     releaseNotes?: string;
     error?: string;
+    unavailable?: boolean;
   }>;
   downloadUpdate: () => Promise<{ success: boolean; error?: string }>;
   quitAndInstall: () => Promise<boolean>;

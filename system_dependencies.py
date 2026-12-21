@@ -25,7 +25,12 @@ from urllib.request import Request, urlopen
 
 import console_progress
 from config import SUBPROCESS_CREATION_FLAGS, get_bin_folder
-from film_tooling import shim_command
+from film_tooling import (
+    MIN_PNPM_MAJOR,
+    pnpm_command,
+    pnpm_version_problem,
+    shim_command,
+)
 
 MIN_NODE_MAJOR = 22
 INSTALL_TIMEOUT_SECONDS = 900.0
@@ -169,9 +174,8 @@ def _node_available() -> bool:
 
 
 def _pnpm_available() -> bool:
-    from film_tooling import pnpm_command
-
-    return pnpm_command() is not None
+    command = pnpm_command()
+    return command is not None and pnpm_version_problem(command) is None
 
 
 def _uv_available() -> bool:
@@ -416,7 +420,7 @@ def _install_pnpm_npm(log) -> None:
     try:
         with console_progress.spinning("Installing pnpm with npm"):
             completed = subprocess.run(
-                [*shim_command(npm), "install", "-g", "pnpm"],
+                [*shim_command(npm), "install", "-g", f"pnpm@{MIN_PNPM_MAJOR}"],
                 check=False,
                 timeout=INSTALL_TIMEOUT_SECONDS,
             )

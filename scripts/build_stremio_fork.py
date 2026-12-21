@@ -32,6 +32,7 @@ from film_tooling import (  # noqa: E402
     STREMIO_PATCH_STAMP,
     child_environment,
     pnpm_command,
+    pnpm_version_problem,
 )
 
 
@@ -270,7 +271,29 @@ def package_manager() -> list[str]:
             "pnpm is required to build the Stremio fork: install pnpm 11 or enable "
             "corepack (`corepack enable`)."
         )
+    problem = pnpm_version_problem(command)
+    if problem:
+        raise SystemExit(problem)
     return command
+
+
+def _log_tail(path: Path, line_count: int = 6) -> str:
+    """The last useful lines of a build log, to show why a step failed."""
+    try:
+        lines = [
+            line.strip()
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip()
+        ]
+    except OSError:
+        return ""
+    return " | ".join(line[:200] for line in lines[-line_count:])
+
+
+def _failure_message(step: str, code: int, log_path: Path) -> str:
+    message = f"{step} failed ({code}); see {log_path}"
+    tail = _log_tail(log_path)
+    return f"{message}\n{tail}" if tail else message
 
 
 def build() -> None:
@@ -282,11 +305,11 @@ def build() -> None:
         print("Installing the pinned dependencies ...")
         code = run([*manager, "install", "--frozen-lockfile"], FORK_DIR, log=log).returncode
         if code != 0:
-            raise SystemExit(f"pnpm install failed ({code}); see {log_path}")
+            raise SystemExit(_failure_message("pnpm install", code, log_path))
         print("Building the web application ...")
         code = run([*manager, "run", "build"], FORK_DIR, log=log).returncode
         if code != 0:
-            raise SystemExit(f"pnpm run build failed ({code}); see {log_path}")
+            raise SystemExit(_failure_message("pnpm run build", code, log_path))
     index = FORK_DIR / "build" / "index.html"
     if not index.is_file():
         raise SystemExit(f"The build did not produce {index}")

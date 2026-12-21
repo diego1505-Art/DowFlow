@@ -2,7 +2,13 @@ import { create } from "zustand";
 import type { UpdateInfo, UpdateDownloadProgress } from "@/../electron/preload";
 
 export type UpdaterStatus =
-  "idle" | "checking" | "available" | "downloading" | "downloaded" | "error";
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "error"
+  | "unavailable";
 
 export interface UpdaterState {
   status: UpdaterStatus;
@@ -37,7 +43,10 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
   checkForUpdates: async () => {
     const electron = window.linerElectron;
-    if (!electron?.checkForUpdates) return;
+    if (!electron?.checkForUpdates) {
+      set({ status: "unavailable", error: null });
+      return;
+    }
 
     set({ status: "checking", error: null });
     try {
@@ -55,12 +64,14 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
           error: null,
           isTestMode: false,
         });
+      } else if (res.unavailable) {
+        set({ status: "unavailable", error: null });
       } else {
         set({ status: "idle", error: res.error || null });
       }
     } catch (err: any) {
       set({
-        status: "error",
+        status: "idle",
         error: err?.message || "Failed to check for updates",
       });
     }

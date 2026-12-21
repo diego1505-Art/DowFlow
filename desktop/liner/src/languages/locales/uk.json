@@ -1112,6 +1112,8 @@
       "checking_updates": "Перевірка…",
       "up_to_date": "Актуальна версія",
       "latest_version_toast": "У вас встановлена остання версія (v{version})",
+      "updates_unavailable_toast": "Автоматичні оновлення недоступні в цій версії. Завантажте останню версію з GitHub.",
+      "update_check_failed_toast": "Не вдалося перевірити оновлення.",
       "build_info": "Production-збірка · Electron 44 · React 19",
       "tech_stack_title": "Технологічний стек",
       "tech_electron": "Electron 44 та Web Audio",

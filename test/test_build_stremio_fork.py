@@ -150,6 +150,25 @@ def test_a_failed_build_points_at_its_log(monkeypatch, tmp_path) -> None:
     assert log.is_file()
 
 
+def test_a_failed_build_shows_the_error_from_the_log(monkeypatch, tmp_path) -> None:
+    module = _script()
+    monkeypatch.setattr(module, "FORK_DIR", tmp_path / "films" / "stremio-web")
+    monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(module, "package_manager", lambda: ["pnpm"])
+
+    def fake_run(command, cwd, log=None):
+        log.write("ERROR Failed to switch pnpm to v11.8.0\nspawnSync pnpm ENOENT\n")
+        log.flush()
+        return subprocess.CompletedProcess(command, 4294963238)
+
+    monkeypatch.setattr(module, "run", fake_run)
+
+    with pytest.raises(SystemExit) as raised:
+        module.build()
+
+    assert "Failed to switch pnpm" in str(raised.value)
+
+
 def test_a_machine_without_pnpm_says_so(monkeypatch, tmp_path) -> None:
     module = _script()
     monkeypatch.setenv("APPDATA", str(tmp_path / "no-appdata"))

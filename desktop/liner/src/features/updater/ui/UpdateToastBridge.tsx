@@ -76,7 +76,12 @@ export default function UpdateToastBridge() {
       return;
     }
 
-    if (status === "idle" || status === "checking" || status === "available") {
+    if (
+      status === "idle" ||
+      status === "checking" ||
+      status === "available" ||
+      status === "unavailable"
+    ) {
       dismiss(TOAST_ID);
     }
   }, [

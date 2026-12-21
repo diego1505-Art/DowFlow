@@ -796,6 +796,8 @@
       "checking_updates": "Denetleniyor…",
       "up_to_date": "Güncel",
       "latest_version_toast": "En son sürümü kullanıyorsun (v{version})",
+      "updates_unavailable_toast": "Bu sürümde otomatik güncellemeler kullanılamaz. En son sürümü GitHub'dan indir.",
+      "update_check_failed_toast": "Güncellemeler denetlenemedi.",
       "build_info": "Üretim sürümü · Electron 44 · React 19",
       "tech_stack_title": "Teknoloji ve Motor",
       "tech_electron": "Electron 44 ve Web Audio",

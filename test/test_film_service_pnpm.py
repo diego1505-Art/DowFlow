@@ -68,6 +68,54 @@ def test_corepack_beside_node_is_the_fallback(monkeypatch, tmp_path) -> None:
     assert str(beside_node) in command
 
 
+def test_the_stremio_build_skips_the_pnpm_version_switch() -> None:
+    # pnpm 11 switches to the version pinned in Stremio's package.json, and
+    # that switch fails on Windows with ENOENT (exit code 4294963238).
+    environment = film_tooling.child_environment()
+
+    assert environment["pnpm_config_pm_on_fail"] == "ignore"
+
+
+def test_a_too_old_pnpm_gets_a_clear_message(monkeypatch) -> None:
+    monkeypatch.setattr(film_tooling, "pnpm_major_version", lambda command: 10)
+
+    problem = film_tooling.pnpm_version_problem(["pnpm"])
+
+    assert problem is not None
+    assert "pnpm 11" in problem
+    assert "npm install -g pnpm@11" in problem
+
+
+def test_a_pnpm_11_is_accepted(monkeypatch) -> None:
+    monkeypatch.setattr(film_tooling, "pnpm_major_version", lambda command: 11)
+
+    assert film_tooling.pnpm_version_problem(["pnpm"]) is None
+
+
+def test_a_pnpm_11_beats_an_older_one_on_path(monkeypatch, tmp_path) -> None:
+    old = tmp_path / "old" / "pnpm.exe"
+    new = tmp_path / "new" / "pnpm.exe"
+    for path in (old, new):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"")
+    monkeypatch.setattr(
+        film_tooling.shutil,
+        "which",
+        lambda name: str(old) if name == "pnpm" else None,
+    )
+    monkeypatch.setattr(film_tooling, "known_pnpm", lambda: str(new))
+    monkeypatch.setattr(
+        film_tooling,
+        "pnpm_major_version",
+        lambda command: 10 if str(old) in command else 11,
+    )
+
+    command = film_tooling.pnpm_command()
+
+    assert command is not None
+    assert str(new) in command
+
+
 def test_a_machine_without_pnpm_returns_none(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path / "no-appdata"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "no-local"))

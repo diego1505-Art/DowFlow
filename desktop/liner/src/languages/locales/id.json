@@ -869,6 +869,8 @@
       "checking_updates": "Memeriksa…",
       "up_to_date": "Sudah terbaru",
       "latest_version_toast": "Kamu menggunakan versi terbaru (v{version})",
+      "updates_unavailable_toast": "Pembaruan otomatis tidak tersedia di versi ini. Unduh versi terbaru dari GitHub.",
+      "update_check_failed_toast": "Tidak dapat memeriksa pembaruan.",
       "build_info": "Rilis produksi · Electron 44 · React 19",
       "tech_stack_title": "Teknologi & Mesin",
       "tech_electron": "Electron 44 & Web Audio",

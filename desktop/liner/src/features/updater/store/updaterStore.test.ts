@@ -80,6 +80,34 @@ describe("updaterStore", () => {
     expect(installMock).toHaveBeenCalledTimes(1);
   });
 
+  it("reports when this build cannot check for updates", async () => {
+    window.linerElectron = {
+      checkForUpdates: vi
+        .fn()
+        .mockResolvedValue({ available: false, unavailable: true }),
+    } as any;
+
+    await useUpdaterStore.getState().checkForUpdates();
+
+    const state = useUpdaterStore.getState();
+    expect(state.status).toBe("unavailable");
+    expect(state.error).toBeNull();
+  });
+
+  it("keeps the error when the update check fails", async () => {
+    window.linerElectron = {
+      checkForUpdates: vi
+        .fn()
+        .mockResolvedValue({ available: false, error: "network down" }),
+    } as any;
+
+    await useUpdaterStore.getState().checkForUpdates();
+
+    const state = useUpdaterStore.getState();
+    expect(state.status).toBe("idle");
+    expect(state.error).toBe("network down");
+  });
+
   it("triggers simulated test update", () => {
     useUpdaterStore.getState().triggerTestUpdate();
 

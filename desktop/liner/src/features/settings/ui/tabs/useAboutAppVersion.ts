@@ -46,10 +46,13 @@ export function useAboutAppVersion() {
     setCheckingUpdate(true);
     try {
       await useUpdaterStore.getState().checkForUpdates();
-      const status = useUpdaterStore.getState().status;
-      const updateInfo = useUpdaterStore.getState().updateInfo;
+      const { status, updateInfo, error } = useUpdaterStore.getState();
       if (status === "available" && updateInfo) {
         useUpdaterStore.getState().openDialog();
+      } else if (status === "unavailable") {
+        toast(t("settings.about.updates_unavailable_toast"), "info");
+      } else if (error) {
+        toast(t("settings.about.update_check_failed_toast"), "error");
       } else {
         toast(
           t("settings.about.latest_version_toast", { version: appVersion }),
@@ -57,10 +60,7 @@ export function useAboutAppVersion() {
         );
       }
     } catch {
-      toast(
-        t("settings.about.latest_version_toast", { version: appVersion }),
-        "info",
-      );
+      toast(t("settings.about.update_check_failed_toast"), "error");
     } finally {
       setCheckingUpdate(false);
       const now = new Date();

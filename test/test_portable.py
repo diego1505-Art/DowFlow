@@ -632,11 +632,13 @@ class LocalVideoApiTests(unittest.TestCase):
         self.assertIn(b"dependencies-loading.js", portable_response.data)
         self.assertIn(b"dependencies-loading.css", portable_response.data)
 
-    def test_no_edition_shows_a_back_to_menu_button(self):
+    def test_only_the_menu_edition_shows_a_back_to_menu_button(self):
         import app as app_module
 
         client = app_module.app.test_client()
-        self.assertNotIn("← Menu".encode(), client.get("/video").data)
+        menu = client.get("/video")
+        self.assertEqual(menu.status_code, 200)
+        self.assertIn('href="/">← Menu</a>'.encode(), menu.data)
         with patch.object(app_module, "IS_FROZEN", True), patch.object(
             app_module, "APP_SCOPE", "video"
         ):

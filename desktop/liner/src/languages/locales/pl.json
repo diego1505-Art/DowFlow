@@ -800,6 +800,8 @@
       "checking_updates": "Sprawdzanie…",
       "up_to_date": "Aktualna",
       "latest_version_toast": "Używasz najnowszej wersji (v{version})",
+      "updates_unavailable_toast": "Automatyczne aktualizacje nie są dostępne w tej wersji. Pobierz najnowszą wersję z GitHuba.",
+      "update_check_failed_toast": "Nie udało się sprawdzić aktualizacji.",
       "build_info": "Wersja produkcyjna · Electron 44 · React 19",
       "tech_stack_title": "Technologia i silnik",
       "tech_electron": "Electron 44 i Web Audio",

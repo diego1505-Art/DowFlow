@@ -294,6 +294,82 @@ def test_local_server_run_heals_before_loading_app(monkeypatch) -> None:
     assert events.index("bridge") < events.index("app")
 
 
+def test_zip_update_keeps_user_data_and_local_installs(tmp_path) -> None:
+    archive = tmp_path / "archive"
+    destination = tmp_path / "project"
+    (archive / "app.py").parent.mkdir(parents=True)
+    (archive / "app.py").write_text("new", encoding="utf-8")
+    destination.mkdir(parents=True)
+    (destination / "app.py").write_text("old", encoding="utf-8")
+    (destination / "removed.py").write_text("old", encoding="utf-8")
+    keep = (
+        "films/stremio-web/package.json",
+        "data/dowflow-extension.json",
+        "film-library.json",
+        "dowflow-sources.db",
+        "webview-data/Cookies",
+    )
+    for relative in keep:
+        path = destination / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("keep", encoding="utf-8")
+
+    launcher._copy_project_files(archive, destination)
+
+    assert (destination / "app.py").read_text(encoding="utf-8") == "new"
+    assert not (destination / "removed.py").exists()
+    for relative in keep:
+        assert (destination / relative).read_text(encoding="utf-8") == "keep"
+
+
+def test_a_git_checkout_without_git_checks_github_without_git(
+    tmp_path, monkeypatch
+) -> None:
+    (tmp_path / ".git").mkdir()
+    calls: list[str] = []
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        launcher, "_update_from_git", lambda root: calls.append("git") or True
+    )
+    monkeypatch.setattr(
+        launcher, "_update_from_zip", lambda root: calls.append("zip") or True
+    )
+
+    assert launcher._run_project_update(tmp_path) is True
+    assert calls == ["zip"]
+
+
+def test_a_git_checkout_with_git_keeps_using_git(tmp_path, monkeypatch) -> None:
+    (tmp_path / ".git").mkdir()
+    calls: list[str] = []
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "C:/Git/cmd/git.exe")
+    monkeypatch.setattr(
+        launcher, "_update_from_git", lambda root: calls.append("git") or True
+    )
+    monkeypatch.setattr(
+        launcher, "_update_from_zip", lambda root: calls.append("zip") or False
+    )
+
+    assert launcher._run_project_update(tmp_path) is True
+    assert calls == ["git"]
+
+
+def test_a_zip_updated_checkout_keeps_the_github_update(tmp_path, monkeypatch) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / launcher.UPDATE_MARKER).write_text("abc123", encoding="ascii")
+    calls: list[str] = []
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "C:/Git/cmd/git.exe")
+    monkeypatch.setattr(
+        launcher, "_update_from_git", lambda root: calls.append("git") or False
+    )
+    monkeypatch.setattr(
+        launcher, "_update_from_zip", lambda root: calls.append("zip") or True
+    )
+
+    assert launcher._run_project_update(tmp_path) is True
+    assert calls == ["zip"]
+
+
 def test_project_update_forces_dependency_refresh(tmp_path, monkeypatch) -> None:
     flag = _fresh_flag(tmp_path)
     events: list[bool] = []

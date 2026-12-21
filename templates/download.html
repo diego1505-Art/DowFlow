@@ -1785,6 +1785,9 @@
                 </div>
 
                 <div class="topbar-right">
+                    {% if app_scope == "all" %}
+                    <a class="nav-link" href="/">← Menu</a>
+                    {% endif %}
                     <div class="ffmpeg-status">
                         <span class="dot{% if has_ffmpeg %} online{% endif %}" id="ffmpegDot"></span>
                         <span id="ffmpegText">FFmpeg: {% if has_ffmpeg %}OK{% else %}not installed{% endif %}</span>

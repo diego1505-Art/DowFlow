@@ -2059,7 +2059,9 @@ if (!gotTheLock) {
 
     handleTrusted("updater:check-for-updates", async () => {
       if (!canCheckForUpdates()) {
-        return { available: false };
+        // Source and unpackaged runs have no update feed: say so instead of
+        // letting the About tab report "you are on the latest version".
+        return { available: false, unavailable: true };
       }
       try {
         const result = await autoUpdater.checkForUpdates();

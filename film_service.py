@@ -34,6 +34,7 @@ from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
 from film_tooling import STREMIO_PATCH_STAMP
 from film_tooling import child_environment as _child_environment
 from film_tooling import pnpm_command as _pnpm_command
+from film_tooling import pnpm_version_problem as _pnpm_version_problem
 from logger import get_logger
 
 log = get_logger("film")
@@ -1377,11 +1378,15 @@ def _stremio_tooling_problem() -> str | None:
         )
     if shutil.which("node") is None:
         return "Stremio needs Node.js 22 or newer; install it and launch again."
-    if _pnpm_command() is None:
+    pnpm = _pnpm_command()
+    if pnpm is None:
         return (
             "Stremio needs pnpm; install it "
             "(winget install --id pnpm.pnpm -e or npm install -g pnpm) and launch again."
         )
+    problem = _pnpm_version_problem(pnpm)
+    if problem:
+        return problem
     return None
 
 

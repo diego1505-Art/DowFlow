@@ -57,6 +57,22 @@ PRESERVED_NAMES = frozenset(
         "dowflow.db",
         "dowflow.db-wal",
         "dowflow.db-shm",
+        "dowflow-reliability.db",
+        "dowflow-reliability.db-wal",
+        "dowflow-reliability.db-shm",
+        "dowflow-sources.db",
+        "dowflow-sources.db-wal",
+        "dowflow-sources.db-shm",
+        "dowflow_music_index.json",
+        "film-library.json",
+        "film-ui.json",
+        "data",
+        "films",
+        "webview-data",
+        "music-profile",
+        "browser_profile",
+        "youtube_profile",
+        "backups",
         UPDATE_MARKER,
     )
 )
@@ -298,7 +314,11 @@ def _safe_extract(bundle: zipfile.ZipFile, destination: Path) -> None:
 
 
 def _is_preserved(relative: str) -> bool:
-    return relative.split("/")[0].casefold() in PRESERVED_NAMES
+    top = relative.split("/")[0].casefold()
+    if top in PRESERVED_NAMES:
+        return True
+    # Backups written by the addon installer: film-library.json.dowflow-backup-*
+    return top.startswith("film-library.json.dowflow-backup-")
 
 
 def _file_map(root: Path) -> dict[str, str]:
@@ -349,7 +369,7 @@ def _copy_project_files(source: Path, destination: Path) -> None:
 
 
 def _update_from_zip(root: Path) -> bool:
-    _log("[UPDATE] Standalone ZIP detected; checking GitHub for project updates...")
+    _log("[UPDATE] Checking GitHub for the latest commit...")
     try:
         latest, subject = _latest_commit()
     except (OSError, ValueError, KeyError, TimeoutError) as error:
@@ -406,8 +426,12 @@ def _update_from_zip(root: Path) -> bool:
 
 def _run_project_update(root: Path) -> bool:
     # Never let Git walk into a parent directory for a ZIP install.
-    if (root / ".git").exists():
-        return _update_from_git(root)
+    if (root / ".git").exists() and not (root / UPDATE_MARKER).exists():
+        if shutil.which("git") is not None:
+            return _update_from_git(root)
+        # A missing Git must not stop the commit check: the GitHub download
+        # works without Git and leaves the .git folder untouched.
+        _log("[UPDATE] Git is unavailable: using the GitHub download for updates.")
     return _update_from_zip(root)
 
 
@@ -1903,6 +1927,8 @@ def main() -> int:
             _log("[UPDATE] Starting the updated version...")
             _invalidate_dependencies(root)
             _ensure_dependencies(root)
+            _ensure_system_dependencies(root)
+            _ensure_film_runtime(root)
         try:
             return _run_console_session(root, frozen)
         except KeyboardInterrupt:

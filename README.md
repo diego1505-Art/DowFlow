@@ -13,7 +13,7 @@ Use DowFlow only for personal purposes and with content you have the right to do
 - Publishes one Stremio addon, **DowFlow Ultimate**, which aggregates Comet, WAStream, LooStream, Keyless local and MediaFusion, deduplicates and ranks their streams, and remains usable when one engine is down.
 - Provides an optional native **Source Manager** (DMM-compatible concepts): magnet/hash import, infohash deduplication, collections and Debrid resolution through Real-Debrid, AllDebrid or TorBox.
 - Delivers streams through Direct, a local HTTP proxy (Range), a local HLS proxy, or an optional MediaFlow adapter.
-- Runs **DowFlow Music** (Liner) from the same menu; the installer is suspended until the Liner distribution permission is granted (see the notice above).
+- Runs **DowFlow Music**, a full desktop music player built on Liner, from the same menu; the Music installer is suspended until the Liner distribution permission is granted (see [DowFlow Music](#dowflow-music) and the Release policy).
 - Ships a Windows launcher and per-edition installers.
 
 ## Download engine (video and music)
@@ -28,10 +28,38 @@ The whole application uses one download engine, `download_core.py`. Video and Mu
 | Retries | A failed item is retried with a growing wait; the other items of the list keep going. |
 | Playlist view | A list of links appears under the player as a playlist with cover, state and progress. Finished items are listed first, then the running one, then the waiting ones. |
 | Leaving early | The queue lives in the server, not in the page. Closing the page or another menu does not stop the downloads, and every job can be paused, resumed, canceled or retried. |
-| Music | Music sends its tracks to the same queue with `kind="music"`. Its interface and its `/jobs/<id>` protocol did not change. |
+| Music | Music sends its tracks to the same queue with `kind="music"` through `/api/music/download`; see [DowFlow Music](#dowflow-music). |
 | Films | Movies / Series download through the torrent stack (Streaming Server and Comet), which is the correct engine for a torrent. |
 
 The option panel of the Video page exposes parallel files, retries, speed limit and "start paused". The download engine is covered by `test/test_download_core.py`, `test/test_download_core_e2e.py`, `test/test_download_queue_api.py` and `test/test_download_playlist_ui.py` (the last one renders the page in a real browser).
+
+## DowFlow Music
+
+**DowFlow Music** is the desktop music app (`desktop/liner/`, built on Liner). Open it from the **Music** card of the menu, or directly with `.\start.bat music`. The menu stays open when Music starts, and Music keeps running when the menu closes. A source checkout installs the Node dependencies and builds the TypeScript/Vite bundle on the first click; later clicks open Electron directly, and a click rebuilds when the sources are newer than the build.
+
+Music is a full player and library:
+
+- **Home and Search**: daily mixes, popular tracks, albums and artists, listening history. Search covers tracks, artists, albums and playlists with the YouTube and SoundCloud catalogs, with the server catalog as fallback.
+- **Library**: liked songs, playlists, albums and artists. DowFlow has no account, so likes, playlists and saved items stay on this device.
+- **On this device**: the local collection. It syncs the DowFlow Music folder, which is DowFlow's single download folder (default `%USERPROFILE%\Downloads\dowflow-download`), so every track downloaded in Music appears there on its own. **Add files** or drag and drop local audio (MP3, FLAC, M4A, AAC, OGG, OPUS, WAV, WebM, and MP4/M4V single-video downloads); the originals stay where they are. Missing covers are written beside the files as `<track>.jpg` (YouTube thumbnail first, then Deezer).
+- **Playlists**: create, rename, share as a `dowflow-playlist` JSON file, or import from a link (YouTube, SoundCloud, Spotify, Deezer, Apple Music) or a JSON file. Imported playlists are matched track by track, with a review step for uncertain matches.
+- **Playback**: queue, shuffle, repeat, autoplay of similar tracks, fullscreen player with animated backgrounds and visual quality modes, synced lyrics from LRCLIB when available (with an offset control), speed and pitch (key lock, presets), equalizer presets and reverb.
+- **Desktop integration**: mini-player overlay (default shortcut `Alt+Shift+O`), global and in-app keyboard shortcuts, Discord Rich Presence, 11 interface languages, themes, and an offline mode where tracks saved on this device keep playing when YouTube or the servers are unreachable.
+- **YouTube**: sign in from Settings → YouTube so YouTube does not block playback, and optionally show YouTube playlists in the library.
+
+### Music downloads and YouTube cookies
+
+The download button of the player sends the track to DowFlow's shared download queue (`POST /api/music/download`): `yt-dlp` writes an MP3 with its cover into the single download folder, and the track appears in **On this device** as soon as it finishes. A track already in the folder or still downloading is reused, not downloaded again. Liked songs can also be downloaded automatically from Settings → Cache & Storage, with an optional limit.
+
+Settings → **Cache & Storage** also shows the download folder (the same root as Video) and imports YouTube cookies in Netscape format so `yt-dlp` can use your session. Cookie files and their locations are described in [Cookies and local data](#cookies-and-local-data).
+
+### How Music talks to DowFlow
+
+The Electron shell uses DowFlow's single local server on `127.0.0.1:8765` (`/api/music/*` and `/jobs/<id>`). Started from the menu, Music attaches to the menu's server. Started alone (`start.bat music` or the Music edition), it starts its own backend (`DowFlow-Music.exe --server` in an installed edition, `python -m dowflow_local_server` in a source checkout) and stops it when Music exits. Downloads and folder sync need that backend; local files and the player stay usable without it.
+
+Music keeps its own Electron profile so the local build and the installed edition do not share a library: `music-profile/` in the project for the local build (`start.bat music`, or the menu card in a source checkout), `%APPDATA%\DowFlow Music` for the installed app. Shared DowFlow data stays in the project (source) or `%LOCALAPPDATA%\DowFlow\data\` (installed editions).
+
+A source checkout runs the packaged app in `desktop/liner/release-build/win-unpacked/dowflow-music.exe` when it is newer than the sources, and the current sources through Electron otherwise. A packaged Music edition embeds the DowFlow backend in `resources/backend` and updates itself from the DowFlow GitHub releases.
 
 ## Local stack and ports
 
@@ -198,7 +226,7 @@ The manager owns the processes it starts, refuses to stop an external process it
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **590 passed, 1 skipped**. The Liner shell keeps its own Vitest suite: `cd desktop/liner && pnpm test` (**1086 passed, 1 skipped**). Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
+The suite covers the Flask app, the addon boundaries, local catalog and signed URLs, delivery proxies, engine setup, Keyless parsing and real HTTP scenarios. It currently reports **590 passed, 1 skipped**. Music has its own coverage in `test/test_music.py`, `test/test_music_page.py`, `test/test_music_download_api.py`, `test/test_music_launch.py`, `test/test_music_packaging.py`, `test/test_music_workspace_ui.py`, `test/test_liner_launcher.py` and `test/test_liner_update.py`. The Liner shell keeps its own Vitest suite: `cd desktop/liner && pnpm test` (**1086 passed, 1 skipped**). Real measurements against the local engines are kept in `docs/ENGINES-REAL-TESTS.md` and can be reproduced with `tools/probe_engines.py`.
 
 ## Windows build and installers
 

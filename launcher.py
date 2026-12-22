@@ -1795,6 +1795,55 @@ def _prepare_music_sources(root: Path) -> None:
         _liner_toolchain(root, liner)
 
 
+MUSIC_SETUP_PROMPT = "Set up DowFlow Music now (dependencies and build)? [O/n] "
+
+
+def music_sources_ready(root: Path) -> bool:
+    """True when the Music card can open the app without installing anything."""
+    liner = liner_directory(root)
+    if not (liner / "package.json").is_file():
+        return True
+    if liner_executable(root).is_file() and liner_build_is_current(root):
+        return True
+    electron_name = "electron.exe" if os.name == "nt" else "electron"
+    electron = liner / "node_modules" / "electron" / "dist" / electron_name
+    return electron.is_file() and liner_sources_are_built(liner)
+
+
+def _ensure_music_runtime(root: Path) -> None:
+    """Offer the DowFlow Music setup on the first launch of a source checkout.
+
+    The Music card installs its Node.js dependencies and builds the app only
+    when it is first clicked.  Doing the same work before the server starts
+    leaves Music ready from the first launch.  A skipped or failed setup never
+    blocks DowFlow: the Music card keeps its one-click setup.
+    """
+    liner = liner_directory(root)
+    if not (liner / "package.json").is_file():
+        return
+    if music_sources_ready(root):
+        return
+    _log("[SETUP] Checking DowFlow Music (Liner)...")
+    if not _confirm(MUSIC_SETUP_PROMPT):
+        _log(
+            "[INFO] DowFlow Music setup skipped. "
+            "The Music card will set it up on first use."
+        )
+        return
+    try:
+        _prepare_music_sources(root)
+    except (RuntimeError, OSError) as error:
+        _log(f"[WARNING] DowFlow Music could not be set up: {error}")
+        return
+    if music_sources_ready(root):
+        _log("[OK] DowFlow Music is ready.")
+    else:
+        _log(
+            "[WARNING] DowFlow Music setup finished without a runnable build; "
+            "the Music card will retry on first use."
+        )
+
+
 def liner_build_is_current(root: Path) -> bool:
     """True when the packaged Music app is at least as new as its sources.
 
@@ -1951,6 +2000,8 @@ def main() -> int:
             _ensure_dependencies(root)
             _ensure_system_dependencies(root)
             _ensure_film_runtime(root)
+        if not frozen:
+            _ensure_music_runtime(root)
         try:
             return _run_console_session(root, frozen)
         except KeyboardInterrupt:

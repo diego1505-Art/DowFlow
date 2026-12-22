@@ -374,6 +374,7 @@ def test_a_zip_updated_checkout_keeps_the_github_update(tmp_path, monkeypatch) -
 def test_project_update_forces_dependency_refresh(tmp_path, monkeypatch) -> None:
     flag = _fresh_flag(tmp_path)
     events: list[bool] = []
+    music_checks: list[bool] = []
 
     def fake_ensure(_root: Path) -> None:
         events.append(flag.exists())
@@ -386,6 +387,9 @@ def test_project_update_forces_dependency_refresh(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(launcher, "_ensure_dependencies", fake_ensure)
     monkeypatch.setattr(launcher, "_ensure_system_dependencies", lambda root: None)
     monkeypatch.setattr(launcher, "_ensure_film_runtime", lambda root: None)
+    monkeypatch.setattr(
+        launcher, "_ensure_music_runtime", lambda root: music_checks.append(flag.exists())
+    )
     monkeypatch.setattr(launcher, "_start_update_log", lambda: None)
     monkeypatch.setattr(launcher, "_run_project_update", lambda root: True)
     monkeypatch.setattr(launcher, "_run_console_session", lambda root, frozen: 0)
@@ -393,3 +397,4 @@ def test_project_update_forces_dependency_refresh(tmp_path, monkeypatch) -> None
 
     assert launcher.main() == 0
     assert events == [True, False]
+    assert music_checks == [False]

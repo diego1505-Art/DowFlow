@@ -35,7 +35,7 @@ The option panel of the Video page exposes parallel files, retries, speed limit 
 
 ## DowFlow Music
 
-**DowFlow Music** is the desktop music app (`desktop/liner/`, built on Liner). Open it from the **Music** card of the menu, or directly with `.\start.bat music`. The menu stays open when Music starts, and Music keeps running when the menu closes. A source checkout installs the Node dependencies and builds the TypeScript/Vite bundle on the first click; later clicks open Electron directly, and a click rebuilds when the sources are newer than the build.
+**DowFlow Music** is the desktop music app (`desktop/liner/`, built on Liner). Open it from the **Music** card of the menu, or directly with `.\start.bat music`. The menu stays open when Music starts, and Music keeps running when the menu closes. On the first launch of a source checkout, DowFlow offers to install the Music Node dependencies and build the TypeScript/Vite bundle, so Music is ready at once. If the setup is skipped, or the sources become newer than the build, the Music card runs the same setup on its first click; later clicks open Electron directly.
 
 Music is a full player and library:
 
@@ -86,7 +86,7 @@ The Movies / Series stack needs the local `films/stremio-web` checkout. Playing 
 - Python 3.10 or later in `PATH`.
 - Microsoft Edge WebView2 Runtime for the native window (the installer ships it when missing).
 - Git — downloads and updates the Movies / Series projects (Stremio, Comet) and applies project updates; ZIP installs use the GitHub API.
-- Node.js 22 or newer and pnpm — build and run the Stremio player. Node.js 20+ is also needed for LooStream and to run DowFlow Music from a source checkout; the first Music click installs and builds it once.
+- Node.js 22 or newer and pnpm — build and run the Stremio player. Node.js 20+ is also needed for LooStream and to run DowFlow Music from a source checkout; the first launch offers to install and build it.
 - uv — installs Comet's Python environment.
 - FFmpeg — merges video and audio and converts audio files (WinGet build `Gyan.FFmpeg`).
 - Stremio Streaming Server (Stremio Service) — plays Movies / Series torrents. DowFlow installs it automatically, without asking; see below.
@@ -108,7 +108,7 @@ From the project root:
 .\start.bat
 ```
 
-The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the central local server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:8765>. Closing the console (or Ctrl+C) stops DowFlow cleanly. The first click on the Music card installs its Node dependencies and builds its sources once; later clicks open it directly. `DOWFLOW_LOCAL_SERVER=0` is the explicit legacy rollback on port 5001.
+The launcher checks for updates, creates `.venv`, installs dependencies, checks Playwright/FFmpeg, starts the central local server and streams its logs in the same console. The native window opens on the DowFlow interface at <http://127.0.0.1:8765>. Closing the console (or Ctrl+C) stops DowFlow cleanly. On first launch, DowFlow offers to install DowFlow Music's Node dependencies and build its sources; if you skip it, the first click on the Music card does the same. `DOWFLOW_LOCAL_SERVER=0` is the explicit legacy rollback on port 5001.
 
 Manual installation:
 

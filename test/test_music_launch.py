@@ -380,6 +380,78 @@ def test_launch_music_downloads_electron_after_a_blocked_postinstall(
     assert Path(popen.call_args.args[0][0]).name == ELECTRON
 
 
+def _music_sources_without_dependencies(tmp_path: Path) -> Path:
+    app = tmp_path / "desktop" / "liner"
+    app.mkdir(parents=True)
+    (app / "package.json").write_text("{}", encoding="utf-8")
+    return app
+
+
+def test_first_launch_offers_the_music_setup(tmp_path: Path, monkeypatch) -> None:
+    """A fresh checkout can install Music before the first Music click."""
+    _music_sources_without_dependencies(tmp_path)
+    events: list[str] = []
+    monkeypatch.setattr(launcher, "_log", lambda message="": events.append(str(message)))
+    monkeypatch.setattr(
+        launcher, "_confirm", lambda prompt: events.append(prompt) or True
+    )
+    monkeypatch.setattr(
+        launcher, "_prepare_music_sources", lambda root: events.append("prepared")
+    )
+
+    launcher._ensure_music_runtime(tmp_path)
+
+    assert launcher.MUSIC_SETUP_PROMPT in events
+    assert "prepared" in events
+
+
+def test_first_launch_skips_the_music_setup_when_declined(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _music_sources_without_dependencies(tmp_path)
+    prepare = MagicMock()
+    monkeypatch.setattr(launcher, "_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(launcher, "_confirm", lambda prompt: False)
+    monkeypatch.setattr(launcher, "_prepare_music_sources", prepare)
+
+    launcher._ensure_music_runtime(tmp_path)
+
+    prepare.assert_not_called()
+
+
+def test_first_launch_does_not_offer_music_setup_when_ready(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _liner_tree(tmp_path)
+    confirm = MagicMock(return_value=True)
+    prepare = MagicMock()
+    monkeypatch.setattr(launcher, "_confirm", confirm)
+    monkeypatch.setattr(launcher, "_prepare_music_sources", prepare)
+
+    launcher._ensure_music_runtime(tmp_path)
+
+    confirm.assert_not_called()
+    prepare.assert_not_called()
+
+
+def test_a_failed_music_setup_does_not_stop_the_launch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _music_sources_without_dependencies(tmp_path)
+    lines: list[str] = []
+    monkeypatch.setattr(launcher, "_log", lambda message="": lines.append(str(message)))
+    monkeypatch.setattr(launcher, "_confirm", lambda prompt: True)
+
+    def fail(_root) -> None:
+        raise RuntimeError("no network")
+
+    monkeypatch.setattr(launcher, "_prepare_music_sources", fail)
+
+    launcher._ensure_music_runtime(tmp_path)
+
+    assert any("no network" in line for line in lines)
+
+
 def test_a_second_click_does_not_install_again(tmp_path: Path) -> None:
     _liner_tree(tmp_path)
     process = _process()

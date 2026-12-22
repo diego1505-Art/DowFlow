@@ -80,8 +80,8 @@
         .dowflow-download-cancel:disabled { opacity: .6; cursor: default; }
 
         /* Without the Stremio Streaming Server every torrent ends on "Video is
-           not supported": warn before a stream is picked, with the command
-           that installs the server. Dismissable, drawn above the frame. */
+           not supported": warn before a stream is picked and show the
+           automatic install progress. Dismissable, drawn above the frame. */
         #dowflowStreamingWarning {
             position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
             display: none; align-items: flex-start; gap: 12px; z-index: 15;
@@ -476,13 +476,15 @@
         // downloading".
         const STREAMING_SERVER = STACK.streaming_server_url || "http://127.0.0.1:11470/";
 
-        // The player can only play a torrent or a proxied stream through the
-        // Stremio Streaming Server.  Without it the <video> element receives a
-        // playlist it cannot decode and shows "Video is not supported": say it
-        // before a stream is picked, with the command that installs the server.
-        const WINGET_STREAMING_SERVER = "winget install --id Stremio.StremioService -e --accept-package-agreements --accept-source-agreements";
-        const STREAMING_MISSING = "Torrents cannot play: the Stremio Streaming Server is not installed. "
-            + "Install it in PowerShell, then restart DowFlow:";
+        // The player can only play a torrent through the Stremio Streaming
+        // Server.  Without it the <video> element receives a playlist it
+        // cannot decode and shows "Video is not supported".  DowFlow installs
+        // the server automatically when it is missing (no question): show the
+        // download progress so the user waits instead of picking a stream too
+        // early.
+        const STREAMING_INSTALLING = "Installing the Stremio Streaming Server once (";
+        const STREAMING_INSTALL_FAILED = "The Stremio Streaming Server could not be installed. "
+            + "Check the Internet connection, then restart DowFlow.";
         const STREAMING_STOPPED = "The Stremio Streaming Server is not answering: torrents will end on "
             + "\"Video is not supported\". Restart DowFlow; if it still fails, check that port 11470 is free.";
         const STREAMING_PREPARING = "Preparing torrent playback: downloading the Streaming Server's FFmpeg libraries once (";
@@ -513,28 +515,45 @@
             hideStreamingWarning();
         });
 
-        // The frame opens before the Streaming Server has finished starting:
-        // look again a few seconds later and say if it never answered. When
-        // its FFmpeg libraries are being downloaded (the WinGet package ships
-        // ffmpeg.exe without the DLLs it needs), show the progress until the
-        // server is restarted with a working pair.
+        // The frame opens before the Streaming Server has finished installing
+        // or starting: keep looking and show the one-time download progress.
+        // Its FFmpeg libraries are downloaded once too (the service ships
+        // ffmpeg.exe without the DLLs it imports); the server is then restarted
+        // with a working pair.
         function verifyStreamingServer(delay, retries) {
             window.setTimeout(async () => {
                 const status = await refresh();
                 const streaming = status && status.services && status.services.streaming_server;
                 if (!streaming || streamingWarningDismissed) return;
-                if (!streaming.available) {
-                    showStreamingWarning(STREAMING_MISSING, WINGET_STREAMING_SERVER);
+                const install = streaming.install || {};
+                const setup = streaming.ffmpeg_setup || {};
+                if (install.error) {
+                    showStreamingWarning(STREAMING_INSTALL_FAILED);
                     return;
                 }
-                const setup = streaming.ffmpeg_setup || {};
-                if (setup.downloading) {
-                    showStreamingWarning(STREAMING_PREPARING + (setup.percent || 0) + "%).");
-                    verifyStreamingServer(2500, retries);
+                if (install.downloading) {
+                    showStreamingWarning(STREAMING_INSTALLING + (install.percent || 0) + "%).");
+                    verifyStreamingServer(1500, retries);
+                    return;
+                }
+                if (!streaming.available) {
+                    // ensure_stack asks for the install when the page opens:
+                    // give it a moment to show up, then report the failure.
+                    if (retries > 0) {
+                        showStreamingWarning(STREAMING_INSTALLING + "0%).");
+                        verifyStreamingServer(1500, retries - 1);
+                    } else {
+                        showStreamingWarning(STREAMING_STOPPED);
+                    }
                     return;
                 }
                 if (setup.error) {
                     showStreamingWarning(STREAMING_SETUP_FAILED);
+                    return;
+                }
+                if (setup.downloading) {
+                    showStreamingWarning(STREAMING_PREPARING + (setup.percent || 0) + "%).");
+                    verifyStreamingServer(1500, retries);
                     return;
                 }
                 if (streaming.running) {
@@ -609,7 +628,7 @@
             hideBootError();
             const initialStreaming = STACK.services && STACK.services.streaming_server;
             if (initialStreaming && !initialStreaming.available) {
-                showStreamingWarning(STREAMING_MISSING, WINGET_STREAMING_SERVER);
+                showStreamingWarning(STREAMING_INSTALLING + "0%).");
             }
             // No loading screen: the frame stays black for the few seconds the
             // local Stremio server needs, then it is shown.

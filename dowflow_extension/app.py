@@ -1724,6 +1724,17 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
 
+        # The central server starts the optional engines (Keyless…) when the
+        # Stremio page opens or when a Stremio client asks the addon for its
+        # manifest or streams.  Awaiting that startup briefly keeps the first
+        # request from answering before those engines even exist.
+        warmup = getattr(request.app.state, "source_start_task", None)
+        if warmup is not None and not warmup.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(warmup), timeout=8.0)
+            except Exception:
+                pass
+
         # The pipeline ranks every engine's results, then Stremio parses and
         # renders them.  Sending hundreds of rows made the answer large and
         # slow enough for the app to drop the whole addon group, so the ranked

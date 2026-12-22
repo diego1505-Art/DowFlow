@@ -52,6 +52,26 @@ LOCAL_CONFIG_SCRIPT = """<script>
         localStorage.setItem('streaming_server_urls', JSON.stringify(next));
       }
     } catch (storageError) { /* the app keeps its stored profile */ }
+    // A profile written before the central server points the DowFlow addon at
+    // the old standalone 8090 port, which no longer exists: the core then
+    // filters the addon out and no stream appears. Move it to this origin
+    // before the bundle starts, even when an older bundle is served.
+    try {
+      var profile = JSON.parse(localStorage.getItem('profile') || 'null');
+      var addons = profile && Array.isArray(profile.addons) ? profile.addons : [];
+      var manifestUrl = location.origin + '/addon/manifest.json';
+      var repaired = false;
+      for (var index = 0; index < addons.length; index += 1) {
+        var addon = addons[index];
+        if (!addon || !addon.manifest || addon.manifest.id !== 'org.dowflow.extension') continue;
+        if (addon.transportUrl === manifestUrl) continue;
+        addon.transportUrl = manifestUrl;
+        repaired = true;
+      }
+      if (repaired) {
+        localStorage.setItem('profile', JSON.stringify(profile));
+      }
+    } catch (profileError) { /* the app keeps its stored profile */ }
     if (params.get('dowflowApi') !== location.origin || params.get('streamingServerUrl') !== server) {
       var target = new URL(location.href);
       target.searchParams.set('dowflowApi', location.origin);

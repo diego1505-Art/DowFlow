@@ -250,6 +250,38 @@ def test_csrf_and_non_loopback_host_are_rejected(central) -> None:
         assert bad_host.status_code == 403
 
 
+def test_stremio_clients_can_read_the_addon_from_their_origin(central) -> None:
+    """Stremio desktop/web call the local addon from their own origin."""
+    with _client(central) as client:
+        for origin in ("https://web.stremio.com", "null"):
+            manifest = client.get(
+                "/addon/manifest.json", headers={"origin": origin}
+            )
+            assert manifest.status_code == 200
+            assert manifest.json()["id"] == "org.dowflow.extension"
+            assert manifest.headers["access-control-allow-origin"] == "*"
+            assert (
+                client.get("/manifest.json", headers={"origin": origin}).status_code
+                == 200
+            )
+            stream = client.get(
+                "/addon/stream/movie/tt1254207.json",
+                headers={"origin": origin},
+            )
+            assert stream.status_code == 200
+            assert stream.json() == {"streams": []}
+        # Everything else keeps its origin check.
+        flask_page = client.get(
+            "/api/status", headers={"origin": "https://web.stremio.com"}
+        )
+        assert flask_page.status_code == 403
+        refused_write = client.post(
+            "/addon/api/addon/install",
+            headers={"origin": "https://web.stremio.com"},
+        )
+        assert refused_write.status_code == 403
+
+
 def test_proxy_rewrites_private_urls_and_keeps_range(upstream) -> None:
     target = replace(
         ENGINES["comet"],
@@ -301,9 +333,14 @@ def test_streaming_root_paths_are_proxied_without_shadowing_flask(upstream) -> N
         assert client.get("/api/status").json()["service"] == "DowFlow"
 
 
-def test_stremio_bundle_is_mounted(tmp_path) -> None:
+def test_stremio_bundle_is_mounted(tmp_path, monkeypatch) -> None:
     # A fresh checkout has no built bundle: serve a minimal one so the test
     # checks the mount itself instead of the developer's local build.
+    # The page asks the film stack to start: keep the test off the network
+    # (the stack downloads the Streaming Server when it is missing).
+    import film_service
+
+    monkeypatch.setattr(film_service, "ensure_stack", lambda: [])
     (tmp_path / "index.html").write_text("<title>Stremio</title>", encoding="utf-8")
     server = create_local_server(
         registry=FakeRegistry(),
@@ -317,6 +354,10 @@ def test_stremio_bundle_is_mounted(tmp_path) -> None:
         assert "Stremio" in index.text
         assert "streaming_server_urls" in index.text
         assert "/streaming-server" in index.text
+        # A stale profile pointing the DowFlow addon at the dead 8090 port is
+        # repaired before the bundle starts.
+        assert "org.dowflow.extension" in index.text
+        assert "/addon/manifest.json" in index.text
         spa = client.get("/stremio/board/discover")
         assert spa.status_code == 200
         assert "Stremio" in spa.text

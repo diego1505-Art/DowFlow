@@ -1,6 +1,8 @@
 """Tests for the Movies / Series stack: FFmpeg, Comet guard and cache pruning."""
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import subprocess
@@ -9,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -681,6 +684,9 @@ class FirstLaunchStremioTests(unittest.TestCase):
             ),
             mock.patch.object(film_service, "_pnpm_command", return_value=["pnpm"]),
             mock.patch.object(film_service, "_run_step", side_effect=fake_step),
+            mock.patch.object(
+                film_service, "install_streaming_server", return_value=None
+            ),
         ):
             return film_service.ensure_runtime(lambda message: None)
 
@@ -825,6 +831,9 @@ class FirstLaunchStremioTests(unittest.TestCase):
                 mock.patch.object(film_service.shutil, "which", lambda name: None),
                 mock.patch.object(film_service, "_pnpm_command", return_value=["pnpm"]),
                 mock.patch.object(film_service, "_run_step", side_effect=fake_step),
+                mock.patch.object(
+                    film_service, "install_streaming_server", return_value=None
+                ),
             ):
                 problems = film_service.ensure_runtime(lambda message: None)
 
@@ -1048,6 +1057,149 @@ class FilmStatusTests(unittest.TestCase):
 
         self.assertTrue(data["services"]["stremio_web"]["available"])
         self.assertTrue(data["ready"])
+
+
+class StreamingServerInstallTests(unittest.TestCase):
+    """The Streaming Server is a requirement: installed without asking."""
+
+    def _archive(self, path: Path) -> str:
+        with zipfile.ZipFile(path, "w") as bundle:
+            for name in film_service._STREMIO_SERVICE_FILES:
+                bundle.writestr(name, b"x")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_a_missing_server_is_downloaded_and_extracted(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "stremio-service-windows.zip"
+            checksum = self._archive(source)
+            payload = source.read_bytes()
+            target = root / "films" / "stremio-service"
+
+            class FakeResponse:
+                headers = {"Content-Length": str(len(payload))}
+
+                def __init__(self) -> None:
+                    self.stream = io.BytesIO(payload)
+
+                def read(self, size: int = -1) -> bytes:
+                    return self.stream.read(size)
+
+                def __enter__(self) -> "FakeResponse":
+                    return self
+
+                def __exit__(self, *args) -> None:
+                    return None
+
+            progress: list[tuple[int, int]] = []
+            with (
+                mock.patch.object(
+                    film_service, "streaming_server_install_dir", return_value=target
+                ),
+                mock.patch.object(
+                    film_service, "STREMIO_SERVICE_ARCHIVE_SHA256", checksum
+                ),
+                mock.patch.object(
+                    film_service.urllib.request,
+                    "urlopen",
+                    return_value=FakeResponse(),
+                ),
+            ):
+                error = film_service.install_streaming_server(
+                    lambda done, total: progress.append((done, total))
+                )
+
+            self.assertIsNone(error)
+            self.assertTrue((target / "stremio-service.exe").is_file())
+            self.assertTrue((target / "stremio-runtime.exe").is_file())
+            self.assertFalse(target.with_name("stremio-service.part").exists())
+            self.assertEqual(progress[-1], (len(payload), len(payload)))
+            self.assertFalse(
+                film_service.streaming_server_install_status()["downloading"]
+            )
+
+    def test_a_corrupt_download_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "stremio-service-windows.zip"
+            self._archive(source)
+            payload = source.read_bytes()
+            target = root / "films" / "stremio-service"
+
+            class FakeResponse:
+                headers = {"Content-Length": str(len(payload))}
+
+                def __init__(self) -> None:
+                    self.stream = io.BytesIO(payload)
+
+                def read(self, size: int = -1) -> bytes:
+                    return self.stream.read(size)
+
+                def __enter__(self) -> "FakeResponse":
+                    return self
+
+                def __exit__(self, *args) -> None:
+                    return None
+
+            with (
+                mock.patch.object(
+                    film_service, "streaming_server_install_dir", return_value=target
+                ),
+                mock.patch.object(
+                    film_service, "STREMIO_SERVICE_ARCHIVE_SHA256", "0" * 64
+                ),
+                mock.patch.object(
+                    film_service.urllib.request,
+                    "urlopen",
+                    return_value=FakeResponse(),
+                ),
+            ):
+                error = film_service.install_streaming_server()
+
+            self.assertEqual(error, "checksum mismatch")
+            self.assertFalse(target.exists())
+            self.assertFalse(target.with_name("stremio-service.part").exists())
+
+    def test_a_missing_server_triggers_the_automatic_install(self) -> None:
+        with (
+            mock.patch.object(film_service, "streaming_server_dir", return_value=None),
+            mock.patch.object(film_service, "responds", return_value=False),
+            mock.patch.object(
+                film_service, "_queue_streaming_server_install"
+            ) as queue,
+        ):
+            error = film_service._start_streaming_server()
+
+        queue.assert_called_once_with()
+        self.assertIn("being installed", error)
+
+    def test_a_finished_install_starts_the_streaming_server(self) -> None:
+        with (
+            mock.patch.object(
+                film_service, "install_streaming_server", return_value=None
+            ),
+            mock.patch.object(film_service, "_start_streaming_server") as start,
+            mock.patch.object(film_service.threading, "Thread") as thread,
+        ):
+            film_service._install_streaming_server_worker()
+
+        start.assert_called_once_with(running=False)
+        thread.assert_called_once()
+
+    def test_a_failed_install_is_reported_in_the_status(self) -> None:
+        state = {"active": False, "done": 0, "total": 0, "error": ""}
+        with (
+            mock.patch.object(
+                film_service, "install_streaming_server", return_value="network down"
+            ),
+            mock.patch.object(film_service, "_STREAMING_INSTALL", state),
+        ):
+            film_service._install_streaming_server_worker()
+            status = film_service.streaming_server_install_status()
+
+        self.assertEqual(
+            status, {"downloading": False, "percent": 0, "error": "network down"}
+        )
 
 
 if __name__ == "__main__":

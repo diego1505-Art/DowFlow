@@ -4,8 +4,8 @@ A fresh Windows profile has Python (started by ``start.bat``) but often no
 Git, Node.js, pnpm, uv or FFmpeg.  The launcher checks each tool, asks one
 question per missing tool, installs it with WinGet when available or from
 its official download otherwise, and prints the manual command for anything
-that stays missing.  The Stremio Streaming Server is optional and is not
-installed here.
+that stays missing.  The Stremio Streaming Server is a requirement too: it
+plays Movies / Series torrents, so it is installed without asking.
 """
 
 from __future__ import annotations
@@ -52,6 +52,9 @@ class Dependency:
     purpose: str
     winget_id: str
     url: str
+    # Installed without asking: a feature the user cannot use at all without
+    # it (Movies / Series torrents do not play without the Streaming Server).
+    automatic: bool = False
 
     @property
     def manual(self) -> str:
@@ -189,6 +192,15 @@ def _ffmpeg_available() -> bool:
     return has_ffmpeg()
 
 
+def _stremio_service_available() -> bool:
+    try:
+        from film_service import streaming_server_dir
+
+        return streaming_server_dir() is not None
+    except Exception:
+        return False
+
+
 DEPENDENCIES: tuple[Dependency, ...] = (
     Dependency(
         key="git",
@@ -225,6 +237,14 @@ DEPENDENCIES: tuple[Dependency, ...] = (
         winget_id="Gyan.FFmpeg",
         url="https://ffmpeg.org/download.html",
     ),
+    Dependency(
+        key="stremio_service",
+        label="Stremio Streaming Server",
+        purpose="plays Movies / Series torrents",
+        winget_id="Stremio.StremioService",
+        url="https://www.stremio.com/download-service",
+        automatic=True,
+    ),
 )
 
 _DETECTORS: dict[str, Callable[[], bool]] = {
@@ -233,6 +253,7 @@ _DETECTORS: dict[str, Callable[[], bool]] = {
     "pnpm": _pnpm_available,
     "uv": _uv_available,
     "ffmpeg": _ffmpeg_available,
+    "stremio_service": _stremio_service_available,
 }
 
 
@@ -455,6 +476,21 @@ def _install_from_download(dependency: Dependency, log) -> None:
             progress.clear()
             raise
         progress.finish()
+    elif dependency.key == "stremio_service":
+        from film_service import install_streaming_server
+
+        progress = console_progress.DownloadProgress(
+            "Downloading Stremio Streaming Server"
+        )
+        try:
+            error = install_streaming_server(progress.update)
+        except BaseException:
+            progress.clear()
+            raise
+        if error:
+            progress.clear()
+            raise RuntimeError(error)
+        progress.finish()
     else:
         raise RuntimeError(f"no download is known for {dependency.key}.")
 
@@ -487,9 +523,7 @@ def _install_with_winget(dependency: Dependency, log) -> bool:
     return True
 
 
-def _install(dependency: Dependency, log) -> bool:
-    if _winget_available():
-        return _install_with_winget(dependency, log)
+def _download_install(dependency: Dependency, log) -> bool:
     log(f"[SETUP] Installing {dependency.label} from its official download...")
     try:
         _install_from_download(dependency, log)
@@ -498,6 +532,12 @@ def _install(dependency: Dependency, log) -> bool:
         return False
     refresh_path()
     return True
+
+
+def _install(dependency: Dependency, log) -> bool:
+    if _winget_available():
+        return _install_with_winget(dependency, log)
+    return _download_install(dependency, log)
 
 
 def ensure_system_dependencies(log, confirm) -> list[str]:
@@ -523,7 +563,10 @@ def ensure_system_dependencies(log, confirm) -> list[str]:
         log("[INFO] WinGet is not available: DowFlow will use the official downloads.")
 
     for dependency in missing:
-        if confirm(f"Install {dependency.label} now? [O/n] "):
+        if dependency.automatic:
+            # A requirement the feature cannot work without: no question.
+            _download_install(dependency, log)
+        elif confirm(f"Install {dependency.label} now? [O/n] "):
             _install(dependency, log)
         else:
             log(f"[INFO] {dependency.label} skipped.")

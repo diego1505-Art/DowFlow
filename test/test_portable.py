@@ -112,6 +112,8 @@ class PortableConfigurationTests(unittest.TestCase):
             ), patch.object(
                 bootstrap, "get_download_path", return_value=root
             ), patch.object(bootstrap, "configure_runtime_paths"), patch.object(
+                bootstrap, "_stremio_service_ready", return_value=True
+            ), patch.object(
                 bootstrap, "_read_url"
             ) as read_url:
                 bootstrap.ensure_external_dependencies(
@@ -492,13 +494,16 @@ class PortableConfigurationTests(unittest.TestCase):
                 bootstrap, "_install_playwright_node"
             ), patch.object(
                 bootstrap, "_install_chromium"
-            ) as install_chromium:
+            ) as install_chromium, patch.object(
+                bootstrap, "_ensure_stremio_service"
+            ) as ensure_stremio:
                 bootstrap.ensure_external_dependencies(
                     lambda percent, stage, **kwargs: progress.append((percent, stage))
                 )
 
             configure.assert_called_once_with(media_root)
             install_chromium.assert_called_once_with(bin_dir / "ms-playwright", unittest.mock.ANY)
+            ensure_stremio.assert_called_once()
             self.assertEqual(progress[-1], (100, "Ready"))
 
     def test_music_edition_never_starts_media_tool_downloads(self):
@@ -513,6 +518,37 @@ class PortableConfigurationTests(unittest.TestCase):
         ensure.assert_not_called()
         self.assertEqual(progress["status"], "ready")
         self.assertIn("not required", progress["stage"])
+
+    def test_stremio_streaming_server_is_installed_without_asking(self):
+        progress = []
+        order = []
+
+        def fake_install(report=None):
+            order.append("install")
+            if report is not None:
+                report(50, 100)
+            return None
+
+        with patch.object(bootstrap, "get_app_scope", return_value="film"), patch.object(
+            bootstrap, "_stremio_service_ready", return_value=False
+        ), patch(
+            "film_service.install_streaming_server", side_effect=fake_install
+        ) as install:
+            bootstrap._ensure_stremio_service(
+                lambda percent, stage: progress.append((percent, stage))
+            )
+
+        install.assert_called_once()
+        self.assertEqual(order, ["install"])
+        self.assertIn((94, "Installing Stremio Streaming Server"), progress)
+
+    def test_stremio_streaming_server_is_skipped_for_the_video_edition(self):
+        with patch.object(
+            bootstrap, "get_app_scope", return_value="video"
+        ), patch("film_service.install_streaming_server") as install:
+            bootstrap._ensure_stremio_service()
+
+        install.assert_not_called()
 
     def test_film_edition_starts_media_tool_setup(self):
         progress = {"status": "pending", "percent": 0, "stage": "Waiting", "error": None}
@@ -563,7 +599,9 @@ class PortableConfigurationTests(unittest.TestCase):
                 bootstrap, "_install_playwright_node"
             ) as install_node, patch.object(
                 bootstrap, "_install_chromium"
-            ) as install_chromium:
+            ) as install_chromium, patch.object(
+                bootstrap, "_ensure_stremio_service"
+            ):
                 bootstrap.ensure_external_dependencies()
 
             install_node.assert_called_once()

@@ -20,9 +20,19 @@ try:  # Reuse DowFlow's active data root when the extension runs in-process.
 except Exception:  # pragma: no cover - only when imported outside DowFlow
     _DOWFLOW_DB_PATH = ROOT / "dowflow.db"
 
+# A frozen/installed DowFlow keeps its data in the shared data root, not in
+# the program files (_internal): the secret, the saved configuration and the
+# Stremio profile must follow the same root as the database and the shared
+# library the Movies page syncs with.
+try:
+    from config import BASE_DIR as _DOWFLOW_DATA_ROOT
+except Exception:  # pragma: no cover - only when imported outside DowFlow
+    _DOWFLOW_DATA_ROOT = ROOT
+
 DEFAULT_DB_PATH = Path(_DOWFLOW_DB_PATH)
-DEFAULT_SECRET_PATH = ROOT / "data" / "dowflow-extension.secret"
-DEFAULT_CONFIG_PATH = ROOT / "data" / "dowflow-extension.json"
+DEFAULT_SECRET_PATH = Path(_DOWFLOW_DATA_ROOT) / "data" / "dowflow-extension.secret"
+DEFAULT_CONFIG_PATH = _DOWFLOW_DATA_ROOT / "data" / "dowflow-extension.json"
+DEFAULT_PROFILE_PATH = _DOWFLOW_DATA_ROOT / "film-library.json"
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -89,7 +99,7 @@ class Settings:
     # and portable builds never write into the repository data folder.
     sources_db_path: Path | None = None
     # Stremio profile DowFlow writes the addon descriptor into.
-    profile_path: Path = ROOT / "film-library.json"
+    profile_path: Path = DEFAULT_PROFILE_PATH
 
     @property
     def public_host(self) -> str:
@@ -127,7 +137,7 @@ def load_settings() -> Settings:
     sources_db_path = _env_path(
         "DOWFLOW_SOURCES_DB", db_path.parent / "dowflow-sources.db"
     )
-    profile_path = _env_path("DOWFLOW_PROFILE", ROOT / "film-library.json")
+    profile_path = _env_path("DOWFLOW_PROFILE", DEFAULT_PROFILE_PATH)
     return Settings(
         db_path=db_path,
         secret=_load_secret(),

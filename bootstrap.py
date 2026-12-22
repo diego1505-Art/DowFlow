@@ -315,6 +315,47 @@ def bundled_tools_ready() -> bool:
     return _chromium_installed(browser_folder)
 
 
+def _stremio_service_ready() -> bool:
+    try:
+        from film_service import streaming_server_dir
+
+        return streaming_server_dir() is not None
+    except Exception:
+        return False
+
+
+def _ensure_stremio_service(progress_callback=None) -> None:
+    """Install the Stremio Streaming Server on editions that play torrents.
+
+    Movies / Series torrents cannot play without it, so it is a requirement,
+    installed without asking like FFmpeg and Node.js.  A failure is logged and
+    never blocks the media tools: the Movies page asks again when it opens.
+    """
+    if get_app_scope() not in {"all", "film"}:
+        return
+    if _stremio_service_ready():
+        return
+    log.info("Installing the Stremio Streaming Server...")
+    if progress_callback:
+        progress_callback(90, "Installing Stremio Streaming Server")
+
+    def report(done: int, total: int) -> None:
+        if progress_callback and total and total > 0:
+            percent = 90 + min(100, int(done * 100 / total)) * 9 // 100
+            progress_callback(percent, "Installing Stremio Streaming Server")
+
+    try:
+        from film_service import install_streaming_server
+
+        error = install_streaming_server(report)
+    except Exception as exc:
+        error = str(exc) or "download failed"
+    if error:
+        log.warning("The Stremio Streaming Server could not be installed: %s", error)
+    else:
+        log.info("The Stremio Streaming Server is installed.")
+
+
 def ensure_external_dependencies(progress_callback=None) -> None:
     """Verify or update FFmpeg and Chromium under the active tools folder."""
     download_root = get_download_path()
@@ -322,6 +363,7 @@ def ensure_external_dependencies(progress_callback=None) -> None:
     configure_runtime_paths(download_root)
     if bundled_tools_ready():
         log.info("Bundled media tools are ready in %s", bin_folder)
+        _ensure_stremio_service(progress_callback)
         if progress_callback:
             progress_callback(100, "Media tools ready")
         return
@@ -395,6 +437,9 @@ def ensure_external_dependencies(progress_callback=None) -> None:
         browser_dir,
         (lambda value: progress_callback(value, "Updating Chromium")) if progress_callback else None,
     )
+    if progress_callback:
+        progress_callback(97, "Checking Stremio Streaming Server")
+    _ensure_stremio_service(progress_callback)
     if progress_callback:
         progress_callback(100, "Ready", status="ready")
     log.success("External dependencies are ready in %s", bin_folder)

@@ -96,6 +96,41 @@ class AddonAliasMiddleware:
         await self.app(scope, receive, send)
 
 
+class AddonWarmupMiddleware:
+    """Start the addon's engines when its protocol routes are used directly.
+
+    Opening the Stremio page starts Comet and the optional engines.  The local
+    addon is also a standard Stremio addon: a desktop or web Stremio client
+    fetches ``/addon/manifest.json`` and ``/addon/stream/...`` without ever
+    loading ``/stremio``.  Without this, those requests ran with no optional
+    engine and DowFlow Ultimate answered ``{"streams": []}``.  The callback
+    schedules the work once and returns immediately.
+    """
+
+    def __init__(self, app, warm=None) -> None:
+        self.app = app
+        self.warm = warm
+
+    @staticmethod
+    def _matches(scope) -> bool:
+        if scope["type"] != "http":
+            return False
+        if str(scope.get("method") or "GET").upper() not in {"GET", "HEAD"}:
+            return False
+        path = str(scope.get("path") or "")
+        return path in {"/manifest.json", "/addon/manifest.json"} or path.startswith(
+            ("/addon/stream/", "/stream/")
+        )
+
+    async def __call__(self, scope, receive, send) -> None:
+        if self.warm is not None and self._matches(scope):
+            try:
+                self.warm()
+            except Exception as exc:  # a warmup failure must not fail the request
+                LOGGER.warning("Addon engine warmup failed: %s", exc)
+        await self.app(scope, receive, send)
+
+
 class StreamingPathDispatcher:
     """Send the player's root paths to the Streaming Server."""
 
@@ -466,6 +501,25 @@ def create_local_server(
         except Exception as exc:
             LOGGER.warning("Streaming Server start failed: %s", exc)
 
+    def ensure_optional_sources() -> None:
+        """Start the addon's enabled optional engines once, in the background.
+
+        Comet is started with the film stack; the other enabled engines
+        (Keyless by default) belong to the addon.  The Stremio page and the
+        addon's own protocol routes both call this, so the engines start
+        whether the page or a standard Stremio client asks first.
+        """
+        if getattr(server.state, "source_start_task", None) is not None:
+            return
+        task = asyncio.create_task(start_optional_sources(extension_app, registry))
+        server.state.source_start_task = task
+        # The addon awaits this task for a few seconds on its first stream
+        # request, so that request does not answer before the engines exist.
+        try:
+            extension_app.state.source_start_task = task
+        except Exception:
+            pass
+
     async def ensure_stremio() -> None:
         """Only the Stremio page needs the addon's engines.
 
@@ -476,10 +530,7 @@ def create_local_server(
         await ensure_streaming()
         # The optional sources start in the background, before the film stack
         # is awaited, so a film opened at once already finds them booting.
-        if not getattr(server.state, "source_start_task", None):
-            server.state.source_start_task = asyncio.create_task(
-                start_optional_sources(extension_app, registry)
-            )
+        ensure_optional_sources()
         # The engines block for seconds: they must never delay the page.
         await asyncio.to_thread(_start_film_engines)
 
@@ -566,6 +617,7 @@ def create_local_server(
         public_base=public_base,
         ensure=ensure_streaming,
     )
+    server.add_middleware(AddonWarmupMiddleware, warm=ensure_optional_sources)
     server.add_middleware(AddonAliasMiddleware)
     server.add_middleware(
         DesktopSessionGuard,

@@ -16,10 +16,52 @@ def _dependency(key: str) -> system_dependencies.Dependency:
     return next(item for item in system_dependencies.DEPENDENCIES if item.key == key)
 
 
-def test_streaming_server_is_not_a_required_tool() -> None:
+def test_streaming_server_is_an_automatic_requirement() -> None:
     keys = [item.key for item in system_dependencies.DEPENDENCIES]
-    assert keys == ["git", "node", "pnpm", "uv", "ffmpeg"]
-    assert all("Stremio" not in item.label for item in system_dependencies.DEPENDENCIES)
+    assert keys == ["git", "node", "pnpm", "uv", "ffmpeg", "stremio_service"]
+    streaming = _dependency("stremio_service")
+    assert streaming.automatic is True
+    assert streaming.label == "Stremio Streaming Server"
+    assert all(
+        not item.automatic
+        for item in system_dependencies.DEPENDENCIES
+        if item.key != "stremio_service"
+    )
+
+
+def test_automatic_dependencies_install_without_a_question(monkeypatch) -> None:
+    state = {"git": False, "stremio_service": False}
+    monkeypatch.setattr(system_dependencies, "_winget_available", lambda: True)
+    monkeypatch.setattr(
+        system_dependencies,
+        "missing_dependencies",
+        lambda: [
+            dependency
+            for dependency in system_dependencies.DEPENDENCIES
+            if dependency.key in state and not state[dependency.key]
+        ],
+    )
+    monkeypatch.setattr(system_dependencies, "refresh_path", lambda: None)
+    installed: list[str] = []
+
+    def fake_download(dependency, log):
+        installed.append(dependency.key)
+        state[dependency.key] = True
+
+    monkeypatch.setattr(system_dependencies, "_install_from_download", fake_download)
+    prompts: list[str] = []
+    lines: list[str] = []
+
+    def confirm(prompt: str) -> bool:
+        prompts.append(prompt)
+        return False
+
+    missing = system_dependencies.ensure_system_dependencies(lines.append, confirm)
+
+    assert installed == ["stremio_service"]
+    assert prompts == ["Install Git now? [O/n] "]
+    assert missing == ["git"]
+    assert any("Installed and ready: Stremio Streaming Server." in line for line in lines)
 
 
 def test_all_tools_present_skips_the_prompt(monkeypatch) -> None:

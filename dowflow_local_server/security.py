@@ -16,9 +16,41 @@ from typing import Iterable
 from urllib.parse import urlsplit
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DESKTOP_TOKEN_HEADER = b"x-dowflow-desktop"
 HEALTH_PATH = "/api/server/health"
+ADDON_PATH_PREFIX = "/addon"
+# Read-only Stremio protocol routes.  A Stremio desktop or web client calls
+# them from its own origin (the app itself or https://web.stremio.com), so
+# they accept any origin, exactly like the standalone addon did.  Everything
+# else keeps the origin check.
+STREMIO_PROTOCOL_PATHS = (
+    "/manifest.json",
+    "/catalog/",
+    "/meta/",
+    "/stream/",
+    "/local/",
+    "/proxy/http/",
+    "/proxy/segment/",
+    "/proxy/hls/",
+    "/icon.png",
+)
+
+
+def is_stremio_protocol_read(path: str, method: str) -> bool:
+    """True for a read-only Stremio addon request, with or without /addon."""
+    if (method or "").upper() not in SAFE_METHODS:
+        return False
+    normalized = path or ""
+    if normalized == ADDON_PATH_PREFIX or normalized.startswith(
+        ADDON_PATH_PREFIX + "/"
+    ):
+        normalized = normalized[len(ADDON_PATH_PREFIX):]
+    for prefix in STREMIO_PROTOCOL_PATHS:
+        if normalized == prefix.rstrip("/") or normalized.startswith(prefix):
+            return True
+    return False
 
 
 def is_desktop_protected(path: str) -> bool:
@@ -143,15 +175,19 @@ class LocalOriginGuard:
             return
 
         origin = _header(scope, b"origin").strip()
+        method = str(scope.get("method") or "GET").upper()
         if origin and not self._origin_allowed(origin):
-            if scope["type"] == "websocket":
-                await send({"type": "websocket.close", "code": 1008})
-            else:
-                await _http_error(send, 403, "origine non autorisée")
-            return
+            allowed_read = scope["type"] == "http" and is_stremio_protocol_read(
+                str(scope.get("path") or ""), method
+            )
+            if not allowed_read:
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                else:
+                    await _http_error(send, 403, "origine non autorisée")
+                return
 
         if scope["type"] == "http":
-            method = str(scope.get("method") or "GET").upper()
             fetch_site = _header(scope, b"sec-fetch-site").strip().lower()
             if method in UNSAFE_METHODS and fetch_site == "cross-site":
                 await _http_error(send, 403, "requête cross-site refusée")

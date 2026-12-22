@@ -18,6 +18,8 @@ own data folder and gives the server that copy.
 
 from __future__ import annotations
 
+import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -25,10 +27,12 @@ import signal
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -242,6 +246,9 @@ def streaming_server_dir() -> Path | None:
     pinned = SOURCE_DIR / "films" / "stremio-service"
     if (pinned / "stremio-service.exe").is_file():
         return pinned
+    installed = streaming_server_install_dir()
+    if installed != pinned and (installed / "stremio-service.exe").is_file():
+        return installed
     # WinGet installs Stremio Service as a portable package under Packages
     # (sometimes one folder deeper) or in Program Files; older releases used
     # an Inno Setup installer.  The WinGet link resolves to the real folder.
@@ -270,6 +277,204 @@ def streaming_server_dir() -> Path | None:
         if (candidate / "stremio-service.exe").is_file():
             return candidate
     return None
+
+
+def streaming_server_install_dir() -> Path:
+    """Folder DowFlow installs the Streaming Server into when it is missing."""
+    if IS_FROZEN:
+        # An installed edition keeps its binaries in _internal and downloads
+        # everything else into its writable data folder.
+        return BASE_DIR / "stremio-service"
+    return SOURCE_DIR / "films" / "stremio-service"
+
+
+STREMIO_SERVICE_VERSION = "v0.1.22"
+STREMIO_SERVICE_ARCHIVE_URL = (
+    "https://github.com/Stremio/stremio-service/releases/download/"
+    f"{STREMIO_SERVICE_VERSION}/stremio-service-windows.zip"
+)
+# Pinned: this archive holds the server.js and executables DowFlow is tested
+# with, so an upstream update cannot change the routes playback relies on.
+STREMIO_SERVICE_ARCHIVE_SHA256 = (
+    "73ce7018149cb152f4066801e53c8d5b8c33d24e31e874d0009208ce8254a4aa"
+)
+# Files the archive must hold for the service to start.
+_STREMIO_SERVICE_FILES = (
+    "stremio-service.exe",
+    "stremio-runtime.exe",
+    "server.js",
+    "ffmpeg.exe",
+    "ffprobe.exe",
+)
+_STREAMING_INSTALL_LOCK = threading.Lock()
+_STREAMING_INSTALL = {"active": False, "done": 0, "total": 0, "error": ""}
+_STREAMING_SERVER_DOWNLOAD_LOCK = threading.Lock()
+
+
+def streaming_server_install_status() -> dict:
+    with _STREAMING_INSTALL_LOCK:
+        active = bool(_STREAMING_INSTALL["active"])
+        done = int(_STREAMING_INSTALL["done"])
+        total = int(_STREAMING_INSTALL["total"])
+        error = str(_STREAMING_INSTALL["error"] or "")
+    percent = 0 if total <= 0 else min(100, int(done * 100 / total))
+    return {"downloading": active, "percent": percent, "error": error}
+
+
+def _download_streaming_server_archive(archive: Path, progress=None) -> str | None:
+    """Download the pinned Streaming Server zip; None on success."""
+    request = urllib.request.Request(
+        STREMIO_SERVICE_ARCHIVE_URL,
+        headers={"User-Agent": "DowFlow/1.0"},
+    )
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with urllib.request.urlopen(request, timeout=60.0) as response, archive.open(
+            "wb"
+        ) as handle:
+            header = response.headers.get("Content-Length")
+            total = int(header) if header and str(header).isdigit() else 0
+            with _STREAMING_INSTALL_LOCK:
+                _STREAMING_INSTALL.update(done=0, total=total)
+            if progress is not None:
+                progress(0, total)
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                handle.write(block)
+                digest.update(block)
+                received += len(block)
+                with _STREAMING_INSTALL_LOCK:
+                    _STREAMING_INSTALL["done"] = received
+                if progress is not None:
+                    progress(received, total)
+    except (
+        urllib.error.URLError,
+        OSError,
+        ValueError,
+        http.client.HTTPException,
+    ) as error:
+        log.warning("[film] Stremio Streaming Server could not be downloaded: %s", error)
+        return str(error) or "download failed"
+    if (
+        STREMIO_SERVICE_ARCHIVE_SHA256
+        and digest.hexdigest() != STREMIO_SERVICE_ARCHIVE_SHA256.lower()
+    ):
+        log.warning("[film] Stremio Streaming Server archive checksum mismatch")
+        return "checksum mismatch"
+    return None
+
+
+def _extract_streaming_server_archive(archive: Path, destination: Path) -> str | None:
+    """Extract the zip into ``destination``; None when every file is there."""
+    try:
+        base = destination.resolve()
+        destination.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.infolist():
+                target = (destination / member.filename).resolve()
+                if target != base and base not in target.parents:
+                    return f"unsafe path in the archive: {member.filename}"
+            damaged = bundle.testzip()
+            if damaged is not None:
+                return f"damaged archive member: {damaged}"
+            bundle.extractall(destination)
+    except (OSError, zipfile.BadZipFile, ValueError) as error:
+        return str(error) or "extraction failed"
+    for name in _STREMIO_SERVICE_FILES:
+        if not (destination / name).is_file():
+            return f"the archive did not contain {name}"
+    return None
+
+
+def install_streaming_server(progress=None) -> str | None:
+    """Install the pinned Stremio Streaming Server without asking.
+
+    Movies / Series torrents cannot play without it: it is part of DowFlow's
+    requirements, downloaded once when missing (about 31 MB; its FFmpeg DLLs
+    are repaired separately).  ``progress`` receives (downloaded, total) byte
+    counts.  Returns None on success or when a copy already exists, otherwise
+    a short error message.
+    """
+    with _STREAMING_SERVER_DOWNLOAD_LOCK:
+        target = streaming_server_install_dir()
+        if (target / "stremio-service.exe").is_file():
+            return None
+        with _STREAMING_INSTALL_LOCK:
+            _STREAMING_INSTALL.update(active=True, done=0, total=0, error="")
+        staging = target.with_name(target.name + ".part")
+        try:
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+            except OSError as error:
+                return str(error) or "folder could not be created"
+            with tempfile.TemporaryDirectory(
+                prefix="dowflow-stremio-service-"
+            ) as temporary:
+                archive = Path(temporary) / "stremio-service-windows.zip"
+                error = _download_streaming_server_archive(archive, progress)
+                if error is None:
+                    error = _extract_streaming_server_archive(archive, staging)
+            if error is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+                return error
+            try:
+                if target.exists():
+                    shutil.rmtree(target)
+                staging.replace(target)
+            except OSError as error:
+                shutil.rmtree(staging, ignore_errors=True)
+                return str(error) or "folder could not be replaced"
+            log.info("[film] Stremio Streaming Server installed in %s", target)
+            return None
+        finally:
+            with _STREAMING_INSTALL_LOCK:
+                _STREAMING_INSTALL["active"] = False
+
+
+def _install_streaming_server_worker() -> None:
+    error: str | None
+    try:
+        error = install_streaming_server()
+    except Exception as exc:  # never leave the Movies page waiting for ever
+        log.error(
+            "[film] Stremio Streaming Server install failed: %s", exc, exc_info=True
+        )
+        error = str(exc) or "installation failed"
+    if error:
+        with _STREAMING_INSTALL_LOCK:
+            _STREAMING_INSTALL["error"] = error
+        return
+    # The folder exists now: start the server and let the FFmpeg repair hand
+    # it working binaries, exactly like on every other start.
+    try:
+        _start_streaming_server(running=False)
+        threading.Thread(target=_apply_streaming_tuning, daemon=True).start()
+    except Exception as exc:
+        log.error(
+            "[film] Streaming Server could not start after install: %s",
+            exc,
+            exc_info=True,
+        )
+
+
+def _queue_streaming_server_install() -> None:
+    """Download the missing Streaming Server in the background, once."""
+    if (streaming_server_install_dir() / "stremio-service.exe").is_file():
+        return
+    with _STREAMING_INSTALL_LOCK:
+        if _STREAMING_INSTALL["active"]:
+            return
+        _STREAMING_INSTALL.update(active=True, done=0, total=0, error="")
+    threading.Thread(
+        target=_install_streaming_server_worker,
+        name="dowflow-stremio-service-install",
+        daemon=True,
+    ).start()
 
 
 def stremio_desktop_dir() -> Path | None:
@@ -1107,7 +1312,13 @@ def _start_streaming_server_locked(running: bool | None = None) -> str | None:
     if running:
         return None
     if directory is None:
-        return "Stremio Streaming Server not found. Install it with WinGet or set DOWFLOW_STREAMING_SERVER_DIR."
+        # Torrents cannot play without it: install it without asking, then
+        # the worker starts it as soon as the download is done.
+        _queue_streaming_server_install()
+        return (
+            "The Stremio Streaming Server is being installed; "
+            "torrents will play when it is ready."
+        )
     # Safe here and only here: the server is down, so no engine is writing the
     # files that are about to be dropped.
     _prune_streaming_cache()
@@ -1845,6 +2056,17 @@ def ensure_runtime(notify) -> list[str]:
                 if not ok:
                     problems.append(f"Comet dependencies could not be installed: {detail}")
 
+    # The Streaming Server plays Movies / Series torrents.  It is a
+    # requirement like FFmpeg: installed without asking on the first launch.
+    if streaming_server_dir() is None:
+        notify("[SETUP] Installing the Stremio Streaming Server...")
+        with console_progress.spinning("Installing the Stremio Streaming Server"):
+            error = install_streaming_server()
+        if error:
+            problems.append(
+                f"The Stremio Streaming Server could not be installed: {error}"
+            )
+
     return problems
 
 
@@ -1960,6 +2182,7 @@ def status() -> dict:
                 "label": "Stremio Streaming Server",
                 "running": streaming_running,
                 "available": streaming_server_dir() is not None,
+                "install": streaming_server_install_status(),
                 "ffmpeg_setup": _streaming_ffmpeg_status(),
             },
             "comet": {

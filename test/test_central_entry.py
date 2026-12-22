@@ -66,6 +66,10 @@ def test_stremio_url_without_trailing_slash_reaches_the_player(
     from dowflow_local_server.app import create_local_server
 
     monkeypatch.delenv("DOWFLOW_DESKTOP_TOKEN", raising=False)
+    # The page asks the film stack to start: keep the test off the network
+    # (the stack downloads the Streaming Server when it is missing).
+    monkeypatch.setattr(film_service, "ensure_stack", lambda: [])
+    monkeypatch.setattr(film_service, "ensure_service", lambda name: None)
     build = tmp_path / "build"
     build.mkdir()
     (build / "index.html").write_text("<html>stremio</html>", encoding="utf-8")
@@ -126,6 +130,9 @@ def test_opening_stremio_starts_the_film_engines(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(
         film_service, "ensure_stack", lambda: calls.append("stack") or []
     )
+    # Starting the streaming server is not this test's subject: keep it off
+    # the network (it downloads the Streaming Server when it is missing).
+    monkeypatch.setattr(film_service, "ensure_service", lambda name: None)
     extension = Starlette(routes=[Route("/", lambda request: PlainTextResponse("addon"))])
 
     def flask_app(environ, start_response):
@@ -268,6 +275,71 @@ def test_engine_autostart_selects_enabled_and_configured_engines() -> None:
     assert enabled_engine_names(
         registry, configuration, include_comet=False
     ) == ["loostream", "keyless"]
+
+
+def test_addon_stream_request_starts_the_optional_sources(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A Stremio client can use the addon without ever loading /stremio."""
+    import time
+    from types import SimpleNamespace
+
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from dowflow_local_server.app import create_local_server
+
+    monkeypatch.delenv("DOWFLOW_DESKTOP_TOKEN", raising=False)
+    extension = Starlette(
+        routes=[
+            Route(
+                "/stream/{path:path}",
+                lambda request: JSONResponse({"streams": []}),
+            )
+        ]
+    )
+    engines = {"keyless": SimpleNamespace(configured=True)}
+    extension.state.engines = SimpleNamespace(get=lambda name: engines.get(name))
+    extension.state.extension_config = SimpleNamespace(
+        engines=SimpleNamespace(keyless=SimpleNamespace(enabled=True))
+    )
+
+    class _Registry:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+            self.manager = None
+
+        async def control(self, name: str, action: str) -> dict:
+            self.calls.append((name, action))
+            return {"started": [name]}
+
+        async def status(self) -> dict:
+            return {"services": {}, "started": []}
+
+        async def shutdown(self) -> None:
+            return None
+
+    registry = _Registry()
+
+    def flask_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"flask"]
+
+    server = create_local_server(
+        flask_app=flask_app,
+        extension_app=extension,
+        registry=registry,
+        allowed_hosts={"testserver"},
+    )
+    with TestClient(server) as client:
+        response = client.get("/addon/stream/movie/tt1254207.json")
+        assert response.status_code == 200
+        deadline = time.time() + 3.0
+        while time.time() < deadline and ("keyless", "start") not in registry.calls:
+            time.sleep(0.05)
+
+    assert ("keyless", "start") in registry.calls
 
 
 def test_opening_stremio_starts_the_optional_sources(

@@ -58,7 +58,7 @@ Everything binds to loopback only. No DowFlow service is exposed on the LAN by d
 | MediaFusion (optional) | 8010 | The user / service manager | Rust API + worker, PostgreSQL + Redis sidecar |
 | MediaFlow (optional) | 8888 | The user | Optional delivery adapter |
 
-The Movies / Series stack needs the local `films/stremio-web` checkout. Playing Movies / Series torrents also uses the Stremio Streaming Server folder, which is optional. `films/` is ignored by Git; set `DOWFLOW_STREMIO_WEB_DIR` to use another checkout. Without them, the Movies window shows an explicit boot error instead of a black page.
+The Movies / Series stack needs the local `films/stremio-web` checkout. Playing Movies / Series torrents also uses the Stremio Streaming Server, which DowFlow installs automatically when it is missing. `films/` is ignored by Git; set `DOWFLOW_STREMIO_WEB_DIR` to use another checkout. Without the bundle, the Movies window shows an explicit boot error instead of a black page.
 
 ## Requirements
 
@@ -69,25 +69,16 @@ The Movies / Series stack needs the local `films/stremio-web` checkout. Playing 
 - Node.js 22 or newer and pnpm — build and run the Stremio player. Node.js 20+ is also needed for LooStream and to run DowFlow Music from a source checkout; the first Music click installs and builds it once.
 - uv — installs Comet's Python environment.
 - FFmpeg — merges video and audio and converts audio files (WinGet build `Gyan.FFmpeg`).
-- Stremio Streaming Server (Stremio Service, optional) — plays Movies / Series torrents. DowFlow does not install it; see below to install it yourself.
+- Stremio Streaming Server (Stremio Service) — plays Movies / Series torrents. DowFlow installs it automatically, without asking; see below.
 - Internet connection for updates, metadata and the engines.
 
-On a fresh Windows profile, `launcher.py` checks these tools before the Movies / Series setup. For each missing tool, it asks in the console (answer `O` to install). It uses WinGet when available, otherwise it downloads the official archive (MinGit, Node.js LTS, uv, FFmpeg; pnpm 11 is installed with npm). Downloads show a coloured progress bar (percent, size, speed, ETA), and long first-launch steps (pip, Playwright Chromium, Comet, Stremio build) show a coloured animated line with the elapsed time. Colours turn off on their own when the console does not support them or when `NO_COLOR` is set. On Windows, QuickEdit is disabled for the console so a click in the window cannot pause the spinner and the setup. When a tool is still missing after that, it prints the exact `winget install` command and download link, and DowFlow continues. `launcher.py` also installs the Python requirements and Playwright Chromium when they are missing. A ZIP download has no `.git` folder, so the launcher checks the latest `main` commit through the GitHub API and can replace project files while preserving `.venv`, `bin`, `downloads`, `logs`, `films`, `data`, `film-library.json`, `config.json`, `dowflow.db`, the other local databases and `webview-data`. A Git checkout whose Git is missing in PATH uses the same GitHub download, so the commit check still works without Git.
+On a fresh Windows profile, `launcher.py` checks these tools before the Movies / Series setup. For each missing tool, it asks in the console (answer `O` to install). The Stremio Streaming Server is installed automatically, without a question. It uses WinGet when available, otherwise it downloads the official archive (MinGit, Node.js LTS, uv, FFmpeg; pnpm 11 is installed with npm). Downloads show a coloured progress bar (percent, size, speed, ETA), and long first-launch steps (pip, Playwright Chromium, Comet, Stremio build) show a coloured animated line with the elapsed time. Colours turn off on their own when the console does not support them or when `NO_COLOR` is set. On Windows, QuickEdit is disabled for the console so a click in the window cannot pause the spinner and the setup. When a tool is still missing after that, it prints the exact `winget install` command and download link, and DowFlow continues. `launcher.py` also installs the Python requirements and Playwright Chromium when they are missing. A ZIP download has no `.git` folder, so the launcher checks the latest `main` commit through the GitHub API and can replace project files while preserving `.venv`, `bin`, `downloads`, `logs`, `films`, `data`, `film-library.json`, `config.json`, `dowflow.db`, the other local databases and `webview-data`. A Git checkout whose Git is missing in PATH uses the same GitHub download, so the commit check still works without Git.
 
-### Optional: Stremio Streaming Server
+### Stremio Streaming Server (installed automatically)
 
-DowFlow does not install the Stremio Streaming Server automatically. Install it only if you want to play Movies / Series torrents:
+The Stremio Streaming Server plays Movies / Series torrents. DowFlow installs it without asking: the first launch that needs it downloads Stremio Service `v0.1.22` (about 31 MB) from Stremio's GitHub release, checks its SHA-256 and extracts it into `films/stremio-service` (source checkout) or the DowFlow data folder (`stremio-service`, installed editions). The Movies page shows the progress, then the server starts on port 11470. An existing WinGet install or `DOWFLOW_STREAMING_SERVER_DIR` is still used when present.
 
-1. In PowerShell, run:
-
-   ```powershell
-   winget install --id Stremio.StremioService -e --accept-package-agreements --accept-source-agreements
-   ```
-
-2. If WinGet is not available, download and install Stremio Service from <https://www.stremio.com/download-service>.
-3. Launch DowFlow again: it finds the service automatically, wherever WinGet or the installer put it. Without it, torrents end on the player's "Video is not supported" screen, so the Movies page shows a warning with that install command; the other Movies / Series features keep working.
-
-The WinGet package is a zip of Stremio Service that ships `ffmpeg.exe` and `ffprobe.exe` without the DLLs they import; the manual installer installs them. When no Stremio Desktop (which carries a working FFmpeg) is found, DowFlow downloads the eight matching libraries once (about 62 MB) into its data folder (`stremio-ffmpeg`) on the first Movies / Series launch and restarts the Streaming Server with them; the page shows the download progress. The libraries come from Stremio's pinned `v0.1.22` release and are checked by size before use.
+The archive ships `ffmpeg.exe` and `ffprobe.exe` without the DLLs they import. When no Stremio Desktop (which carries a working FFmpeg) is found, DowFlow downloads the eight matching libraries once (about 62 MB) into its data folder (`stremio-ffmpeg`) and restarts the Streaming Server with them; the page shows the download progress. The libraries come from Stremio's pinned `v0.1.22` release and are checked by size before use.
 
 ## Getting started
 

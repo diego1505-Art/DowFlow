@@ -287,7 +287,28 @@ def _log_tail(path: Path, line_count: int = 6) -> str:
         ]
     except OSError:
         return ""
-    return " | ".join(line[:200] for line in lines[-line_count:])
+    # One log line per output line: a single " | " line was cut at 200
+    # characters by the launcher and hid the error that followed it.
+    return "\n".join(line[:200] for line in lines[-line_count:])
+
+
+def normalize_patch_files() -> None:
+    """Keep the dependency patch files in LF, as pnpm hashes them.
+
+    Git for Windows (core.autocrlf=true) writes the patch file created by
+    ``git apply`` with CRLF endings.  pnpm 11 accepts that, but pnpm 12
+    refuses a CRLF patch file (ERR_PNPM_INVALID_PATCH).
+    """
+    patches = FORK_DIR / "patches"
+    if not patches.is_dir():
+        return
+    for path in patches.glob("*.patch"):
+        try:
+            content = path.read_bytes()
+        except OSError:
+            continue
+        if b"\r\n" in content:
+            path.write_bytes(content.replace(b"\r\n", b"\n"))
 
 
 def _failure_message(step: str, code: int, log_path: Path) -> str:
@@ -298,6 +319,7 @@ def _failure_message(step: str, code: int, log_path: Path) -> str:
 
 def build() -> None:
     manager = package_manager()
+    normalize_patch_files()
     log_path = PROJECT_ROOT / "logs" / "stremio-fork-build.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Install and build output: {log_path}")

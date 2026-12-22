@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -166,7 +168,9 @@ def test_a_failed_build_shows_the_error_from_the_log(monkeypatch, tmp_path) -> N
     with pytest.raises(SystemExit) as raised:
         module.build()
 
-    assert "Failed to switch pnpm" in str(raised.value)
+    lines = str(raised.value).splitlines()
+    assert "Failed to switch pnpm" in lines[1]
+    assert "spawnSync pnpm ENOENT" in lines[2]
 
 
 def test_a_machine_without_pnpm_says_so(monkeypatch, tmp_path) -> None:
@@ -239,6 +243,59 @@ def test_check_refuses_an_old_patch_without_touching_the_checkout(
     assert not any(command.startswith("git reset") for command in joined), joined
     assert not any(command.startswith("git clean") for command in joined), joined
     assert f"git apply {patch}" not in joined, joined
+
+
+def _patch_block(outer: str, path: str) -> str:
+    marker = f"diff --git a/{path} b/{path}\n"
+    start = outer.index(marker) + len(marker)
+    end = outer.find("\ndiff --git ", start)
+    return outer[start:] if end == -1 else outer[start:end]
+
+
+def _added_file(outer: str, path: str) -> bytes:
+    lines: list[str] = []
+    in_hunk = False
+    for line in _patch_block(outer, path).splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            lines.append(line[1:])
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def test_the_lockfile_records_the_current_patched_dependency_hash() -> None:
+    # A refreshed @stremio/stremio-video patch without its lockfile hash makes
+    # `pnpm install --frozen-lockfile` fail with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH,
+    # so the first launch stops before building the player.
+    root = SCRIPT.parent.parent
+    outer = (root / "stremio" / "patches" / "0001-dowflow-web-fork.patch").read_text(
+        encoding="utf-8"
+    )
+    inner = _added_file(outer, "patches/@stremio__stremio-video@0.1.1.patch")
+    digest = hashlib.sha256(inner.replace(b"\r\n", b"\n")).hexdigest()
+
+    lock_added = "\n".join(
+        line[1:]
+        for line in _patch_block(outer, "pnpm-lock.yaml").splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    )
+    assert f"'@stremio/stremio-video@0.1.1': {digest}" in lock_added
+    assert set(re.findall(r"patch_hash=([0-9a-f]{64})", lock_added)) == {digest}
+
+
+def test_crlf_patch_files_are_stored_with_lf(monkeypatch, tmp_path) -> None:
+    # Git for Windows writes the new patch file with CRLF; pnpm 12 rejects it.
+    module = _script()
+    fork = tmp_path / "films" / "stremio-web"
+    patches = fork / "patches"
+    patches.mkdir(parents=True)
+    patch = patches / "@stremio__stremio-video@0.1.1.patch"
+    patch.write_bytes(b"line one\r\nline two\r\n")
+    monkeypatch.setattr(module, "FORK_DIR", fork)
+
+    module.normalize_patch_files()
+
+    assert patch.read_bytes() == b"line one\nline two\n"
 
 
 def test_the_build_stamp_records_the_patch_checksum(monkeypatch, tmp_path) -> None:

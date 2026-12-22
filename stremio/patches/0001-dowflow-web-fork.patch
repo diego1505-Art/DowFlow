@@ -69,7 +69,7 @@ index 0000000..ec2d9ac
 +                                         return;
 +                                     }
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 16d61db..31f9399 100644
+index 16d61db..6988347 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -4,6 +4,9 @@ settings:
@@ -77,7 +77,7 @@ index 16d61db..31f9399 100644
    excludeLinksFromLockfile: false
  
 +patchedDependencies:
-+  '@stremio/stremio-video@0.1.1': 790e2c41107f9931f59039dd205055e5caf675b95426246354a96f5d0932a36d
++  '@stremio/stremio-video@0.1.1': 215f9504cf6f8623509de754c36f22ce864b6135e54068f64739b5bac808fdc0
 +
  importers:
  
@@ -87,7 +87,7 @@ index 16d61db..31f9399 100644
        '@stremio/stremio-video':
          specifier: 0.1.1
 -        version: 0.1.1
-+        version: 0.1.1(patch_hash=790e2c41107f9931f59039dd205055e5caf675b95426246354a96f5d0932a36d)
++        version: 0.1.1(patch_hash=215f9504cf6f8623509de754c36f22ce864b6135e54068f64739b5bac808fdc0)
        bowser:
          specifier: 2.14.1
          version: 2.14.1
@@ -128,7 +128,7 @@ index 16d61db..31f9399 100644
    '@stremio/stremio-icons@5.18.0': {}
  
 -  '@stremio/stremio-video@0.1.1':
-+  '@stremio/stremio-video@0.1.1(patch_hash=790e2c41107f9931f59039dd205055e5caf675b95426246354a96f5d0932a36d)':
++  '@stremio/stremio-video@0.1.1(patch_hash=215f9504cf6f8623509de754c36f22ce864b6135e54068f64739b5bac808fdc0)':
      dependencies:
        '@stremio/libass-wasm': https://github.com/Stremio/JavascriptSubtitlesOctopus/releases/download/v4.2.7/stremio-libass-wasm-4.2.7.tgz
        buffer: 6.0.3

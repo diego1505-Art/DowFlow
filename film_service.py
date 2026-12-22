@@ -1117,9 +1117,12 @@ def _repair_streaming_ffmpeg_worker(directory: Path) -> None:
         # FFPROBE_BIN/FFMPEG_BIN are read at launch only: restart the server
         # now that a working pair is available.
         for pid in _streaming_processes(directory):
-            _stop_process(pid, 10.0)
+            _stop_process(pid, 10.0, name="Streaming Server")
         time.sleep(0.5)
         _start_streaming_server(running=False)
+        # The restart spawned a fresh server with the default transcoder
+        # settings; apply the tuning again once it answers.
+        threading.Thread(target=_apply_streaming_tuning, daemon=True).start()
     finally:
         with _STREAMING_FFMPEG_LOCK:
             _STREAMING_FFMPEG_DOWNLOAD["active"] = False
@@ -1597,7 +1600,7 @@ def _wait_for_exit(pid: int, timeout: float, delay: float = 1.0) -> bool:
         time.sleep(delay)
 
 
-def _stop_process(pid: int, timeout: float) -> bool:
+def _stop_process(pid: int, timeout: float, name: str = "Comet") -> bool:
     """Close a process politely, and force it only when it ignores the request.
 
     Comet writes its SQLite database on shutdown: a hard kill in the middle of
@@ -1622,7 +1625,7 @@ def _stop_process(pid: int, timeout: float) -> bool:
         return False
     if _wait_for_exit(pid, timeout):
         return True
-    log.warning("[film] Comet (pid %d) ignored the close request, forcing it", pid)
+    log.warning("[film] %s (pid %d) ignored the close request, forcing it", name, pid)
     if not _terminate(pid):
         return False
     return _wait_for_exit(pid, 5.0)

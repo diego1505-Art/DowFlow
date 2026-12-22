@@ -20,9 +20,34 @@ from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from .config import SHUTDOWN_GRACE_SECONDS
+from .config import (
+    PROXY_MAX_CONNECTIONS,
+    PROXY_POOL_TIMEOUT_SECONDS,
+    SHUTDOWN_GRACE_SECONDS,
+)
 
 LOGGER = logging.getLogger("dowflow.local-server.proxy")
+
+# Status of the HTTP 499 convention: the browser closed the request, so there
+# is nobody left to answer.
+CLIENT_CLOSED_STATUS = 499
+
+
+class _ClientDisconnected(Exception):
+    """The browser closed its request before the upstream answered."""
+
+
+async def _wait_for_disconnect(receive) -> None:
+    while True:
+        message = await receive()
+        if message.get("type") == "http.disconnect":
+            return
+
+
+def _consume_task_result(task: asyncio.Future) -> None:
+    """Mark an abandoned task's exception as retrieved."""
+    if not task.cancelled():
+        task.exception()
 
 HOP_BY_HOP = frozenset(
     {
@@ -169,6 +194,8 @@ class ProxyClient:
         *,
         timeout: float = 300.0,
         connect_timeout: float | None = None,
+        pool_timeout: float | None = None,
+        max_connections: int | None = None,
     ) -> None:
         self._client = client
         self._lock = asyncio.Lock()
@@ -189,6 +216,21 @@ class ProxyClient:
                 else min(5.0, self.timeout)
             ),
         )
+        # Waiting for a free pool slot is bounded separately from the read
+        # timeout: a saturated pool must answer 504 in seconds, not keep the
+        # request queued for two minutes.
+        self.pool_timeout = max(
+            0.05,
+            float(
+                pool_timeout
+                if pool_timeout is not None
+                else min(PROXY_POOL_TIMEOUT_SECONDS, self.timeout)
+            ),
+        )
+        self.max_connections = max(
+            2,
+            int(max_connections if max_connections is not None else PROXY_MAX_CONNECTIONS),
+        )
 
     async def client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -197,8 +239,14 @@ class ProxyClient:
             if self._client is None:
                 self._client = httpx.AsyncClient(
                     follow_redirects=False,
+                    limits=httpx.Limits(
+                        max_connections=self.max_connections,
+                        max_keepalive_connections=min(20, self.max_connections),
+                    ),
                     timeout=httpx.Timeout(
-                        self.timeout, connect=self.connect_timeout
+                        self.timeout,
+                        connect=self.connect_timeout,
+                        pool=self.pool_timeout,
                     ),
                 )
         return self._client
@@ -384,13 +432,23 @@ class ProxyClient:
                 headers=headers,
                 content=content,
             )
-            response = await client.send(outbound, stream=True)
+            try:
+                if request.method in BODY_METHODS:
+                    response = await client.send(outbound, stream=True)
+                else:
+                    # GET/HEAD: the body is already known, so the request can
+                    # be abandoned as soon as the browser goes away.
+                    response = await self._send_or_disconnect(client, outbound, request)
+            except _ClientDisconnected:
+                return Response(status_code=CLIENT_CLOSED_STATUS)
             self._active_responses.add(response)
         except httpx.TimeoutException as exc:
             elapsed = time.monotonic() - started
             limit = (
                 self.connect_timeout
                 if isinstance(exc, httpx.ConnectTimeout)
+                else self.pool_timeout
+                if isinstance(exc, httpx.PoolTimeout)
                 else self.timeout
             )
             LOGGER.warning(
@@ -477,6 +535,38 @@ class ProxyClient:
             headers=dict(headers),
             background=BackgroundTask(self._release_response, response),
         )
+
+    async def _send_or_disconnect(
+        self, client: httpx.AsyncClient, outbound: httpx.Request, request: Request
+    ) -> httpx.Response:
+        """Wait for the upstream answer, unless the browser gives up first.
+
+        A cold or dead torrent keeps the Streaming Server silent for up to
+        ``timeout`` seconds.  When the player aborts its request (seek, retry,
+        Back), the slot must return to the pool at once: holding it for two
+        minutes per abandoned request is how the pool fills up and every
+        other proxied call starts failing with PoolTimeout.  Cancelling a
+        pending httpx send closes its upstream connection and frees the slot.
+        """
+        send_task = asyncio.ensure_future(client.send(outbound, stream=True))
+        watch_task = asyncio.ensure_future(_wait_for_disconnect(request.receive))
+        try:
+            done, _pending = await asyncio.wait(
+                {send_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if send_task in done:
+                return send_task.result()
+            send_task.cancel()
+            try:
+                await send_task
+            except (asyncio.CancelledError, httpx.HTTPError):
+                pass
+            raise _ClientDisconnected
+        finally:
+            watch_task.cancel()
+            if not send_task.done():
+                send_task.cancel()
+                send_task.add_done_callback(_consume_task_result)
 
     @staticmethod
     def _proxy_error(

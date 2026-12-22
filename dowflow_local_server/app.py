@@ -38,6 +38,7 @@ from .config import (
     ENGINES,
     PROXY_CONNECT_TIMEOUT_SECONDS,
     PROXY_TIMEOUT_SECONDS,
+    STREAMING_PROXY_MAX_CONNECTIONS,
     STREAMING_ROOT_PATHS,
     STREAMING_SERVER_URL,
     STREAMING_TARGET,
@@ -351,6 +352,16 @@ def create_local_server(
         timeout=PROXY_TIMEOUT_SECONDS,
         connect_timeout=PROXY_CONNECT_TIMEOUT_SECONDS,
     )
+    # The Streaming Server answers player requests that can stay silent for
+    # the whole read timeout while a torrent waits for peers.  It gets its
+    # own connection pool so a stuck torrent never exhausts the pool used by
+    # addons, Music and engines.
+    streaming_proxy = ProxyClient(
+        timeout=proxy.timeout,
+        connect_timeout=proxy.connect_timeout,
+        pool_timeout=proxy.pool_timeout,
+        max_connections=STREAMING_PROXY_MAX_CONNECTIONS,
+    )
     started_at = time.monotonic()
 
     @asynccontextmanager
@@ -381,6 +392,7 @@ def create_local_server(
             except Exception as exc:
                 LOGGER.warning("Owned film service shutdown failed: %s", exc)
             await proxy.aclose()
+            await streaming_proxy.aclose()
 
     server = FastAPI(
         title="DowFlow Local Server",
@@ -618,7 +630,7 @@ def create_local_server(
     # outermost, so the origin guard sees every request first.
     server.add_middleware(
         StreamingPathDispatcher,
-        proxy=proxy,
+        proxy=streaming_proxy,
         upstream=streaming_upstream,
         public_base=public_base,
         ensure=ensure_streaming,

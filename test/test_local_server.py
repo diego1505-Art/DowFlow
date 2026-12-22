@@ -666,3 +666,146 @@ def test_import_does_not_use_deprecated_starlette_wsgi() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def _streaming_request(method: str = "GET", path: str = "/streaming-server/hlsv2/id/master.m3u8"):
+    from starlette.requests import Request
+
+    messages: asyncio.Queue = asyncio.Queue()
+
+    async def receive():
+        return await messages.get()
+
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1:8765")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8765),
+    }
+    return Request(scope, receive), messages
+
+
+def test_proxy_frees_a_silent_upstream_when_the_browser_disconnects() -> None:
+    """An aborted player request must give its pool slot back at once.
+
+    The Streaming Server stays silent while a cold torrent waits for peers.
+    When the player aborts (seek, retry, Back), keeping the pooled connection
+    for the full read timeout is how the proxy pool fills up and every other
+    proxied call fails with PoolTimeout.
+    """
+
+    async def scenario() -> tuple[int, float, str]:
+        held: list[asyncio.StreamWriter] = []
+        release = asyncio.Event()
+
+        async def silent(reader, writer):
+            held.append(writer)
+            await release.wait()
+
+        async def alive(reader, writer):
+            await reader.read(2048)
+            writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+            await writer.drain()
+            writer.close()
+
+        silent_server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        alive_server = await asyncio.start_server(alive, "127.0.0.1", 0)
+        try:
+            proxy = ProxyClient(timeout=5.0, pool_timeout=1.0, max_connections=1)
+            request, messages = _streaming_request()
+            messages.put_nowait(
+                {"type": "http.request", "body": b"", "more_body": False}
+            )
+            asyncio.get_running_loop().call_later(
+                0.15, messages.put_nowait, {"type": "http.disconnect"}
+            )
+            port = silent_server.sockets[0].getsockname()[1]
+            started = time.monotonic()
+            response = await proxy.forward(
+                request,
+                f"http://127.0.0.1:{port}",
+                public_base="http://127.0.0.1:8765",
+                service="streaming_server",
+            )
+            elapsed = time.monotonic() - started
+            alive_port = alive_server.sockets[0].getsockname()[1]
+            client = await proxy.client()
+            second = await client.get(f"http://127.0.0.1:{alive_port}/ok")
+            await proxy.aclose()
+            return response.status_code, elapsed, second.text
+        finally:
+            release.set()
+            for writer in held:
+                writer.close()
+            silent_server.close()
+            alive_server.close()
+            await silent_server.wait_closed()
+            await alive_server.wait_closed()
+
+    status, elapsed, text = asyncio.run(asyncio.wait_for(scenario(), 10.0))
+    assert status == 499
+    assert elapsed < 2.0
+    assert text == "ok"
+
+
+def test_proxy_pool_wait_is_bounded_when_the_streaming_pool_is_busy() -> None:
+    """A full pool answers 504 after the pool timeout, not after two minutes."""
+
+    async def scenario() -> tuple[int, float, dict]:
+        release = asyncio.Event()
+
+        async def silent(reader, writer):
+            await release.wait()
+            writer.close()
+
+        silent_server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        port = silent_server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        proxy = ProxyClient(timeout=5.0, pool_timeout=0.25, max_connections=2)
+        pending = []
+        for index in range(2):
+            request, _messages = _streaming_request(path=f"/streaming-server/slow/{index}")
+            pending.append(
+                asyncio.create_task(
+                    proxy.forward(
+                        request,
+                        base,
+                        public_base="http://127.0.0.1:8765",
+                        service="streaming_server",
+                    )
+                )
+            )
+        await asyncio.sleep(0.1)
+        request, _messages = _streaming_request(path="/streaming-server/slow/next")
+        started = time.monotonic()
+        try:
+            response = await proxy.forward(
+                request,
+                base,
+                public_base="http://127.0.0.1:8765",
+                service="streaming_server",
+            )
+            elapsed = time.monotonic() - started
+            payload = json.loads(response.body)
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            await proxy.aclose()
+            release.set()
+            silent_server.close()
+            await silent_server.wait_closed()
+        return response.status_code, elapsed, payload
+
+    status, elapsed, payload = asyncio.run(asyncio.wait_for(scenario(), 10.0))
+    assert status == 504
+    assert payload["reason"] == "timeout"
+    assert payload["service"] == "streaming_server"
+    assert "PoolTimeout" in payload["detail"]
+    assert elapsed < 1.5

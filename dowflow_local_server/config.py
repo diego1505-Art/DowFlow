@@ -24,6 +24,14 @@ def _env_seconds(name: str, default: float, minimum: float) -> float:
     return max(minimum, value)
 
 
+def _env_int(name: str, default: int, minimum: int) -> int:
+    try:
+        value = int(float(os.environ.get(name, "").strip() or default))
+    except ValueError:
+        value = default
+    return max(minimum, value)
+
+
 # Uvicorn stops accepting connections immediately, then gives active HTTP/HLS
 # responses this long to finish.  The proxy closes its upstream readers at the
 # same time; the timeout is the hard bound when a client keeps a socket open.
@@ -49,6 +57,19 @@ SHUTDOWN_GRACE_SECONDS = _env_seconds(
 PROXY_TIMEOUT_SECONDS = _env_seconds("DOWFLOW_PROXY_TIMEOUT", 120.0, 1.0)
 PROXY_CONNECT_TIMEOUT_SECONDS = _env_seconds(
     "DOWFLOW_PROXY_CONNECT_TIMEOUT", 5.0, 0.5
+)
+
+# One shared connection pool lets a stuck upstream exhaust every connection.
+# When the Streaming Server stops answering a cold torrent, every player retry
+# holds a pooled connection for the full read timeout; once the pool is full,
+# addons, Music and engines all fail with PoolTimeout (the "server error" in
+# logs/dowflow.log).  The Streaming Server therefore gets its own pool, both
+# pools are sized explicitly, and a request that waits for a free connection
+# fails quickly instead of after the full read timeout.
+PROXY_MAX_CONNECTIONS = _env_int("DOWFLOW_PROXY_MAX_CONNECTIONS", 64, 2)
+PROXY_POOL_TIMEOUT_SECONDS = _env_seconds("DOWFLOW_PROXY_POOL_TIMEOUT", 15.0, 0.1)
+STREAMING_PROXY_MAX_CONNECTIONS = _env_int(
+    "DOWFLOW_STREAMING_PROXY_MAX_CONNECTIONS", 24, 2
 )
 
 ADDON_PREFIX = "/addon"

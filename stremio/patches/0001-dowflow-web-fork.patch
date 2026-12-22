@@ -13,15 +13,13 @@ index da4688c..759c31e 100644
          "workbox-window": "7.4.1"
 diff --git a/patches/@stremio__stremio-video@0.1.1.patch b/patches/@stremio__stremio-video@0.1.1.patch
 new file mode 100644
-index 0000000..d8c0866
+index 0000000..ec2d9ac
 --- /dev/null
 +++ b/patches/@stremio__stremio-video@0.1.1.patch
-@@ -0,0 +1,37 @@
-+diff --git a/src/withStreamingServer/withStreamingServer.js b/src/withStreamingServer/withStreamingServer.js
-+index 4b023ea00d7f915c5b0d769a44ca5eb28e466633..86de4763824b7cb13bf5328128b3eaa6992e21c4 100644
+@@ -0,0 +1,51 @@
 +--- a/src/withStreamingServer/withStreamingServer.js
 ++++ b/src/withStreamingServer/withStreamingServer.js
-+@@ -301,10 +301,17 @@ function withStreamingServer(Video) {
++@@ -301,10 +301,17 @@
 + 
 +                                         queryParams.set('maxAudioChannels', maxAudioChannels);
 + 
@@ -40,7 +38,23 @@ index 0000000..d8c0866
 + 
 +                                         return probePromise.then(function(probe) {
 +                                             return {
-+@@ -379,11 +386,11 @@ function withStreamingServer(Video) {
++@@ -319,6 +326,15 @@
++                                                     behaviorHints: {
++                                                         headers: {
++                                                             'content-type': 'application/vnd.apple.mpegurl'
+++                                                        },
+++                                                        // DowFlow: getContentType() reads proxyHeaders without a HEAD request.
+++                                                        // A HEAD on master.m3u8 waits for the server's ffprobe with no
+++                                                        // timeout in the video element; let hls.js load the playlist itself
+++                                                        // under its own timeout and error handling.
+++                                                        proxyHeaders: {
+++                                                            response: {
+++                                                                'content-type': 'application/vnd.apple.mpegurl'
+++                                                            }
++                                                         }
++                                                     }
++                                                 }
++@@ -379,11 +395,11 @@
 +                                         }).catch(function() {});
 +                                 }
 + 
@@ -3582,7 +3596,7 @@ index 13c3e76..8c5925a 100644
                  margin-right: 1rem;
              }
 diff --git a/src/routes/Addons/Addons.js b/src/routes/Addons/Addons.js
-index b146de0..8d0e430 100644
+index b146de0..a68fdb2 100644
 --- a/src/routes/Addons/Addons.js
 +++ b/src/routes/Addons/Addons.js
 @@ -7,10 +7,12 @@ const classnames = require('classnames');
@@ -3595,11 +3609,11 @@ index b146de0..8d0e430 100644
  const useToast = require('stremio/common/Toast/useToast');
  const receivesWatchActivity = require('stremio/components/AddonDetailsModal/receivesWatchActivity');
 +const { isProtectedAddon } = require('stremio/common/addonProtection');
-+const { ADDON_DIRECTORY, matchesDependency } = require('stremio/common/dependencyAddons');
++const { ADDON_DIRECTORY, DOWFLOW_MANIFEST_ID, matchesDependency } = require('stremio/common/dependencyAddons');
  const Addon = require('./Addon');
  const useInstalledAddons = require('./useInstalledAddons');
  const useRemoteAddons = require('./useRemoteAddons');
-@@ -31,12 +33,20 @@ const Addons = () => {
+@@ -31,12 +33,36 @@ const Addons = () => {
      const platform = usePlatform();
      const core = useCore();
      const toast = useToast();
@@ -3608,6 +3622,22 @@ index b146de0..8d0e430 100644
 +        map: ({ profile }) => (profile && Array.isArray(profile.addons) ? profile.addons : [])
 +    });
      const installedAddons = useInstalledAddons(urlParams);
++    // DowFlow's own addon is the one the user opens this page for: pin it
++    // first so it is visible without scrolling past Stremio's defaults.
++    const installedCatalog = React.useMemo(() => {
++        const catalog = Array.isArray(installedAddons.catalog) ? installedAddons.catalog : [];
++        const own = [];
++        const others = [];
++        catalog.forEach((addon) => {
++            const manifestId = addon && addon.manifest && addon.manifest.id;
++            if (manifestId === DOWFLOW_MANIFEST_ID) {
++                own.push(addon);
++            } else {
++                others.push(addon);
++            }
++        });
++        return own.concat(others);
++    }, [installedAddons.catalog]);
      const remoteAddons = useRemoteAddons(urlParams);
      const [addonDetailsTransportUrl, setAddonDetailsTransportUrl] = useAddonDetailsTransportUrl(urlParams);
      const selectInputs = useSelectableInputs(installedAddons, remoteAddons);
@@ -3620,7 +3650,7 @@ index b146de0..8d0e430 100644
      const addAddonUrlInputRef = React.useRef(null);
      const addAddonOnSubmit = React.useCallback(() => {
          if (addAddonUrlInputRef.current !== null) {
-@@ -95,6 +105,11 @@ const Addons = () => {
+@@ -95,6 +121,11 @@ const Addons = () => {
          });
      }, [setAddonDetailsTransportUrl]);
      const onAddonUninstall = React.useCallback((event) => {
@@ -3632,7 +3662,7 @@ index b146de0..8d0e430 100644
          core.transport.dispatch({
              action: 'Ctx',
              args: {
-@@ -106,6 +121,77 @@ const Addons = () => {
+@@ -106,6 +137,77 @@ const Addons = () => {
      const onAddonConfigure = React.useCallback((event) => {
          platform.openExternal(event.dataset.addon.transportUrl.replace('manifest.json', 'configure'));
      }, []);
@@ -3710,7 +3740,7 @@ index b146de0..8d0e430 100644
      const onAddonOpen = React.useCallback((event) => {
          setAddonDetailsTransportUrl(event.dataset.addon.transportUrl);
      }, [setAddonDetailsTransportUrl]);
-@@ -139,6 +225,9 @@ const Addons = () => {
+@@ -139,6 +241,9 @@ const Addons = () => {
                          />
                      ))}
                      <div className={styles['spacing']} />
@@ -3720,7 +3750,16 @@ index b146de0..8d0e430 100644
                      <Button className={styles['add-button-container']} title={t('ADD_ADDON')} onClick={openAddAddonModal}>
                          <Icon className={styles['icon']} name={'add'} />
                          <div className={styles['add-button-label']}>{t('ADD_ADDON')}</div>
-@@ -181,6 +270,7 @@ const Addons = () => {
+@@ -167,7 +272,7 @@ const Addons = () => {
+                                 :
+                                 <div className={styles['addons-list-container']}>
+                                     {
+-                                        installedAddons.catalog
++                                        installedCatalog
+                                             .filter(searchFilterPredicate)
+                                             .map((addon, index) => (
+                                                 <Addon
+@@ -181,6 +286,7 @@ const Addons = () => {
                                                      types={addon.manifest.types}
                                                      behaviorHints={addon.manifest.behaviorHints}
                                                      installed={addon.installed}
@@ -3728,7 +3767,7 @@ index b146de0..8d0e430 100644
                                                      onInstall={onAddonInstall}
                                                      onUninstall={onAddonUninstall}
                                                      onConfigure={onAddonConfigure}
-@@ -253,6 +343,75 @@ const Addons = () => {
+@@ -253,6 +359,75 @@ const Addons = () => {
                      :
                      null
              }
@@ -3805,7 +3844,7 @@ index b146de0..8d0e430 100644
                  addAddonModalOpen ?
                      <ModalDialog
 diff --git a/src/routes/Addons/styles.less b/src/routes/Addons/styles.less
-index c9d0b1b..fac8dc2 100644
+index c9d0b1b..062a131 100644
 --- a/src/routes/Addons/styles.less
 +++ b/src/routes/Addons/styles.less
 @@ -17,6 +17,10 @@
@@ -3851,7 +3890,27 @@ index c9d0b1b..fac8dc2 100644
              .select-input-container {
                  background-color: var(--overlay-color);
                  flex-grow: 0;
-@@ -155,6 +184,149 @@
+@@ -127,6 +156,19 @@
+             flex: 1;
+             align-self: stretch;
+             overflow-y: auto;
++            // The installed addons can be taller than the window: keep the
++            // scrollbar visible so the rows below the fold are discoverable.
++            scrollbar-width: thin;
++            scrollbar-color: var(--overlay-color) transparent;
++
++            &::-webkit-scrollbar {
++                width: 0.5rem;
++            }
++
++            &::-webkit-scrollbar-thumb {
++                border-radius: 0.25rem;
++                background-color: var(--overlay-color);
++            }
+ 
+             .addon {
+                 margin-bottom: 1.5rem;
+@@ -155,6 +197,149 @@
      }
  }
  
@@ -4001,7 +4060,7 @@ index c9d0b1b..fac8dc2 100644
  .add-addon-modal-container {
      .addon-modal-content {
          width: 30rem;
-@@ -274,6 +446,10 @@
+@@ -274,6 +459,10 @@
                      bottom: calc(3rem + var(--horizontal-nav-bar-size) + var(--safe-area-inset-bottom));
                  }
  
@@ -4012,7 +4071,7 @@ index c9d0b1b..fac8dc2 100644
                  .select-input-container {
                      display: none;
                  }
-@@ -300,6 +476,12 @@
+@@ -300,6 +489,12 @@
          }
      }
  
@@ -7970,14 +8029,14 @@ index e2a87da..c555d16 100644
  
  module.exports = OptionsMenu;
 diff --git a/src/routes/Player/Player.js b/src/routes/Player/Player.js
-index 99d2c8f..716057a 100644
+index 99d2c8f..188ff2e 100644
 --- a/src/routes/Player/Player.js
 +++ b/src/routes/Player/Player.js
 @@ -35,6 +35,7 @@ const { default: useKeyboardSeek } = require('./useKeyboardSeek');
  const { default: usePlaybackSpeedHold } = require('./usePlaybackSpeedHold');
  const { default: useStatistics } = require('./useStatistics');
  const useVideo = require('./useVideo');
-+const { canFallbackToDirect, canTranscode, resolveCompatibilityStream, shouldForceTranscoding, shouldLoadResolvedStream, shouldRetryWithDirectPlayback, shouldRetryWithTranscoding } = require('./streamFormat');
++const { canFallbackToDirect, canTranscode, isTorrentMetadataTimeout, magnetInfoHash, resolveCompatibilityStream, shouldForceTranscoding, shouldLoadResolvedStream, shouldRetryWithDirectPlayback, shouldRetryWithTranscoding } = require('./streamFormat');
  const { default: useAudio } = require('./useAudio');
  const { default: useSubtitles } = require('./useSubtitles');
  const styles = require('./styles');
@@ -8240,7 +8299,7 @@ index 99d2c8f..716057a 100644
  
      React.useEffect(() => {
          !seeking && timeChanged(video.state.time, video.state.duration, video.state.manifest?.name);
-@@ -780,6 +924,57 @@ const Player = () => {
+@@ -780,6 +924,68 @@ const Player = () => {
      const statisticsMenuAvailable = streamingServer?.statistics?.type !== 'Err'
          && typeof selectedStream?.infoHash === 'string';
  
@@ -8257,13 +8316,24 @@ index 99d2c8f..716057a 100644
 +            return stream.deepLinks.externalPlayer.download;
 +        }
 +
++        const base = typeof streamingServerUrl === 'string' && streamingServerUrl.length > 0 ?
++            streamingServerUrl.replace(/\/+$/, '')
++            :
++            'http://127.0.0.1:11470';
++
 +        if (typeof stream.infoHash === 'string' && stream.infoHash.length > 0) {
 +            const fileIdx = typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1;
-+            const base = typeof streamingServerUrl === 'string' && streamingServerUrl.length > 0 ?
-+                streamingServerUrl.replace(/\/+$/, '')
-+                :
-+                'http://127.0.0.1:11470';
 +            return `${base}/${stream.infoHash}/${fileIdx}?download=1`;
++        }
++
++        // DowFlow: Keyless streams carry a magnet link instead of
++        // infoHash/fileIdx, so Stremio's core has no download deep link for
++        // them and the player builds it from the hash in the magnet. "-1"
++        // lets the Streaming Server pick the main video file, like the core
++        // does for torrents without a known file index.
++        const magnetHash = magnetInfoHash(stream);
++        if (magnetHash !== null) {
++            return `${base}/${magnetHash}/-1?external=1&download=1`;
 +        }
 +
 +        if (typeof stream.url === 'string' && /^https?:/i.test(stream.url)) {
@@ -8298,19 +8368,21 @@ index 99d2c8f..716057a 100644
      const finishDetailsHold = React.useCallback(() => {
          const hold = detailsHold.current;
          if (hold === null) return null;
-@@ -1010,7 +1205,10 @@ const Player = () => {
+@@ -1010,7 +1216,12 @@ const Player = () => {
                          className={classnames(styles['layer'], styles['error-layer'])}
                          stream={video.state.stream}
                          {...error}
 -                        message={t('PLAYER_VIDEO_ERROR_' + error.code, { defaultValue: error.message })}
 +                        onBack={goBack}
 +                        message={error.code === 60 ?
-+                            'This stream could not be opened. The file may be incomplete or corrupt; choose another stream.' :
++                            isTorrentMetadataTimeout(error.error) ?
++                                'The torrent did not answer in time: no source was found. Try again, or choose another stream.' :
++                                'This stream could not be opened. The file may be incomplete or corrupt; choose another stream.' :
 +                            t('PLAYER_VIDEO_ERROR_' + error.code, { defaultValue: error.message })}
                      />
                      :
                      null
-@@ -1037,6 +1235,8 @@ const Player = () => {
+@@ -1037,6 +1248,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
@@ -8319,7 +8391,7 @@ index 99d2c8f..716057a 100644
                  />
              </ContextMenu>
              <HorizontalNavBar
-@@ -1168,6 +1368,8 @@ const Player = () => {
+@@ -1168,6 +1381,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
@@ -8581,10 +8653,10 @@ index 04f0029..aa03e78 100644
      );
 diff --git a/src/routes/Player/streamFormat.js b/src/routes/Player/streamFormat.js
 new file mode 100644
-index 0000000..82e4431
+index 0000000..ac74029
 --- /dev/null
 +++ b/src/routes/Player/streamFormat.js
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,226 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +const CONTAINER_PATTERN = /\.(?:mkv|avi|wmv|flv|m2ts|ts)(?=$|[^a-z0-9])/i;
@@ -8655,14 +8727,69 @@ index 0000000..82e4431
 +    streamingServerReady
 +);
 +
++// DowFlow: a direct retry only helps a plain HTTP link. A torrent file URL
++// (/streaming-server/<hash>/<idx>) waits for the torrent engine with no
++// timeout: when the forced HLS conversion failed because the torrent never
++// delivers data, retrying it directly left the player loading forever with
++// no error.
 +const canFallbackToDirect = (stream) => Boolean(
 +    stream &&
 +    typeof stream.url === 'string' &&
 +    /^https?:\/\//i.test(stream.url) &&
-+    !HLS_PATTERN.test(stream.url)
++    !HLS_PATTERN.test(stream.url) &&
++    !STREAMING_FILE_PATTERN.test(stream.url)
 +);
 +
 +const isUnsupportedFormatError = (error) => Boolean(error && (error.code === 82 || error.code === 83));
++
++// DowFlow: a magnet stream (or a torrent without a file index) first asks the
++// Streaming Server to create the torrent (/create). The local proxy stops
++// that request after 120 s when no peer answered, so the player receives
++// WITH_STREAMING_SERVER.CONVERT_FAILED with the HTTP error as its cause.
++// That is a torrent with no source, not a corrupt file.
++const isTorrentMetadataTimeout = (error) => Boolean(
++    error &&
++    typeof error.message === 'string' &&
++    /(?:\b504\b|gateway timeout|timed? out)/i.test(error.message)
++);
++
++const MAGNET_LINK_PATTERN = /^magnet:\?/i;
++const MAGNET_HASH_PATTERN = /[?&]xt=urn(?:%3A|:)btih(?:%3A|:)([a-z0-9]+)/i;
++const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
++
++/**
++ * Info hash of a magnet stream, as 40 lowercase hex characters, or null.
++ *
++ * DowFlow: Keyless and other addons send a magnet link as the stream URL.
++ * Stremio's core then exposes no download deep link (only the magnet one),
++ * so the player needs the hash itself to build the Streaming Server URL.
++ */
++const magnetInfoHash = (stream) => {
++    const url = stream && typeof stream.url === 'string' ? stream.url.trim() : '';
++    const match = MAGNET_LINK_PATTERN.test(url) ? url.match(MAGNET_HASH_PATTERN) : null;
++    if (match === null) {
++        return null;
++    }
++
++    const value = match[1];
++    if (/^[a-f0-9]{40}$/i.test(value)) {
++        return value.toLowerCase();
++    }
++
++    if (/^[a-z2-7]{32}$/i.test(value)) {
++        let bits = '';
++        for (const character of value.toUpperCase()) {
++            bits += BASE32_ALPHABET.indexOf(character).toString(2).padStart(5, '0');
++        }
++        let hex = '';
++        for (let index = 0; index < 160; index += 8) {
++            hex += parseInt(bits.slice(index, index + 8), 2).toString(16).padStart(2, '0');
++        }
++        return hex;
++    }
++
++    return null;
++};
 +
 +const shouldForceTranscoding = (stream) => {
 +    if (!canTranscode(stream)) {
@@ -8747,7 +8874,9 @@ index 0000000..82e4431
 +module.exports = {
 +    canFallbackToDirect,
 +    canTranscode,
++    isTorrentMetadataTimeout,
 +    isUnsupportedFormatError,
++    magnetInfoHash,
 +    resolveCompatibilityStream,
 +    shouldForceTranscoding,
 +    shouldLoadResolvedStream,
@@ -8767,10 +8896,10 @@ index b6ce403..97c9f91 100644
          speed: statistics ? Number((statistics.downloadSpeed / 1000 / 1000).toFixed(2)) : 0,
          completed: typeof statistics?.streamProgress === 'number' ? Number((statistics.streamProgress * 100).toFixed(2)) : null,
 diff --git a/src/routes/Player/useVideo.js b/src/routes/Player/useVideo.js
-index a29bc65..82b8ede 100644
+index a29bc65..dd820c5 100644
 --- a/src/routes/Player/useVideo.js
 +++ b/src/routes/Player/useVideo.js
-@@ -2,8 +2,33 @@
+@@ -2,8 +2,62 @@
  
  const React = require('react');
  const Video = require('@stremio/stremio-video');
@@ -8790,7 +8919,36 @@ index a29bc65..82b8ede 100644
 +hlsConfig.maxBufferLength = 80;
 +hlsConfig.maxMaxBufferLength = 120;
 +hlsConfig.maxBufferSize = 140 * 1024 * 1024;
++// DowFlow: a source that never delivers data must end on the player error
++// screen, not spin forever. The stock hls.js policy (10 retries on the master
++// playlist with a backoff that grows to 64 s after a 90 s attempt, then 20
++// fragment timeouts of 10 s) kept a dead torrent loading for more than 20
++// minutes before any error. Keep the long first wait for the server's own
++// ffprobe (it stops at 120 s) but bound every retry.
 +hlsConfig.manifestLoadingTimeOut = 90000;
++hlsConfig.manifestLoadingMaxRetry = 1;
++hlsConfig.manifestLoadingRetryDelay = 1000;
++hlsConfig.manifestLoadingMaxRetryTimeout = 2000;
++hlsConfig.levelLoadingTimeOut = 20000;
++hlsConfig.levelLoadingMaxRetry = 2;
++hlsConfig.levelLoadingRetryDelay = 1000;
++hlsConfig.levelLoadingMaxRetryTimeout = 2000;
++hlsConfig.fragLoadPolicy = {
++    default: {
++        maxTimeToFirstByteMs: 15000,
++        maxLoadTimeMs: 60000,
++        timeoutRetry: {
++            maxNumRetry: 3,
++            retryDelayMs: 250,
++            maxRetryDelayMs: 1000
++        },
++        errorRetry: {
++            maxNumRetry: 2,
++            retryDelayMs: 1000,
++            maxRetryDelayMs: 2000
++        }
++    }
++};
 +hlsConfig.startFragPrefetch = true;
 +// DowFlow P2.5: hls.js's transmuxing worker can post the first audio-only
 +// fragment before the main thread has been told its audio codec, so the audio
@@ -8804,7 +8962,7 @@ index a29bc65..82b8ede 100644
  const events = new EventEmitter();
  
  const useVideo = () => {
-@@ -161,10 +186,6 @@ const useVideo = () => {
+@@ -161,10 +215,6 @@ const useVideo = () => {
          setProp('videoScale', scale);
      }, [setProp]);
  
@@ -8815,7 +8973,7 @@ index a29bc65..82b8ede 100644
      const setFullscreen = React.useCallback((state) => {
          setProp('fullscreen', state);
      }, [setProp]);
-@@ -274,7 +295,6 @@ const useVideo = () => {
+@@ -274,7 +324,6 @@ const useVideo = () => {
          setSubtitlesBold,
          setExtraSubtitlesTrack,
          setVideoScale,
@@ -10396,16 +10554,18 @@ index 5b4788b..6035802 100644
  };
 diff --git a/tests/streamFormat.spec.js b/tests/streamFormat.spec.js
 new file mode 100644
-index 0000000..e13ccbc
+index 0000000..c443e19
 --- /dev/null
 +++ b/tests/streamFormat.spec.js
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,337 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +const {
 +    canFallbackToDirect,
 +    canTranscode,
++    isTorrentMetadataTimeout,
 +    isUnsupportedFormatError,
++    magnetInfoHash,
 +    resolveCompatibilityStream,
 +    shouldForceTranscoding,
 +    shouldLoadResolvedStream,
@@ -10559,6 +10719,9 @@ index 0000000..e13ccbc
 +        expect(canFallbackToDirect({ url: 'https://cdn.example/Movie.2160p.mp4' })).toBe(true);
 +        expect(canFallbackToDirect({ url: 'https://cdn.example/master.m3u8' })).toBe(false);
 +        expect(canFallbackToDirect({ infoHash: 'a'.repeat(40) })).toBe(false);
++        // A torrent file URL waits for the torrent engine without a timeout.
++        expect(canFallbackToDirect({ url: 'http://127.0.0.1:18766/streaming-server/' + 'a'.repeat(40) + '/0?' })).toBe(false);
++        expect(canFallbackToDirect({ url: 'http://127.0.0.1:11470/' + 'a'.repeat(40) + '/-1' })).toBe(false);
 +    });
 +
 +    test('retries the original MP4 once when the forced HLS path fails', () => {
@@ -10580,6 +10743,41 @@ index 0000000..e13ccbc
 +            forceTranscoding: false,
 +            canFallbackToDirectPlayback: true,
 +        })).toBe(false);
++    });
++});
++
++describe('magnetInfoHash', () => {
++    test('reads a 40 hex characters info hash from a magnet link', () => {
++        expect(magnetInfoHash({ url: 'magnet:?xt=urn:btih:' + 'A'.repeat(40) + '&dn=Some+Release' })).toBe('a'.repeat(40));
++        expect(magnetInfoHash({ url: 'magnet:?dn=Some+Release&xt=urn:btih:' + 'b'.repeat(40) })).toBe('b'.repeat(40));
++    });
++
++    test('converts a 32 characters base32 info hash to hex', () => {
++        // base32 of the 20 bytes 0x00..0x13
++        expect(magnetInfoHash({ url: 'magnet:?xt=urn:btih:AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT' })).toBe('000102030405060708090a0b0c0d0e0f10111213');
++    });
++
++    test('ignores streams that are not magnet links or carry no btih hash', () => {
++        expect(magnetInfoHash({ infoHash: 'a'.repeat(40) })).toBe(null);
++        expect(magnetInfoHash({ url: 'https://cdn.example/Movie.mp4' })).toBe(null);
++        expect(magnetInfoHash({ url: 'magnet:?xt=urn:sha1:' + 'a'.repeat(40) })).toBe(null);
++        expect(magnetInfoHash({ url: 'magnet:?xt=urn:btih:not-a-hash' })).toBe(null);
++        expect(magnetInfoHash(null)).toBe(null);
++    });
++});
++
++describe('isTorrentMetadataTimeout', () => {
++    test('recognizes the proxy timeout of the torrent creation request', () => {
++        expect(isTorrentMetadataTimeout(new Error('504 (Gateway Timeout)'))).toBe(true);
++        expect(isTorrentMetadataTimeout(new Error('Request timed out'))).toBe(true);
++        expect(isTorrentMetadataTimeout(new Error('TimeoutError: The operation timed out.'))).toBe(true);
++    });
++
++    test('leaves other conversion failures alone', () => {
++        expect(isTorrentMetadataTimeout(new Error('500 (Internal Server Error)'))).toBe(false);
++        expect(isTorrentMetadataTimeout(new Error('Failed to decode magnet url'))).toBe(false);
++        expect(isTorrentMetadataTimeout(null)).toBe(false);
++        expect(isTorrentMetadataTimeout(undefined)).toBe(false);
 +    });
 +});
 +

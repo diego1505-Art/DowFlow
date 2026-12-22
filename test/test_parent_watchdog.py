@@ -29,6 +29,68 @@ def test_wait_for_parent_exit_reports_a_dead_process():
     assert parent_watchdog.wait_for_parent_exit([dead], 0.01) == dead
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows job objects")
+def test_job_object_containment_is_windows_only(monkeypatch):
+    monkeypatch.setattr(parent_watchdog, "_JOB_HANDLE", None)
+    assert parent_watchdog.contain_process_tree() is False
+    assert parent_watchdog.breakaway_flags() == 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job object")
+def test_job_object_kills_children_and_grandchildren_when_owner_is_killed():
+    """A hard-killed server must take its engines with it, even detached ones."""
+    child_code = (
+        "import subprocess, sys, time; "
+        "grandchild = subprocess.Popen("
+        "[sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "creationflags=0x08000000); "
+        "print(grandchild.pid, flush=True); "
+        "time.sleep(60)"
+    )
+    owner_code = (
+        "import subprocess, sys, time\n"
+        "import parent_watchdog\n"
+        "assert parent_watchdog.contain_process_tree()\n"
+        f"child_code = {child_code!r}\n"
+        "child = subprocess.Popen([sys.executable, '-c', child_code], "
+        "stdout=subprocess.PIPE, text=True)\n"
+        "grandchild = child.stdout.readline().strip()\n"
+        "print(child.pid, grandchild, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", owner_code],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    pids: list[int] = []
+    try:
+        assert process.stdout is not None
+        fields = process.stdout.readline().split()
+        assert len(fields) == 2, fields
+        pids = [int(item) for item in fields]
+        assert all(_pid_exists(pid) for pid in pids)
+        process.kill()
+        process.wait(timeout=10)
+        deadline = time.time() + 10
+        while time.time() < deadline and any(_pid_exists(pid) for pid in pids):
+            time.sleep(0.1)
+        assert not any(_pid_exists(pid) for pid in pids)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        for pid in pids:
+            if _pid_exists(pid):
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+
+
 def test_local_server_watchdog_stops_services_without_psutil(monkeypatch):
     import film_service
     from dowflow_local_server import __main__ as server_main

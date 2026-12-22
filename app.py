@@ -1433,6 +1433,9 @@ def _start_parent_watchdog() -> None:
 
 
 def run_server() -> None:
+    # Windows kills the servers this process starts when it stops, however it
+    # stops; an attached Electron shell also relies on it.
+    parent_watchdog.contain_process_tree()
     # Start the queue before anything serves requests.  Lists left unfinished
     # by the previous run are closed and hidden; finished lists stay visible.
     download_core.start()

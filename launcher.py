@@ -30,7 +30,12 @@ from build_export import liner_sources_are_built
 from build_export import newest_mtime as _newest_mtime
 from config import SUBPROCESS_CREATION_FLAGS, get_data_root
 from film_tooling import child_environment, shim_command
-from parent_watchdog import install_console_shutdown, run_cleanup_with_fallback
+from parent_watchdog import (
+    breakaway_flags,
+    contain_process_tree,
+    install_console_shutdown,
+    run_cleanup_with_fallback,
+)
 
 APP_VERSION = "V16"
 GITHUB_REPOSITORY = "https://github.com/diego1505-Art/DowFlow.git"
@@ -1224,6 +1229,9 @@ def _server_environment(port: int, local_server: bool) -> dict[str, str]:
 
 
 def _run_console_session(root: Path, frozen: bool) -> int:
+    # One Windows Job Object for this launch: when the launcher ends in any
+    # way, the server and every engine it started end with it.
+    contain_process_tree()
     host = os.environ.get("DOWFLOW_HOST", "127.0.0.1")
     local_server = _local_server_enabled()
     # Central mode has one address.  DOWFLOW_PORT belongs to the historical
@@ -1864,18 +1872,32 @@ def launch_music(root: Path, *, attach_to_menu: bool = False) -> int:
         if Path(command[0]).name != "dowflow-music.exe":
             _log("[MUSIC] Starting the current sources (no current package).")
     _log(f"[MUSIC] Opening {command[0]}")
+    # Music is a separate desktop app: it leaves the launcher's Job Object so
+    # it keeps running when the DowFlow menu closes.
+    options = {
+        "cwd": str(working_dir),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
     try:
         process = subprocess.Popen(
             command,
-            cwd=str(working_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=SUBPROCESS_CREATION_FLAGS,
-            close_fds=True,
+            creationflags=SUBPROCESS_CREATION_FLAGS | breakaway_flags(),
+            **options,
         )
     except OSError as error:
-        return _music_failure(f"DowFlow Music could not start: {error}")
+        if not breakaway_flags():
+            return _music_failure(f"DowFlow Music could not start: {error}")
+        try:
+            process = subprocess.Popen(
+                command,
+                creationflags=SUBPROCESS_CREATION_FLAGS,
+                **options,
+            )
+        except OSError as retry_error:
+            return _music_failure(f"DowFlow Music could not start: {retry_error}")
     try:
         exit_code = process.wait(timeout=0.75)
     except subprocess.TimeoutExpired:

@@ -21,6 +21,133 @@ _CTRL_LOGOFF_EVENT = 5
 _CTRL_SHUTDOWN_EVENT = 6
 _console_handler = None
 
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_JOB_HANDLE = None
+
+
+def contain_process_tree() -> bool:
+    """Make Windows stop every child server when this process ends.
+
+    The first call puts the current process in a Job Object configured with
+    ``KILL_ON_JOB_CLOSE``.  Every process started later -- Comet, the
+    Streaming Server, Stremio Web, the engines, even with
+    ``CREATE_NO_WINDOW`` or ``CREATE_NEW_PROCESS_GROUP`` -- joins the job
+    automatically.  When this process ends for any reason (normal stop,
+    console closed, crash, Task Manager), Windows closes the job and
+    terminates every process still inside it.  No server can then keep its
+    port or lock the DowFlow folder.
+
+    The handle stays open for the life of the process and is never
+    inherited.  Returns True when the process is protected, False on other
+    platforms or when Windows refuses the job (the parent watchdog still
+    applies).  Safe to call more than once.
+    """
+    global _JOB_HANDLE
+    if os.name != "nt":
+        return False
+    if _JOB_HANDLE:
+        return True
+    try:
+        handle = _create_kill_on_close_job()
+    except Exception:
+        return False
+    if not handle:
+        return False
+    _JOB_HANDLE = handle
+    return True
+
+
+def breakaway_flags() -> int:
+    """Extra creation flags for a child that must outlive this process.
+
+    DowFlow Music launched from the menu is a separate desktop app and keeps
+    running when the menu closes: its spawn uses this flag to leave the job
+    installed by ``contain_process_tree``.  Zero when no job is active or on
+    other platforms.
+    """
+    if os.name != "nt" or not _JOB_HANDLE:
+        return 0
+    return _CREATE_BREAKAWAY_FROM_JOB
+
+
+def _create_kill_on_close_job():
+    """Create the job and assign this process to it; None on failure."""
+    import ctypes
+    from ctypes import wintypes
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_ulonglong),
+            ("WriteOperationCount", ctypes.c_ulonglong),
+            ("OtherOperationCount", ctypes.c_ulonglong),
+            ("ReadTransferCount", ctypes.c_ulonglong),
+            ("WriteTransferCount", ctypes.c_ulonglong),
+            ("OtherTransferCount", ctypes.c_ulonglong),
+        ]
+
+    class BasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class ExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimitInformation),
+            ("IoInfo", IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.GetCurrentProcess.argtypes = ()
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateJobObjectW(None, None)
+    if not handle:
+        return None
+    info = ExtendedLimitInformation()
+    info.BasicLimitInformation.LimitFlags = (
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    )
+    if not kernel32.SetInformationJobObject(
+        handle,
+        _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+        ctypes.byref(info),
+        ctypes.sizeof(info),
+    ):
+        kernel32.CloseHandle(handle)
+        return None
+    if not kernel32.AssignProcessToJobObject(handle, kernel32.GetCurrentProcess()):
+        kernel32.CloseHandle(handle)
+        return None
+    return handle
+
 
 def parent_ids() -> list[int]:
     """Process ids whose death must stop this server."""

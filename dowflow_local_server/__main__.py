@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from parent_watchdog import (
+    contain_process_tree,
     install_console_shutdown,
     parent_ids,
     run_cleanup_with_fallback,
@@ -247,6 +248,8 @@ def quiet_client_disconnects(loop) -> None:
 
 
 def run(host: str | None = None, port: int | None = None) -> None:
+    # Windows kills the engines with this server if it ever stops abruptly.
+    contain_process_tree()
     _ensure_wsgi_bridge()
     # Close the lists of the previous run and start the dispatcher before any
     # page is served: a relaunch must open on a clean queue.

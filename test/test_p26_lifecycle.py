@@ -327,6 +327,7 @@ def test_foreign_service_on_the_port_is_not_killed(tmp_path, monkeypatch) -> Non
         monkeypatch.setenv("DOWFLOW_HOST", "127.0.0.1")
         monkeypatch.setenv("DOWFLOW_LOCAL_SERVER", "1")
         monkeypatch.setenv("DOWFLOW_LOCAL_SERVER_PORT", str(foreign.server_port))
+        monkeypatch.setattr(launcher, "contain_process_tree", lambda: False)
         code = launcher._run_console_session(Path.cwd(), False)
         assert code == 1
         with httpx.Client(timeout=2.0) as client:

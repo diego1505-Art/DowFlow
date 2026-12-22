@@ -275,6 +275,7 @@ def test_local_server_run_heals_before_loading_app(monkeypatch) -> None:
         def run(self) -> None:
             events.append("run")
 
+    monkeypatch.setattr(server_main, "contain_process_tree", lambda: False)
     monkeypatch.setattr(server_main, "_ensure_wsgi_bridge", lambda: events.append("bridge"))
     monkeypatch.setattr(server_main, "_watch_parent", lambda registry: None)
     monkeypatch.setattr(server_main, "configure_shutdown", lambda application, server: None)

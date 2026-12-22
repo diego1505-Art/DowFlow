@@ -6,6 +6,8 @@ import threading
 
 import uvicorn
 
+from parent_watchdog import contain_process_tree
+
 from .settings import load_settings
 
 
@@ -38,6 +40,8 @@ def _start_enabled_engines(application) -> None:
 
 
 def main() -> None:
+    # The engines started below belong to this addon process.
+    contain_process_tree()
     settings = load_settings()
     from .app import app as application
 

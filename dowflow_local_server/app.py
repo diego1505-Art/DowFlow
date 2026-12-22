@@ -188,7 +188,13 @@ class StreamingPathDispatcher:
                     public_base=self.public_base,
                     service="streaming_server",
                 )
-                await response(scope, receive, send)
+                try:
+                    await response(scope, receive, send)
+                except Exception as exc:
+                    # The player aborts segments when it seeks, and a restarted
+                    # Streaming Server cuts its open sockets: log one line
+                    # instead of printing a full ASGI traceback.
+                    LOGGER.debug("Streaming response ended early: %s", exc)
             else:
                 websocket = WebSocket(scope, receive, send)
                 await self.proxy.forward_websocket(

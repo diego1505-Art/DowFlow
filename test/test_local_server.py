@@ -113,6 +113,15 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/drop"):
             self.close_connection = True
             self.connection.close()
+        elif self.path.startswith("/cut-body"):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"x")
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.close()
         elif self.path.startswith("/slow-playlist"):
             self.send_response(200)
             self.send_header("Content-Type", "application/vnd.apple.mpegurl")
@@ -431,6 +440,34 @@ def test_streaming_proxy_keeps_upstream_failures_as_502(upstream) -> None:
     assert response.status_code == 502
     assert response.json()["reason"] == "upstream"
     assert response.json()["service"] == "streaming_server"
+
+
+def test_streaming_proxy_ends_cleanly_when_the_server_cuts_the_body(upstream) -> None:
+    # The Streaming Server used to be killed mid-segment, and the truncated
+    # upstream body printed a full ASGI traceback in the console.
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+        proxy=ProxyClient(timeout=0.5),
+    )
+    with _client(server) as client:
+        response = client.get("/streaming-server/cut-body")
+
+    assert response.status_code == 200
+    assert response.content == b"x"
+
+
+def test_httpx_request_lines_stay_out_of_the_console() -> None:
+    import logging
+
+    import logger as dowflow_logger
+
+    dowflow_logger.get_logger("test")
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+    assert logging.getLogger("httpcore").getEffectiveLevel() >= logging.WARNING
 
 
 def test_proxy_timeout_values_are_bounded_and_coherent() -> None:

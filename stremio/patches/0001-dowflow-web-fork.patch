@@ -11,11 +11,73 @@ index da4688c..759c31e 100644
          "url": "0.11.4",
          "use-long-press": "^3.3.0",
          "workbox-window": "7.4.1"
+diff --git a/patches/@stremio__stremio-video@0.1.1.patch b/patches/@stremio__stremio-video@0.1.1.patch
+new file mode 100644
+index 0000000..d8c0866
+--- /dev/null
++++ b/patches/@stremio__stremio-video@0.1.1.patch
+@@ -0,0 +1,37 @@
++diff --git a/src/withStreamingServer/withStreamingServer.js b/src/withStreamingServer/withStreamingServer.js
++index 4b023ea00d7f915c5b0d769a44ca5eb28e466633..86de4763824b7cb13bf5328128b3eaa6992e21c4 100644
++--- a/src/withStreamingServer/withStreamingServer.js
+++++ b/src/withStreamingServer/withStreamingServer.js
++@@ -301,10 +301,17 @@ function withStreamingServer(Video) {
++ 
++                                         queryParams.set('maxAudioChannels', maxAudioChannels);
++ 
+++                                        // DowFlow: a forced HLS conversion already waits for the server's own
+++                                        // ffprobe and FFmpeg before the first segment. Probing the same torrent a
+++                                        // second time from the browser only adds a full ffprobe pass (and its
+++                                        // seeks to the end of the file) before the master playlist is requested.
++                                         var probePromise = playability.probe !== null ?
++                                             Promise.resolve(playability.probe)
++                                             :
++-                                            fetchStreamProbe({ url: mediaURL }, canPlayStreamOptions).catch(function() { return null; });
+++                                            (commandArgs.forceTranscoding ?
+++                                                Promise.resolve(null)
+++                                                :
+++                                                fetchStreamProbe({ url: mediaURL }, canPlayStreamOptions).catch(function() { return null; }));
++ 
++                                         return probePromise.then(function(probe) {
++                                             return {
++@@ -379,11 +386,11 @@ function withStreamingServer(Video) {
++                                         }).catch(function() {});
++                                 }
++ 
++-                                fetchVideoParams.fetchEmbeddedSubtitleSignature(
+++                                (result.probe === null ? Promise.resolve(null) : fetchVideoParams.fetchEmbeddedSubtitleSignature(
++                                     commandArgs.streamingServerURL,
++                                     result.mediaURL,
++                                     result.probe
++-                                ).then(function(response) {
+++                                )).then(function(response) {
++                                     if (commandArgs !== loadArgs || response === null) {
++                                         return;
++                                     }
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 16d61db..8d3ee4a 100644
+index 16d61db..31f9399 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
-@@ -99,8 +99,8 @@ importers:
+@@ -4,6 +4,9 @@ settings:
+   autoInstallPeers: true
+   excludeLinksFromLockfile: false
+ 
++patchedDependencies:
++  '@stremio/stremio-video@0.1.1': 790e2c41107f9931f59039dd205055e5caf675b95426246354a96f5d0932a36d
++
+ importers:
+ 
+   .:
+@@ -25,7 +28,7 @@ importers:
+         version: 5.18.0
+       '@stremio/stremio-video':
+         specifier: 0.1.1
+-        version: 0.1.1
++        version: 0.1.1(patch_hash=790e2c41107f9931f59039dd205055e5caf675b95426246354a96f5d0932a36d)
+       bowser:
+         specifier: 2.14.1
+         version: 2.14.1
+@@ -99,8 +102,8 @@ importers:
          specifier: github:Stremio/spatial-navigation#64871b1422466f5f45d24ebc8bbd315b2ebab6a6
          version: https://codeload.github.com/Stremio/spatial-navigation/tar.gz/64871b1422466f5f45d24ebc8bbd315b2ebab6a6
        stremio-translations:
@@ -26,7 +88,15 @@ index 16d61db..8d3ee4a 100644
        url:
          specifier: 0.11.4
          version: 0.11.4
-@@ -4522,9 +4522,9 @@ packages:
+@@ -2954,6 +2957,7 @@ packages:
+   image-size@0.5.5:
+     resolution: {integrity: sha512-6TDAlDPZxUFCv+fuOkIoXT/V/f3Qbq8e37p+YOiYrUv3v9cc3/6x78VdfPgFVaB9dZYeLUfKgHRebpkm/oP2VQ==}
+     engines: {node: '>=0.10.0'}
++    deprecated: Please migrate to image-size@2.x
+     hasBin: true
+ 
+   import-fresh@3.3.1:
+@@ -4522,9 +4526,9 @@ packages:
      resolution: {integrity: sha512-eLoXW/DHyl62zxY4SCaIgnRhuMr6ri4juEYARS8E6sCEqzKpOiE521Ucofdx+KnDZl5xmvGYaaKCk5FEOxJCoQ==}
      engines: {node: '>= 0.4'}
  
@@ -39,7 +109,16 @@ index 16d61db..8d3ee4a 100644
  
    string-length@4.0.2:
      resolution: {integrity: sha512-+l6rNN5fYHNhZZy41RXsYptCjA2Igmq4EG7kZAYFQI1E1VTXarr6ZPXBg6eq7Y6eK4FEhY6AJlyuFIb/v/S0VQ==}
-@@ -10200,7 +10200,7 @@ snapshots:
+@@ -6585,7 +6589,7 @@ snapshots:
+ 
+   '@stremio/stremio-icons@5.18.0': {}
+ 
+-  '@stremio/stremio-video@0.1.1':
++  '@stremio/stremio-video@0.1.1(patch_hash=790e2c41107f9931f59039dd205055e5caf675b95426246354a96f5d0932a36d)':
+     dependencies:
+       '@stremio/libass-wasm': https://github.com/Stremio/JavascriptSubtitlesOctopus/releases/download/v4.2.7/stremio-libass-wasm-4.2.7.tgz
+       buffer: 6.0.3
+@@ -10200,7 +10204,7 @@ snapshots:
        es-errors: 1.3.0
        internal-slot: 1.1.0
  
@@ -48,6 +127,17 @@ index 16d61db..8d3ee4a 100644
  
    string-length@4.0.2:
      dependencies:
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 00a0510..55b5ef9 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -2,3 +2,6 @@ minimumReleaseAgeExclude:
+   - '@stremio/*'
+ 
+ blockExoticSubdeps: false
++
++patchedDependencies:
++  '@stremio/stremio-video@0.1.1': patches/@stremio__stremio-video@0.1.1.patch
 diff --git a/src/App/App.js b/src/App/App.js
 index f366b7b..00b9f4a 100644
 --- a/src/App/App.js
@@ -124,10 +214,10 @@ index f366b7b..00b9f4a 100644
                          </ShortcutsProvider>
 diff --git a/src/App/DefaultAddons.js b/src/App/DefaultAddons.js
 new file mode 100644
-index 0000000..fe0e86c
+index 0000000..dc87c3a
 --- /dev/null
 +++ b/src/App/DefaultAddons.js
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,251 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +// DowFlow's addon dependencies: they are installed once per profile, then kept
@@ -137,6 +227,7 @@ index 0000000..fe0e86c
 +const { useModelState } = require('stremio/common');
 +const {
 +    SEEDED_DEPENDENCIES,
++    STARTER_ADDONS,
 +    OBSOLETE_ADDON_IDS,
 +    DOWFLOW_MANIFEST_ID,
 +    DOWFLOW_TRANSPORT_URL,
@@ -157,6 +248,9 @@ index 0000000..fe0e86c
 +// request when the profile already has them.
 +const UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 +const UPDATE_CHECK_KEY = 'dowflow.addons.updateCheck';
++// Starters are installed once on profiles that never received them; once
++// recorded they stay removable like any addon the user installs himself.
++const STARTER_STORAGE_KEY = 'dowflow.addons.starter';
 +
 +// React.StrictMode mounts the app twice in development: the sync must be
 +// started once, and the first mount must not cancel the installs it began.
@@ -201,6 +295,23 @@ index 0000000..fe0e86c
 +    }
 +};
 +
++const readStarterDone = () => {
++    try {
++        const value = JSON.parse(window.localStorage.getItem(STARTER_STORAGE_KEY) || '[]');
++        return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
++    } catch (error) {
++        return [];
++    }
++};
++
++const storeStarterDone = (ids) => {
++    try {
++        window.localStorage.setItem(STARTER_STORAGE_KEY, JSON.stringify(ids));
++    } catch (_error) {
++        // Storage is unavailable: the starters are proposed again next launch.
++    }
++};
++
 +const DefaultAddons = () => {
 +    const core = useCore();
 +    const addons = useModelState({
@@ -231,11 +342,9 @@ index 0000000..fe0e86c
 +            });
 +        };
 +
-+        // Older DowFlow versions installed Comet as its own addon and seeded
-+        // third-party addons next to it.  The extension now embeds the Comet
-+        // engine and gathers the stream indexes itself, so those stale entries
-+        // would only duplicate or slow the stream list.  Remove them once the
-+        // new bundle loads.
++        // Older DowFlow versions installed Comet as its own addon. The
++        // extension embeds the Comet engine now, so that duplicate entry is
++        // retired. Other addons stay under the user's control.
 +        const retireObsoleteAddons = () => {
 +            addons.forEach((addon) => {
 +                const manifestId = addon && addon.manifest && addon.manifest.id;
@@ -296,6 +405,34 @@ index 0000000..fe0e86c
 +            }));
 +        };
 +
++        // Stremio's local profile only installs a few official addons.
++        // WatchHub, YouTube and Public Domain Movies are restored once so they
++        // appear in the Addons page, then the user can uninstall them.
++        const installStarterAddons = async () => {
++            const alreadyDone = readStarterDone();
++            const pending = STARTER_ADDONS.filter((addon) => alreadyDone.indexOf(addon.manifestId) === -1);
++            if (pending.length === 0) {
++                return;
++            }
++            const done = [];
++            await Promise.all(pending.map(async (addon) => {
++                if (addons.some((entry) => matchesDependency(entry, addon))) {
++                    done.push(addon.manifestId);
++                    return;
++                }
++                const manifest = await fetchManifest(addon.transportUrl, MANIFEST_ATTEMPTS);
++                if (manifest === null) {
++                    console.warn(`DowFlow: ${addon.name} could not be installed (manifest unavailable).`);
++                    return;
++                }
++                install(manifest, addon.transportUrl, false);
++                done.push(addon.manifestId);
++            }));
++            if (done.length > 0) {
++                storeStarterDone(alreadyDone.concat(done));
++            }
++        };
++
 +        // Protection must never block an update: the addon stays installed and
 +        // its manifest is replaced by the newer one published by its server.
 +        const updateInstalledAddons = async () => {
@@ -321,6 +458,7 @@ index 0000000..fe0e86c
 +            retireObsoleteAddons();
 +            await migrateDowflowAddon();
 +            await installMissingDependencies();
++            await installStarterAddons();
 +            await updateInstalledAddons();
 +        };
 +
@@ -1126,10 +1264,10 @@ index 0000000..b35f66b
 +};
 diff --git a/src/common/dependencyAddons.js b/src/common/dependencyAddons.js
 new file mode 100644
-index 0000000..21508f4
+index 0000000..159ec37
 --- /dev/null
 +++ b/src/common/dependencyAddons.js
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,190 @@
 +// Copyright (C) 2026 DowFlow
 +
 +// The addons DowFlow depends on: Stremio's three core addons (installed and
@@ -1195,6 +1333,69 @@ index 0000000..21508f4
 +// again would just replace the copy the core already keeps.
 +const SEEDED_DEPENDENCIES = DEPENDENCY_ADDONS.filter((addon) => !addon.official);
 +
++// The addon directory behind the "Search addons" button. These entries are
++// not dependencies: they are never locked and keep an Uninstall button. The
++// official Stremio addons missing from local profiles are installed once as
++// starters, then stay removable like any other addon.
++const ADDON_DIRECTORY = [
++    {
++        manifestId: 'org.stremio.watchhub',
++        name: 'WatchHub',
++        description: 'Find where to stream movies and shows (Netflix, Prime Video, Disney+ and more).',
++        transportUrl: 'https://watchhub.strem.io/manifest.json',
++        official: true,
++        starter: true,
++    },
++    {
++        manifestId: 'com.linvo.stremiochannels',
++        name: 'YouTube',
++        description: 'Watch YouTube channels ad-free and follow their new videos.',
++        transportUrl: 'https://v3-channels.strem.io/manifest.json',
++        official: true,
++        starter: true,
++    },
++    {
++        manifestId: 'org.stremio.pubdomainmovies',
++        name: 'Public Domain Movies',
++        description: 'More than 500 public domain movies, ready to play.',
++        transportUrl: 'https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json',
++        official: true,
++        starter: true,
++    },
++    {
++        manifestId: 'com.stremio.torrentio.addon',
++        name: 'Torrentio',
++        description: 'Popular torrent stream index. Some streams duplicate DowFlow Ultimate.',
++        transportUrl: 'https://torrentio.strem.fun/manifest.json',
++    },
++    {
++        manifestId: 'app.my-list',
++        name: 'My Lists',
++        description: 'Custom movie and series lists in your library.',
++        transportUrl: 'https://mylistsaddon.com/manifest.json',
++    },
++    {
++        manifestId: 'org.fayallc.hyper',
++        name: 'Hyper',
++        description: 'Streams for movies and series from its own sources.',
++        transportUrl: 'https://hyper.stravo.site/local/manifest.json',
++    },
++    {
++        manifestId: 'org.fayallc.stravo-ii',
++        name: 'Stravo II',
++        description: 'Catalog, metadata, subtitles and streams from Stravo.',
++        transportUrl: 'https://v2.stravo.site/local/manifest.json',
++    },
++    {
++        manifestId: 'com.torrentclaw.addon',
++        name: 'TorrentClaw',
++        description: 'Torrent streams and metadata for movies and series.',
++        transportUrl: 'https://torrentclaw.com/api/stremio/manifest.json',
++    },
++];
++
++const STARTER_ADDONS = ADDON_DIRECTORY.filter((addon) => addon.starter === true);
++
 +const transportHost = (transportUrl) => {
 +    try {
 +        return new URL(transportUrl).host;
@@ -1203,20 +1404,9 @@ index 0000000..21508f4
 +    }
 +};
 +
-+// Addons an older DowFlow version installed in the profile and that must go:
-+// Comet was a separate addon before the extension embedded its engine, and the
-+// third-party addons seeded next to it were slow, paywalled or offline, which
-+// made the stream list long to load and led to sources that never played.
-+// DowFlow Ultimate already gathers their streams through Comet and Keyless.
-+const OBSOLETE_ADDON_IDS = [
-+    'stremio.comet.fast',
-+    'com.stremio.torrentio.addon',
-+    'com.animeflv.stremio.addon',
-+    'app.my-list',
-+    'org.fayallc.hyper',
-+    'org.fayallc.stravo-ii',
-+    'com.torrentclaw.addon',
-+];
++// Only the old separate Comet addon is retired: the extension embeds the Comet
++// engine now. Third-party addons stay in the profile under the user's control.
++const OBSOLETE_ADDON_IDS = ['stremio.comet.fast'];
 +const DEPENDENCY_MANIFEST_IDS = DEPENDENCY_ADDONS.map((addon) => addon.manifestId);
 +const DEPENDENCY_HOSTS = DEPENDENCY_ADDONS
 +    .map((addon) => transportHost(addon.transportUrl))
@@ -1258,6 +1448,8 @@ index 0000000..21508f4
 +
 +module.exports = {
 +    SEEDED_DEPENDENCIES,
++    STARTER_ADDONS,
++    ADDON_DIRECTORY,
 +    OBSOLETE_ADDON_IDS,
 +    DEPENDENCY_MANIFEST_IDS,
 +    DEPENDENCY_HOSTS,
@@ -1796,6 +1988,19 @@ index 9369891..8935ee8 100644
              :
              addonDetails.remoteAddon !== null &&
              addonDetails.remoteAddon.content.type === 'Ready' &&
+diff --git a/src/components/Button/Button.tsx b/src/components/Button/Button.tsx
+index 84ba0f8..1b1cb2c 100644
+--- a/src/components/Button/Button.tsx
++++ b/src/components/Button/Button.tsx
+@@ -22,6 +22,8 @@ type Props = {
+     onMouseDown?: (event: React.MouseEvent) => void,
+     onMouseUp?: (event: React.MouseEvent) => void,
+     onMouseLeave?: (event: React.MouseEvent) => void,
++    onMouseEnter?: (event: React.MouseEvent) => void,
++    onFocus?: (event: React.FocusEvent) => void,
+     onLongPress?: () => void,
+     onClick?: (event: React.MouseEvent<HTMLDivElement>) => void,
+     onDoubleClick?: () => void,
 diff --git a/src/components/Image/Image.tsx b/src/components/Image/Image.tsx
 index a7b7f32..1480f6c 100644
 --- a/src/components/Image/Image.tsx
@@ -3377,18 +3582,45 @@ index 13c3e76..8c5925a 100644
                  margin-right: 1rem;
              }
 diff --git a/src/routes/Addons/Addons.js b/src/routes/Addons/Addons.js
-index b146de0..8ffa7ba 100644
+index b146de0..8d0e430 100644
 --- a/src/routes/Addons/Addons.js
 +++ b/src/routes/Addons/Addons.js
-@@ -11,6 +11,7 @@ const { usePlatform, useBinaryState, withCoreSuspender } = require('stremio/comm
+@@ -7,10 +7,12 @@ const classnames = require('classnames');
+ const { useTranslation } = require('react-i18next');
+ const { default: Icon } = require('@stremio/stremio-icons/react');
+ const { useCore } = require('stremio/core');
+-const { usePlatform, useBinaryState, withCoreSuspender } = require('stremio/common');
++const { useModelState, usePlatform, useBinaryState, withCoreSuspender } = require('stremio/common');
  const { AddonDetailsModal, Button, Image, MainNavBars, ModalDialog, SearchBar, SharePrompt, TextInput, MultiselectMenu } = require('stremio/components');
  const useToast = require('stremio/common/Toast/useToast');
  const receivesWatchActivity = require('stremio/components/AddonDetailsModal/receivesWatchActivity');
 +const { isProtectedAddon } = require('stremio/common/addonProtection');
++const { ADDON_DIRECTORY, matchesDependency } = require('stremio/common/dependencyAddons');
  const Addon = require('./Addon');
  const useInstalledAddons = require('./useInstalledAddons');
  const useRemoteAddons = require('./useRemoteAddons');
-@@ -95,6 +96,11 @@ const Addons = () => {
+@@ -31,12 +33,20 @@ const Addons = () => {
+     const platform = usePlatform();
+     const core = useCore();
+     const toast = useToast();
++    const profileAddons = useModelState({
++        model: 'ctx',
++        map: ({ profile }) => (profile && Array.isArray(profile.addons) ? profile.addons : [])
++    });
+     const installedAddons = useInstalledAddons(urlParams);
+     const remoteAddons = useRemoteAddons(urlParams);
+     const [addonDetailsTransportUrl, setAddonDetailsTransportUrl] = useAddonDetailsTransportUrl(urlParams);
+     const selectInputs = useSelectableInputs(installedAddons, remoteAddons);
+     const [filtersModalOpen, openFiltersModal, closeFiltersModal] = useBinaryState(false);
+     const [addAddonModalOpen, openAddAddonModal, closeAddAddonModal] = useBinaryState(false);
++    const [directoryOpen, openDirectory, closeDirectory] = useBinaryState(false);
++    const [directorySearch, setDirectorySearch] = React.useState('');
++    const [directoryBusy, setDirectoryBusy] = React.useState({});
++    const [directoryErrors, setDirectoryErrors] = React.useState({});
+     const addAddonUrlInputRef = React.useRef(null);
+     const addAddonOnSubmit = React.useCallback(() => {
+         if (addAddonUrlInputRef.current !== null) {
+@@ -95,6 +105,11 @@ const Addons = () => {
          });
      }, [setAddonDetailsTransportUrl]);
      const onAddonUninstall = React.useCallback((event) => {
@@ -3400,18 +3632,85 @@ index b146de0..8ffa7ba 100644
          core.transport.dispatch({
              action: 'Ctx',
              args: {
-@@ -106,6 +112,10 @@ const Addons = () => {
+@@ -106,6 +121,77 @@ const Addons = () => {
      const onAddonConfigure = React.useCallback((event) => {
          platform.openExternal(event.dataset.addon.transportUrl.replace('manifest.json', 'configure'));
      }, []);
-+    // DowFlow: opens the community addon directory in the default browser.
++    // DowFlow: the addon directory opens inside the app so WatchHub, YouTube
++    // and the other Stremio addons can be installed in one click. The external
++    // directory stays reachable from the dialog for anything else.
 +    const onSearchAddons = React.useCallback(() => {
++        openDirectory();
++    }, [openDirectory]);
++    const onDirectorySearchChange = React.useCallback((event) => {
++        setDirectorySearch(event.currentTarget.value);
++    }, []);
++    const onOpenAddonSite = React.useCallback(() => {
 +        platform.openExternal('https://stremio-addons.net/');
 +    }, [platform]);
++    const onDirectoryInstall = React.useCallback(async (entry) => {
++        if (!entry || typeof entry.transportUrl !== 'string') {
++            return;
++        }
++        setDirectoryErrors((current) => {
++            const next = { ...current };
++            delete next[entry.manifestId];
++            return next;
++        });
++        setDirectoryBusy((current) => ({ ...current, [entry.manifestId]: true }));
++        try {
++            const controller = new AbortController();
++            const deadline = setTimeout(() => controller.abort(), 10000);
++            let manifest = null;
++            try {
++                const response = await fetch(entry.transportUrl, { cache: 'no-store', signal: controller.signal });
++                if (response.ok) {
++                    manifest = await response.json();
++                }
++            } finally {
++                clearTimeout(deadline);
++            }
++            if (manifest === null || typeof manifest !== 'object') {
++                throw new Error('manifest unavailable');
++            }
++            core.transport.dispatch({
++                action: 'Ctx',
++                args: {
++                    action: 'InstallAddon',
++                    args: {
++                        installed: false,
++                        manifest,
++                        transportUrl: entry.transportUrl
++                    }
++                }
++            });
++        } catch (_error) {
++            setDirectoryErrors((current) => ({
++                ...current,
++                [entry.manifestId]: 'This addon did not answer. Check your connection and try again.'
++            }));
++        } finally {
++            setDirectoryBusy((current) => {
++                const next = { ...current };
++                delete next[entry.manifestId];
++                return next;
++            });
++        }
++    }, [core]);
++    const directoryEntries = React.useMemo(() => {
++        const query = directorySearch.trim().toLowerCase();
++        if (query.length === 0) {
++            return ADDON_DIRECTORY;
++        }
++        return ADDON_DIRECTORY.filter((entry) => (
++            entry.name.toLowerCase().includes(query) ||
++            (typeof entry.description === 'string' && entry.description.toLowerCase().includes(query))
++        ));
++    }, [directorySearch]);
      const onAddonOpen = React.useCallback((event) => {
          setAddonDetailsTransportUrl(event.dataset.addon.transportUrl);
      }, [setAddonDetailsTransportUrl]);
-@@ -139,6 +149,9 @@ const Addons = () => {
+@@ -139,6 +225,9 @@ const Addons = () => {
                          />
                      ))}
                      <div className={styles['spacing']} />
@@ -3421,7 +3720,7 @@ index b146de0..8ffa7ba 100644
                      <Button className={styles['add-button-container']} title={t('ADD_ADDON')} onClick={openAddAddonModal}>
                          <Icon className={styles['icon']} name={'add'} />
                          <div className={styles['add-button-label']}>{t('ADD_ADDON')}</div>
-@@ -181,6 +194,7 @@ const Addons = () => {
+@@ -181,6 +270,7 @@ const Addons = () => {
                                                      types={addon.manifest.types}
                                                      behaviorHints={addon.manifest.behaviorHints}
                                                      installed={addon.installed}
@@ -3429,11 +3728,98 @@ index b146de0..8ffa7ba 100644
                                                      onInstall={onAddonInstall}
                                                      onUninstall={onAddonUninstall}
                                                      onConfigure={onAddonConfigure}
+@@ -253,6 +343,75 @@ const Addons = () => {
+                     :
+                     null
+             }
++            {
++                directoryOpen ?
++                    <ModalDialog
++                        className={styles['directory-modal-container']}
++                        title={'Community addons'}
++                        onCloseRequest={closeDirectory}>
++                        <div className={styles['directory-content']}>
++                            <div className={styles['notice']}>
++                                {'Add Stremio addons in one click. DowFlow Ultimate already gathers the torrent and Keyless streams.'}
++                            </div>
++                            <SearchBar
++                                className={styles['directory-search-bar']}
++                                title={'Search addons'}
++                                value={directorySearch}
++                                onChange={onDirectorySearchChange}
++                            />
++                            <div className={styles['directory-list']}>
++                                {
++                                    directoryEntries.map((entry) => {
++                                        const installed = Array.isArray(profileAddons) && profileAddons.some((addon) => matchesDependency(addon, entry));
++                                        const busy = Boolean(directoryBusy[entry.manifestId]);
++                                        const error = directoryErrors[entry.manifestId];
++                                        return (
++                                            <div className={styles['directory-item']} key={entry.manifestId}>
++                                                <div className={styles['directory-info']}>
++                                                    <div className={styles['directory-name']}>
++                                                        <span>{entry.name}</span>
++                                                        <span className={styles['directory-tag']}>
++                                                            {entry.official ? 'Official' : 'Community'}
++                                                        </span>
++                                                    </div>
++                                                    <div className={styles['directory-description']}>{entry.description}</div>
++                                                    {
++                                                        typeof error === 'string' ?
++                                                            <div className={styles['directory-error']}>{error}</div>
++                                                            :
++                                                            null
++                                                    }
++                                                </div>
++                                                <Button
++                                                    className={installed ? styles['directory-installed-button'] : styles['directory-install-button']}
++                                                    title={installed ? 'Installed' : 'Install'}
++                                                    disabled={installed || busy}
++                                                    onClick={installed || busy ? undefined : () => onDirectoryInstall(entry)}>
++                                                    <div className={styles['directory-button-label']}>
++                                                        {installed ? 'Installed' : busy ? 'Adding...' : 'Install'}
++                                                    </div>
++                                                </Button>
++                                            </div>
++                                        );
++                                    })
++                                }
++                                {
++                                    directoryEntries.length === 0 ?
++                                        <div className={styles['directory-empty']}>{'No addon matches your search.'}</div>
++                                        :
++                                        null
++                                }
++                            </div>
++                            <div className={styles['directory-footer']}>
++                                <Button className={styles['directory-more-button']} title={'Browse more addons'} onClick={onOpenAddonSite}>
++                                    <div className={styles['directory-button-label']}>{'Browse more on stremio-addons.net'}</div>
++                                </Button>
++                            </div>
++                        </div>
++                    </ModalDialog>
++                    :
++                    null
++            }
+             {
+                 addAddonModalOpen ?
+                     <ModalDialog
 diff --git a/src/routes/Addons/styles.less b/src/routes/Addons/styles.less
-index c9d0b1b..37b06ac 100644
+index c9d0b1b..fac8dc2 100644
 --- a/src/routes/Addons/styles.less
 +++ b/src/routes/Addons/styles.less
-@@ -79,6 +79,31 @@
+@@ -17,6 +17,10 @@
+     filters-modal-content: modal-dialog-content;
+ }
+ 
++:import('~stremio/components/ModalDialog/styles.less') {
++    directory-modal-content: modal-dialog-content;
++}
++
+ .addons-container {
+     .addons-content {
+         width: 100%;
+@@ -79,6 +83,31 @@
                  }
              }
  
@@ -3465,7 +3851,157 @@ index c9d0b1b..37b06ac 100644
              .select-input-container {
                  background-color: var(--overlay-color);
                  flex-grow: 0;
-@@ -274,6 +299,10 @@
+@@ -155,6 +184,149 @@
+     }
+ }
+ 
++.directory-modal-container {
++    .directory-modal-content {
++        width: 38rem;
++        max-width: 100%;
++
++        .directory-content {
++            display: flex;
++            flex-direction: column;
++            max-height: 60vh;
++
++            .notice {
++                flex: none;
++                margin-bottom: 1rem;
++                font-size: 1rem;
++                color: var(--primary-foreground-color);
++            }
++
++            .directory-search-bar {
++                flex: none;
++                width: 100%;
++                margin-bottom: 1rem;
++            }
++
++            .directory-list {
++                flex: 1;
++                min-height: 8rem;
++                overflow-y: auto;
++                padding-right: 0.5rem;
++            }
++
++            .directory-item {
++                display: flex;
++                flex-direction: row;
++                align-items: center;
++                justify-content: space-between;
++                padding: 0.9rem 0;
++                border-bottom: 1px solid var(--overlay-color);
++
++                .directory-info {
++                    flex: 1;
++                    min-width: 0;
++                    margin-right: 1rem;
++
++                    .directory-name {
++                        display: flex;
++                        flex-direction: row;
++                        align-items: center;
++                        font-size: 1.1rem;
++                        font-weight: 600;
++                        color: var(--primary-foreground-color);
++                    }
++
++                    .directory-tag {
++                        margin-left: 0.6rem;
++                        padding: 0.1rem 0.5rem;
++                        border-radius: 0.6rem;
++                        background-color: var(--overlay-color);
++                        font-size: 0.8rem;
++                        font-weight: 500;
++                        opacity: 0.8;
++                    }
++
++                    .directory-description {
++                        margin-top: 0.2rem;
++                        font-size: 0.95rem;
++                        line-height: 1.3;
++                        color: var(--primary-foreground-color);
++                        opacity: 0.75;
++                    }
++
++                    .directory-error {
++                        margin-top: 0.3rem;
++                        font-size: 0.9rem;
++                        color: var(--primary-foreground-color);
++                        opacity: 0.9;
++                    }
++                }
++
++                .directory-install-button, .directory-installed-button {
++                    flex: none;
++                    display: flex;
++                    align-items: center;
++                    justify-content: center;
++                    min-width: 6rem;
++                    height: 2.5rem;
++                    padding: 0 1rem;
++                    border-radius: 2.5rem;
++
++                    .directory-button-label {
++                        font-weight: 600;
++                        white-space: nowrap;
++                        color: var(--primary-foreground-color);
++                    }
++                }
++
++                .directory-install-button {
++                    background-color: var(--secondary-accent-color);
++
++                    &:hover, &:focus {
++                        outline: var(--focus-outline-size) solid var(--secondary-accent-color);
++                        background-color: transparent;
++                    }
++                }
++
++                .directory-installed-button {
++                    background-color: var(--overlay-color);
++                    opacity: 0.6;
++                }
++            }
++
++            .directory-empty {
++                padding: 1.5rem 0;
++                text-align: center;
++                color: var(--primary-foreground-color);
++                opacity: 0.7;
++            }
++
++            .directory-footer {
++                flex: none;
++                display: flex;
++                justify-content: flex-end;
++                margin-top: 1rem;
++
++                .directory-more-button {
++                    padding: 0.5rem 0.8rem;
++                    border-radius: var(--border-radius);
++                    background-color: var(--overlay-color);
++
++                    &:hover, &:focus {
++                        outline: var(--focus-outline-size) solid var(--primary-foreground-color);
++                    }
++
++                    .directory-button-label {
++                        font-size: 0.9rem;
++                        color: var(--primary-foreground-color);
++                        opacity: 0.8;
++                    }
++                }
++            }
++        }
++    }
++}
++
+ .add-addon-modal-container {
+     .addon-modal-content {
+         width: 30rem;
+@@ -274,6 +446,10 @@
                      bottom: calc(3rem + var(--horizontal-nav-bar-size) + var(--safe-area-inset-bottom));
                  }
  
@@ -3476,6 +4012,19 @@ index c9d0b1b..37b06ac 100644
                  .select-input-container {
                      display: none;
                  }
+@@ -300,6 +476,12 @@
+         }
+     }
+ 
++    .directory-modal-container {
++        .directory-modal-content {
++            width: auto;
++        }
++    }
++
+     .add-addon-modal-container {
+         .addon-modal-content {
+             width: auto;
 diff --git a/src/routes/Board/Board.js b/src/routes/Board/Board.js
 index 72a75bc..8d8fbda 100644
 --- a/src/routes/Board/Board.js
@@ -4881,10 +5430,10 @@ index 9b9c490..01656eb 100644
  
  export default useProgrammes;
 diff --git a/src/routes/Details/Streams/Stream.tsx b/src/routes/Details/Streams/Stream.tsx
-index de002f8..b2da477 100644
+index de002f8..bf02d31 100644
 --- a/src/routes/Details/Streams/Stream.tsx
 +++ b/src/routes/Details/Streams/Stream.tsx
-@@ -9,6 +9,8 @@ import Image from 'stremio/components/Image';
+@@ -9,19 +9,19 @@ import Image from 'stremio/components/Image';
  import Popup from 'stremio/components/Popup';
  import ProgressBar from 'stremio/components/ProgressBar';
  import useToast from 'stremio/common/Toast/useToast';
@@ -4892,8 +5441,9 @@ index de002f8..b2da477 100644
 +import { usePlayInStremioWeb } from 'stremio/common/playInStremioWeb';
  import useRowMenu from '../useRowMenu';
  import useStreamPlay from './useStreamPlay';
++import { warmStream } from './useStreamPrefetch';
  import styles from './Stream.less';
-@@ -16,12 +18,9 @@ import styles from './Stream.less';
+ 
  type Props = {
      className?: string,
      stream: Stream,
@@ -4907,7 +5457,7 @@ index de002f8..b2da477 100644
      onPlay?: (stream: Stream) => void,
  };
  
-@@ -39,11 +38,22 @@ const COPY_MESSAGES: Record<CopyKind, { success: string, error: string }> = {
+@@ -39,11 +39,27 @@ const COPY_MESSAGES: Record<CopyKind, { success: string, error: string }> = {
  
  const renderThumbnailFallback = () => <Icon className={styles['thumbnail-fallback']} name={'ic_broken_link'} />;
  
@@ -4929,10 +5479,15 @@ index de002f8..b2da477 100644
 +            platform.openExternal(stremioWebUrl);
 +        }
 +    }, [stremioWebUrl, platform]);
++    // DowFlow: opening the row with the mouse starts the torrent before the
++    // click, so the player does not wait for a cold swarm.
++    const onPrefetch = useCallback(() => {
++        warmStream(stream);
++    }, [stream]);
      const externalPlayer = stream.deepLinks?.externalPlayer;
      const name = stream.name || addonName;
      const lastUsed = stream.lastUsed === true;
-@@ -52,14 +62,23 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
+@@ -52,14 +68,23 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
  
      const onClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
          if (!(event.nativeEvent as Event & { togglePopupPrevented?: boolean }).togglePopupPrevented) {
@@ -4960,7 +5515,7 @@ index de002f8..b2da477 100644
  
      const onCopy = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
          event.preventDefault();
-@@ -85,7 +104,7 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
+@@ -85,11 +110,13 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
              ref={ref}
              className={classNames(labelClassName, styles['stream'], { [styles['last-used']]: lastUsed, [styles['card']]: card })}
              title={addonName}
@@ -4969,7 +5524,13 @@ index de002f8..b2da477 100644
              target={target}
              download={download}
              data-last-used={lastUsed ? '' : undefined}
-@@ -127,11 +146,11 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
+             onClick={onClick}
++            onMouseEnter={onPrefetch}
++            onFocus={onPrefetch}
+         >
+             <div className={styles['info']}>
+                 <div className={styles['heading']}>
+@@ -127,11 +154,11 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
                  }
              </div>
              <div className={styles['play']} aria-hidden={'true'}>
@@ -4979,11 +5540,11 @@ index de002f8..b2da477 100644
              {children}
          </Button>
 -    ), [lastUsed, card, addonName, href, target, download, onClick, thumbnail, name, stream.description, progress, external, t]);
-+    ), [lastUsed, card, addonName, href, target, download, onClick, thumbnail, name, stream.description, progress, external, manual, t]);
++    ), [lastUsed, card, addonName, href, target, download, onClick, onPrefetch, thumbnail, name, stream.description, progress, external, manual, t]);
  
      const renderMenu = useCallback(() => (
          <div className={styles['menu']} {...menuProps}>
-@@ -144,7 +163,7 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
+@@ -144,7 +171,7 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
              <Button
                  className={styles['menu-option']}
                  title={t('CTX_PLAY')}
@@ -4992,7 +5553,7 @@ index de002f8..b2da477 100644
                  target={target}
                  download={download}
                  onClick={onMenuPlay}
-@@ -180,7 +199,7 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
+@@ -180,7 +207,7 @@ const Stream = ({ className, stream, playerType, addonName, videoId, videoReleas
                      null
              }
          </div>
@@ -5323,14 +5884,14 @@ index fea13b8..dc2b6e0 100644
  };
 diff --git a/src/routes/Details/Streams/useStreamPrefetch.ts b/src/routes/Details/Streams/useStreamPrefetch.ts
 new file mode 100644
-index 0000000..cd227fd
+index 0000000..ed0825f
 --- /dev/null
 +++ b/src/routes/Details/Streams/useStreamPrefetch.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,140 @@
 +// Copyright (C) 2017-2026 Smart code 203358507
 +
-+import { useEffect, useRef, useState } from 'react';
-+import useStreamsByAddon from './useStreamsByAddon';
++import { useEffect, useRef } from 'react';
++import useStreamsByAddon, { streamPeerCount } from './useStreamsByAddon';
 +
 +// DowFlow: a cold torrent spends its first tens of seconds looking for peers,
 +// and the user spends them in front of a black player. The details page already
@@ -5338,7 +5899,7 @@ index 0000000..cd227fd
 +// list straight away: by the time Play is pressed the swarm is connected and
 +// the first bytes come at once. Nothing is shown, nothing is stored, and a
 +// failure is ignored — the player asks for the very same URL again.
-+const SOURCES_PATTERN = /\u{1F464}\s*(\d+)/u;
++const INFO_HASH_PATTERN = /^[a-f0-9]{40}$/i;
 +
 +// DowFlow: the warm-up used to call 11470 directly. The central server now
 +// owns the streaming API at <origin>/streaming-server: it starts the Streaming
@@ -5354,7 +5915,7 @@ index 0000000..cd227fd
 +            const stored = JSON.parse(window.localStorage.getItem('streaming_server_urls') || 'null');
 +            const items = stored && stored.items ? Object.keys(stored.items) : [];
 +            candidate = items.length > 0 ? items[0] : '';
-+        } catch (error) {
++        } catch {
 +            candidate = '';
 +        }
 +    }
@@ -5364,55 +5925,85 @@ index 0000000..cd227fd
 +// A torrent with no peer at all is a warm-up that never downloads one byte and
 +// takes the place of a source that would have started.
 +const hasPeers = (stream: Stream): boolean => {
-+    const text = `${stream.name ?? ''} ${stream.description ?? ''}`;
-+    const match = SOURCES_PATTERN.exec(text);
-+    return match === null || Number(match[1]) > 0;
++    const count = streamPeerCount(stream);
++    return count === null || count > 0;
 +};
++
 +// The request only has to open the torrent; once the engine is running it keeps
 +// fetching on its own, so the connection is released after a while.
 +const PREFETCH_TIMEOUT = 30000;
-+// A broken addon can stay silent for the whole request timeout; the warm-up
-+// then starts on what is already known instead of waiting for ever.
-+const PREFETCH_SETTLE_TIMEOUT = 5000;
++// Up to this many candidates are warmed for one title while the addons answer:
++// the first torrent of the list can change when a slower addon answers. Each
++// warm-up only asks for the first piece of its torrent.
++const MAX_PREFETCH_PER_TITLE = 3;
++// Hovering the same row several times must not send a new range request each
++// time: an engine stays warm for a while after the warm-up request.
++const WARM_COOLDOWN_MS = 60000;
++
++const warmedAt = new Map<string, number>();
++
++// Start the torrent behind one stream. Returns true when a new request was
++// actually sent, false when the same torrent was warmed recently.
++const startWarm = (stream: Stream | null | undefined): boolean => {
++    if (
++        !stream ||
++        typeof stream.infoHash !== 'string' ||
++        !INFO_HASH_PATTERN.test(stream.infoHash) ||
++        !hasPeers(stream)
++    ) {
++        return false;
++    }
++    const fileIdx = typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1;
++    const url = `${streamingServerBase()}/${stream.infoHash}/${fileIdx}`;
++    const now = Date.now();
++    const last = warmedAt.get(url);
++    if (last !== undefined && now - last < WARM_COOLDOWN_MS) {
++        return false;
++    }
++    warmedAt.set(url, now);
++    if (warmedAt.size > 200) {
++        warmedAt.forEach((stamp, key) => {
++            if (now - stamp >= WARM_COOLDOWN_MS) {
++                warmedAt.delete(key);
++            }
++        });
++    }
++    // Deliberately not aborted when the page changes: the player asks for the
++    // same torrent immediately after the click, and the engine must stay open.
++    const current = new AbortController();
++    const timer = window.setTimeout(() => current.abort(), PREFETCH_TIMEOUT);
++    fetch(url, {
++        headers: { Range: 'bytes=0-1' },
++        signal: current.signal,
++    })
++        .catch(() => undefined)
++        .finally(() => window.clearTimeout(timer));
++    return true;
++};
++
++// Opening a stream row with the mouse starts its torrent before the click.
++export const warmStream = (stream: Stream | null | undefined): void => {
++    startWarm(stream);
++};
 +
 +const useStreamPrefetch = (streams: MetaDetails['streams'], metaId: string | null, enabled = true): void => {
-+    const { groups, loadingCount } = useStreamsByAddon(streams);
-+    const warmed = useRef<string | null>(null);
-+    const controller = useRef<AbortController | null>(null);
-+    const [settled, setSettled] = useState(false);
++    const { groups } = useStreamsByAddon(streams);
++    const warmed = useRef<{ metaId: string | null, keys: Set<string> }>({ metaId: null, keys: new Set() });
 +
++    // The list keeps growing while the addons answer; a new first torrent is
++    // warmed as soon as it appears instead of waiting for every addon, so a
++    // click on the first answer already finds an open engine. Later answers
++    // that move another torrent to the first row warm that one too.
 +    useEffect(() => {
-+        setSettled(false);
-+        if (metaId === null || !enabled) {
++        if (!enabled || metaId === null) {
 +            return;
 +        }
-+
-+        const timer = window.setTimeout(() => setSettled(true), PREFETCH_SETTLE_TIMEOUT);
-+        return () => window.clearTimeout(timer);
-+    }, [metaId, enabled]);
-+
-+    // The list keeps growing while the addons answer; the warm-up must survive
-+    // those updates, so it is only cut when the page itself goes away.
-+    useEffect(() => {
-+        return () => {
-+            controller.current?.abort();
-+            controller.current = null;
-+        };
-+    }, []);
-+
-+    useEffect(() => {
-+        if (!enabled || metaId === null || warmed.current === metaId) {
++        if (warmed.current.metaId !== metaId) {
++            warmed.current = { metaId, keys: new Set() };
++        }
++        if (warmed.current.keys.size >= MAX_PREFETCH_PER_TITLE) {
 +            return;
 +        }
-+
-+        // Warming the first list as it arrived used to download a stream that
-+        // the sort then moved down once the other addons answered. Waiting for
-+        // every addon means the warmed torrent is exactly the first row, so the
-+        // click does not start a second download next to this one.
-+        if (loadingCount > 0 && !settled) {
-+            return;
-+        }
-+
 +        // The first group can be a catalogue of links (WatchHub and friends)
 +        // with nothing to open, so the first *torrent* of the list is the one
 +        // the first playable row points at.
@@ -5426,28 +6017,22 @@ index 0000000..cd227fd
 +        if (stream === undefined || stream.infoHash === undefined) {
 +            return;
 +        }
-+
-+        warmed.current = metaId;
-+        const fileIdx = typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1;
-+        const current = new AbortController();
-+        controller.current = current;
-+        const timer = window.setTimeout(() => current.abort(), PREFETCH_TIMEOUT);
-+
-+        fetch(`${streamingServerBase()}/${stream.infoHash}/${fileIdx}`, {
-+            headers: { Range: 'bytes=0-1' },
-+            signal: current.signal,
-+        })
-+            .catch(() => undefined)
-+            .finally(() => window.clearTimeout(timer));
-+    }, [groups, loadingCount, metaId, settled, enabled]);
++        const key = `${stream.infoHash}:${typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1}`;
++        if (warmed.current.keys.has(key)) {
++            return;
++        }
++        if (startWarm(stream)) {
++            warmed.current.keys.add(key);
++        }
++    }, [groups, metaId, enabled]);
 +};
 +
 +export default useStreamPrefetch;
 diff --git a/src/routes/Details/Streams/useStreamsByAddon.ts b/src/routes/Details/Streams/useStreamsByAddon.ts
-index 569f5f7..195a2cd 100644
+index 569f5f7..c20b10a 100644
 --- a/src/routes/Details/Streams/useStreamsByAddon.ts
 +++ b/src/routes/Details/Streams/useStreamsByAddon.ts
-@@ -13,6 +13,79 @@ type StreamsByAddon = {
+@@ -13,6 +13,94 @@ type StreamsByAddon = {
      total: number,
  };
  
@@ -5460,14 +6045,29 @@ index 569f5f7..195a2cd 100644
 +// under every 1080p with more seeders. Streams that report no count (direct
 +// links, debrid) stay on top of their group and the addon's own order is kept
 +// for equal counts; a stream with no resolution marker keeps its own place.
-+const SOURCES_PATTERN = /\u{1F464}\s*(\d+)/u;
++// DowFlow: Stremio addons write the peer count as "👤 12"; DowFlow Keyless
++// and DowFlow local sources write "12 seeders". Both must be understood, or
++// every DowFlow torrent looked unseeded and the first (possibly dead) one
++// stayed on top of its resolution group.
++const SOURCES_PATTERN = /\u{1F464}\s*(\d+)|(\d+)\s+seeders?\b/iu;
 +const RESOLUTION_PATTERN = /\b(8k|4k|2k)\b|\b(\d{3,4})[pi]\b/iu;
 +const NAMED_RESOLUTIONS: Record<string, string> = { '8k': '4320', '4k': '2160', '2k': '1440' };
 +
-+const sourcesOf = (stream: Stream): number => {
++// Peer count written by the addon, or null when the stream reports none
++// (direct links, debrid).
++export const streamPeerCount = (stream: Stream): number | null => {
 +    const text = `${stream.name ?? ''} ${stream.description ?? ''}`;
 +    const match = SOURCES_PATTERN.exec(text);
-+    return match === null ? Number.POSITIVE_INFINITY : Number(match[1]);
++    if (match === null) {
++        return null;
++    }
++    const value = match[1] ?? match[2];
++    return value === undefined ? null : Number(value);
++};
++
++const sourcesOf = (stream: Stream): number => {
++    const count = streamPeerCount(stream);
++    return count === null ? Number.POSITIVE_INFINITY : count;
 +};
 +
 +const resolutionOf = (stream: Stream): string | null => {
@@ -5527,7 +6127,7 @@ index 569f5f7..195a2cd 100644
  const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
      return useMemo(() => {
          const groups: StreamGroup[] = [];
-@@ -22,7 +95,7 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
+@@ -22,7 +110,7 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
              if (content.type === 'Loading') {
                  loadingCount++;
              } else if (content.type === 'Ready' && content.content.length > 0) {
@@ -5638,27 +6238,24 @@ index 1eb10ff..d7f8544 100644
                          <div className={styles['season']}>{options[0].label}</div>
 diff --git a/src/routes/Details/useAutoPlay.ts b/src/routes/Details/useAutoPlay.ts
 new file mode 100644
-index 0000000..33230fb
+index 0000000..cfc21b0
 --- /dev/null
 +++ b/src/routes/Details/useAutoPlay.ts
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,76 @@
 +// Copyright (C) 2017-2026 Smart code 203358507
 +
 +import { useEffect } from 'react';
 +import { useNavigate } from 'react-router';
 +import { toPath } from 'stremio-router';
-+import useStreamsByAddon from './Streams/useStreamsByAddon';
++import useStreamsByAddon, { streamPeerCount } from './Streams/useStreamsByAddon';
 +
-+const SOURCES_PATTERN = /\u{1F464}\s*(\d+)/u;
 +// One auto play per click: going back from the player must show the sources,
 +// not start the same stream again.
 +const consumed = new Set<string>();
 +
-+const peerCount = (stream: Stream): number => {
-+    const text = `${stream.name ?? ''} ${stream.description ?? ''}`;
-+    const match = SOURCES_PATTERN.exec(text);
-+    return match === null ? 1 : Number(match[1]);
-+};
++// A stream without a reported count counts as playable; an explicit zero does
++// not, whatever the addon's peer format ("👤 12" or "12 seeders").
++const peerCount = (stream: Stream): number => streamPeerCount(stream) ?? 1;
 +
 +const hasPeers = (stream: Stream): boolean => peerCount(stream) > 0;
 +
@@ -7373,7 +7970,7 @@ index e2a87da..c555d16 100644
  
  module.exports = OptionsMenu;
 diff --git a/src/routes/Player/Player.js b/src/routes/Player/Player.js
-index 99d2c8f..fd5c02c 100644
+index 99d2c8f..716057a 100644
 --- a/src/routes/Player/Player.js
 +++ b/src/routes/Player/Player.js
 @@ -35,6 +35,7 @@ const { default: useKeyboardSeek } = require('./useKeyboardSeek');
@@ -7527,7 +8124,7 @@ index 99d2c8f..fd5c02c 100644
  
      const onPlayRequested = React.useCallback(() => {
          setSeeking(false);
-@@ -530,48 +643,74 @@ const Player = () => {
+@@ -530,48 +643,79 @@ const Player = () => {
          };
      }, [onPlayPause, onGamepadSeekAndVol]);
  
@@ -7620,6 +8217,11 @@ index 99d2c8f..fd5c02c 100644
 +                :
 +                0,
 +            forceTranscoding: forceTranscoding || casting,
++            // DowFlow: only the MP4 container is checked for direct playback.
++            // Stremio's default list also accepts "matroska,webm", so a clean
++            // MKV probe was treated as playable by Chrome, which cannot read
++            // Matroska, and the direct attempt failed before the HLS retry.
++            formats: ['mp4'],
 +            maxAudioChannels: settings.surroundSound ? 32 : 2,
 +            audioPassthrough: platform.shell.capabilities.audioPassthrough ? settings.audioPassthrough : undefined,
 +            hardwareDecoding: settings.hardwareDecoding,
@@ -7638,7 +8240,7 @@ index 99d2c8f..fd5c02c 100644
  
      React.useEffect(() => {
          !seeking && timeChanged(video.state.time, video.state.duration, video.state.manifest?.name);
-@@ -780,6 +919,57 @@ const Player = () => {
+@@ -780,6 +924,57 @@ const Player = () => {
      const statisticsMenuAvailable = streamingServer?.statistics?.type !== 'Err'
          && typeof selectedStream?.infoHash === 'string';
  
@@ -7696,7 +8298,7 @@ index 99d2c8f..fd5c02c 100644
      const finishDetailsHold = React.useCallback(() => {
          const hold = detailsHold.current;
          if (hold === null) return null;
-@@ -1010,7 +1200,10 @@ const Player = () => {
+@@ -1010,7 +1205,10 @@ const Player = () => {
                          className={classnames(styles['layer'], styles['error-layer'])}
                          stream={video.state.stream}
                          {...error}
@@ -7708,7 +8310,7 @@ index 99d2c8f..fd5c02c 100644
                      />
                      :
                      null
-@@ -1037,6 +1230,8 @@ const Player = () => {
+@@ -1037,6 +1235,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
@@ -7717,7 +8319,7 @@ index 99d2c8f..fd5c02c 100644
                  />
              </ContextMenu>
              <HorizontalNavBar
-@@ -1168,6 +1363,8 @@ const Player = () => {
+@@ -1168,6 +1368,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
@@ -7979,16 +8581,17 @@ index 04f0029..aa03e78 100644
      );
 diff --git a/src/routes/Player/streamFormat.js b/src/routes/Player/streamFormat.js
 new file mode 100644
-index 0000000..371de9f
+index 0000000..82e4431
 --- /dev/null
 +++ b/src/routes/Player/streamFormat.js
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,169 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +const CONTAINER_PATTERN = /\.(?:mkv|avi|wmv|flv|m2ts|ts)(?=$|[^a-z0-9])/i;
 +const CODEC_PATTERN = /\b(?:hevc|h\.?265|x\.?265|10[ .-]?bits?|dv|dovi|dolby[ .-]?vision)\b/i;
 +const HDR_PATTERN = /\b(?:dv|dovi|dolby[ .-]?vision|hdr10|hdr)\b/i;
 +const UHD_PATTERN = /\b(?:4k|2160p)\b/i;
++const MP4_PATTERN = /\.(?:mp4|m4v)(?=$|[^a-z0-9])|\b(?:mp4|m4v)\b/i;
 +const HLS_PATTERN = /\.m3u8(?:$|[?#])/i;
 +// A raw torrent file served by the Streaming Server: /<infoHash>/<fileIdx>,
 +// optionally behind the DowFlow proxy (/streaming-server/...). The URL has no
@@ -8072,14 +8675,6 @@ index 0000000..371de9f
 +        return false;
 +    }
 +
-+    // The Streaming Server exposes a torrent as /<infoHash>/<fileIdx>. Its
-+    // file name is not in the Ready content, so a Torrentio entry with the
-+    // right title still reaches the browser as an extensionless URL. Always
-+    // start that URL through the transcoder.
-+    if (typeof stream.url === 'string' && STREAMING_FILE_PATTERN.test(stream.url)) {
-+        return true;
-+    }
-+
 +    const releaseName = streamReleaseName(stream);
 +    if (releaseName.length === 0) {
 +        // The addon name ("DowFlow Ultimate", "Torrentio") is not release
@@ -8099,7 +8694,22 @@ index 0000000..371de9f
 +    // 4K releases are commonly HEVC even when the name does not say so, and
 +    // HDR implies 10-bit. Start both through the transcoder instead of
 +    // showing MEDIA_ERR_SRC_NOT_SUPPORTED before the retry can happen.
-+    return UHD_PATTERN.test(releaseName) || HDR_PATTERN.test(releaseName);
++    if (UHD_PATTERN.test(releaseName) || HDR_PATTERN.test(releaseName)) {
++        return true;
++    }
++
++    // The Streaming Server exposes a torrent as /<infoHash>/<fileIdx>. Its
++    // URL has no extension, so an unknown release name (a Torrentio 1080p
++    // title can hide a 10-bit HEVC Matroska) still starts through the
++    // transcoder. An MP4 release name is the exception: the player's probe
++    // checks the real codecs, embedded subtitles and audio tracks against the
++    // MP4 container, so a compatible H.264/AAC file starts directly instead
++    // of waiting for an FFmpeg/HLS startup.
++    if (typeof stream.url === 'string' && STREAMING_FILE_PATTERN.test(stream.url)) {
++        return !MP4_PATTERN.test(releaseName);
++    }
++
++    return false;
 +};
 +
 +const shouldRetryWithDirectPlayback = ({
@@ -9786,10 +10396,10 @@ index 5b4788b..6035802 100644
  };
 diff --git a/tests/streamFormat.spec.js b/tests/streamFormat.spec.js
 new file mode 100644
-index 0000000..2c15e6a
+index 0000000..e13ccbc
 --- /dev/null
 +++ b/tests/streamFormat.spec.js
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,297 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +const {
@@ -9905,6 +10515,33 @@ index 0000000..2c15e6a
 +            `http://127.0.0.1:8765/streaming-server/${hash}/0?tr=tracker%3Audp%3A%2F%2Ftracker.opentrackr.org%3A1337`,
 +        ]) {
 +            expect(shouldForceTranscoding({ url, description: 'Torrentio 1080p' })).toBe(true);
++        }
++    });
++
++    test('lets the probe decide for a clean MP4 raw torrent file URL', () => {
++        // The probe only accepts the MP4 container together with supported
++        // codecs, one audio track and no embedded subtitles: a compatible
++        // H.264/AAC MP4 then starts directly, without an FFmpeg/HLS warm-up.
++        const hash = '0062b4fecfd8509aa9e47b38750ccdc16bb77aee';
++        expect(shouldForceTranscoding({
++            url: `http://127.0.0.1:8765/streaming-server/${hash}/0`,
++            description: 'Torrentio 1080p',
++            behaviorHints: { filename: 'Movie.2026.1080p.BluRay.x264.AAC.mp4' },
++        })).toBe(false);
++    });
++
++    test('still forces a raw torrent MP4 with a risky release name', () => {
++        const hash = '0062b4fecfd8509aa9e47b38750ccdc16bb77aee';
++        for (const filename of [
++            'Movie.2026.2160p.DV.HDR.mp4',
++            'Movie.2026.1080p.HEVC.mp4',
++            'Movie.2026.1080p.mkv',
++        ]) {
++            expect(shouldForceTranscoding({
++                url: `http://127.0.0.1:8765/streaming-server/${hash}/0`,
++                description: 'Torrentio',
++                behaviorHints: { filename },
++            })).toBe(true);
 +        }
 +    });
 +

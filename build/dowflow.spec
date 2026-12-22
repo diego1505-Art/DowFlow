@@ -55,6 +55,10 @@ hiddenimports = [
 # The local server imports the addon inside a function, so PyInstaller's static
 # analysis cannot see it: without these modules a packaged /addon answered 500.
 hiddenimports += collect_submodules("dowflow_extension")
+# DowFlow Keyless is started in-process by the central server in an installed
+# edition (there is no Python interpreter on disk to spawn it): it must be in
+# the executable like the addon.
+hiddenimports += collect_submodules("keyless_core")
 if BUILD_SCOPE in {"all", "music"}:
     hiddenimports.append("music")
 

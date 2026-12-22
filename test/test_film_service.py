@@ -1,6 +1,7 @@
 """Tests for the Movies / Series stack: FFmpeg, Comet guard and cache pruning."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -1200,6 +1201,374 @@ class StreamingServerInstallTests(unittest.TestCase):
         self.assertEqual(
             status, {"downloading": False, "percent": 0, "error": "network down"}
         )
+
+
+class StreamingServerRestartTests(unittest.TestCase):
+    """A busy Streaming Server must not be killed on one missed probe."""
+
+    def _patch_server(self, directory: Path, tracked):
+        return (
+            mock.patch.object(
+                film_service, "streaming_server_dir", return_value=directory
+            ),
+            mock.patch.object(film_service, "_prepare_streaming_ffmpeg"),
+            mock.patch.object(film_service, "_patch_streaming_server_loopback"),
+            mock.patch.object(film_service, "_queue_streaming_ffmpeg_repair"),
+            mock.patch.object(film_service, "_prune_streaming_cache"),
+            mock.patch.object(
+                film_service, "_streaming_processes", return_value=[4242]
+            ),
+            mock.patch.object(
+                film_service, "_PROCESSES", {"streaming-server": tracked}
+            ),
+            mock.patch.object(film_service.time, "sleep"),
+        )
+
+    def test_a_busy_server_that_answers_during_the_grace_is_not_replaced(self) -> None:
+        tracked = mock.Mock(pid=4242)
+        tracked.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            for item in self._patch_server(Path(folder), tracked):
+                stack.enter_context(item)
+            terminate = stack.enter_context(
+                mock.patch.object(film_service, "_terminate", return_value=True)
+            )
+            spawn = stack.enter_context(mock.patch.object(film_service, "_spawn"))
+            wait = stack.enter_context(
+                mock.patch.object(
+                    film_service, "_wait_for_manifest", return_value=True
+                )
+            )
+            # A 0.6 s status probe can miss a server that is busy opening a
+            # torrent; the start path must still give it the grace period.
+            error = film_service._start_streaming_server(running=False)
+
+        self.assertIsNone(error)
+        wait.assert_called_once_with(
+            film_service.STREAMING_SERVER_SETTINGS,
+            film_service.STREAMING_RESTART_GRACE,
+        )
+        terminate.assert_not_called()
+        spawn.assert_not_called()
+
+    def test_a_server_that_stays_silent_is_replaced_after_the_grace(self) -> None:
+        tracked = mock.Mock(pid=4242)
+        tracked.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            for item in self._patch_server(Path(folder), tracked):
+                stack.enter_context(item)
+            terminate = stack.enter_context(
+                mock.patch.object(film_service, "_terminate", return_value=True)
+            )
+            spawn = stack.enter_context(mock.patch.object(film_service, "_spawn"))
+            stack.enter_context(
+                mock.patch.object(
+                    film_service, "_wait_for_manifest", return_value=False
+                )
+            )
+            error = film_service._start_streaming_server(running=False)
+
+        self.assertIsNone(error)
+        terminate.assert_called_once_with(4242)
+        spawn.assert_called_once()
+
+    def test_a_missed_probe_still_waits_when_the_server_was_started_earlier(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            for item in self._patch_server(Path(folder), None):
+                stack.enter_context(item)
+            stack.enter_context(
+                mock.patch.object(film_service, "responds", return_value=False)
+            )
+            terminate = stack.enter_context(
+                mock.patch.object(film_service, "_terminate", return_value=True)
+            )
+            spawn = stack.enter_context(mock.patch.object(film_service, "_spawn"))
+            stack.enter_context(
+                mock.patch.object(
+                    film_service, "_wait_for_manifest", return_value=True
+                )
+            )
+            error = film_service._start_streaming_server()
+
+        self.assertIsNone(error)
+        terminate.assert_not_called()
+        spawn.assert_not_called()
+
+
+class StreamingTuningTests(unittest.TestCase):
+    """Stored server settings get the new caps and leave CPU for the server."""
+
+    def test_the_thread_count_returns_to_default_and_the_caps_are_lowered(self) -> None:
+        posted: list[dict] = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class Opener:
+            def open(self, request, timeout=0):
+                if isinstance(request, str):
+                    values = {
+                        "transcodeTrackConcurrency": 2,
+                        "transcodeMaxBitRate": 10_000_000,
+                        "btDownloadSpeedSoftLimit": 12_582_912,
+                        "btDownloadSpeedHardLimit": 16_777_216,
+                        "btMaxConnections": 80,
+                        "transcodeHorsepower": 1.0,
+                    }
+                    return Response(json.dumps({"values": values}).encode())
+                posted.append(json.loads(request.data))
+                return Response(b"{}")
+
+        with mock.patch.object(film_service, "_http_opener", return_value=Opener()):
+            film_service._apply_streaming_tuning(timeout=0.1)
+
+        self.assertEqual(
+            posted,
+            [
+                {
+                    "btDownloadSpeedSoftLimit": 8_388_608,
+                    "btDownloadSpeedHardLimit": 12_582_912,
+                    "btMaxConnections": 60,
+                    "transcodeHorsepower": 0.75,
+                }
+            ],
+        )
+
+
+class StreamingServerFirewallTests(unittest.TestCase):
+    """The Streaming Server must never listen on LAN interfaces."""
+
+    def _server_js(self, folder: str) -> Path:
+        directory = Path(folder) / "stremio-service"
+        directory.mkdir(parents=True)
+        source = "\n".join(
+            old for old, _new in film_service._STREAMING_LOOPBACK_PATCHES
+        )
+        (directory / "server.js").write_text(source, encoding="utf-8")
+        return directory
+
+    def test_server_js_is_patched_to_listen_on_loopback_only(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = self._server_js(folder)
+
+            self.assertTrue(film_service._patch_streaming_server_loopback(directory))
+
+            patched = (directory / "server.js").read_text(encoding="utf-8")
+            for old, new in film_service._STREAMING_LOOPBACK_PATCHES:
+                self.assertNotIn(old, patched)
+                self.assertIn(new, patched)
+            self.assertIn('server.listen(port, "127.0.0.1")', patched)
+            self.assertIn('.listen(12470, "127.0.0.1")', patched)
+            # A second run leaves the file alone (idempotent).
+            self.assertTrue(film_service._patch_streaming_server_loopback(directory))
+            self.assertEqual(
+                patched, (directory / "server.js").read_text(encoding="utf-8")
+            )
+
+    def test_an_unexpected_server_js_is_left_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "server.js").write_text(
+                "console.log('other');", encoding="utf-8"
+            )
+
+            self.assertFalse(
+                film_service._patch_streaming_server_loopback(directory)
+            )
+            self.assertEqual(
+                (directory / "server.js").read_text(encoding="utf-8"),
+                "console.log('other');",
+            )
+
+    def test_the_environment_disables_https_and_casting(self) -> None:
+        with (
+            mock.patch.object(film_service, "stremio_desktop_dir", return_value=None),
+            mock.patch.object(
+                film_service, "_streaming_ffmpeg_complete", return_value=False
+            ),
+        ):
+            environment = film_service._streaming_environment()
+
+        self.assertEqual(environment["NO_HTTPS_SERVER"], "1")
+        self.assertEqual(environment["CASTING_DISABLED"], "1")
+
+
+class CometInstallTests(unittest.TestCase):
+    """The installed edition installs Comet into its writable data folder."""
+
+    def _archive(self, path: Path) -> None:
+        with zipfile.ZipFile(path, "w") as bundle:
+            bundle.writestr("comet-main/comet/main.py", "print('comet')\n")
+            bundle.writestr(
+                "comet-main/pyproject.toml", "[project]\nname='comet'\n"
+            )
+            bundle.writestr(
+                "comet-main/.env-sample",
+                "DATABASE_READ_REPLICA_URLS=\nSCRAPE_TORRENTIO=False\n"
+                "SCRAPE_ZILEAN=False\nSCRAPE_STREMTHRU=False\n",
+            )
+
+    def test_a_frozen_edition_installs_comet_when_missing(self) -> None:
+        with (
+            mock.patch.object(film_service, "IS_FROZEN", True),
+            mock.patch.object(film_service, "responds", return_value=False),
+            mock.patch.object(film_service, "comet_dir", return_value=None),
+            mock.patch.object(film_service, "_queue_comet_install") as queue,
+        ):
+            error = film_service._start_comet()
+
+        queue.assert_called_once_with()
+        self.assertIn("being installed", error or "")
+
+    def test_the_installer_downloads_comet_and_builds_its_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive_source = root / "comet.zip"
+            self._archive(archive_source)
+            payload = archive_source.read_bytes()
+            target = root / "data" / "films" / "comet"
+
+            class FakeResponse:
+                headers = {"Content-Length": str(len(payload))}
+
+                def __init__(self) -> None:
+                    self.stream = io.BytesIO(payload)
+
+                def read(self, size: int = -1) -> bytes:
+                    return self.stream.read(size)
+
+                def __enter__(self) -> "FakeResponse":
+                    return self
+
+                def __exit__(self, *args) -> None:
+                    return None
+
+            def fake_sync(uv: Path, directory: Path) -> str | None:
+                self.assertEqual(uv, root / "uv.exe")
+                python = directory / ".venv" / "Scripts" / "python.exe"
+                python.parent.mkdir(parents=True)
+                python.write_bytes(b"exe")
+                return None
+
+            with (
+                mock.patch.object(film_service, "comet_dir", return_value=None),
+                mock.patch.object(
+                    film_service, "comet_install_dir", return_value=target
+                ),
+                mock.patch.object(
+                    film_service.urllib.request,
+                    "urlopen",
+                    return_value=FakeResponse(),
+                ),
+                mock.patch.object(
+                    film_service,
+                    "_ensure_uv_binary",
+                    return_value=(root / "uv.exe", None),
+                ),
+                mock.patch.object(
+                    film_service, "_sync_comet_environment", side_effect=fake_sync
+                ) as sync,
+                mock.patch.object(
+                    film_service,
+                    "_COMET_INSTALL",
+                    {"active": False, "percent": 0, "stage": "", "error": ""},
+                ),
+            ):
+                error = film_service.install_comet_runtime()
+                status = film_service.comet_install_status()
+
+            self.assertIsNone(error)
+            self.assertTrue((target / "comet" / "main.py").is_file())
+            self.assertTrue((target / ".env").is_file())
+            env = (target / ".env").read_text(encoding="utf-8")
+            self.assertIn("DATABASE_READ_REPLICA_URLS=[]", env)
+            sync.assert_called_once()
+            self.assertTrue((target / ".venv" / "Scripts" / "python.exe").is_file())
+            self.assertEqual(status["percent"], 100)
+            self.assertEqual(status["stage"], "Ready")
+            self.assertFalse(status["installing"])
+
+    def test_a_finished_install_starts_comet(self) -> None:
+        state = {"active": True, "percent": 100, "stage": "Ready", "error": ""}
+        with (
+            mock.patch.object(film_service, "install_comet_runtime", return_value=None),
+            mock.patch.object(film_service, "_start_comet") as start,
+            mock.patch.object(film_service, "_COMET_INSTALL", state),
+        ):
+            film_service._install_comet_worker()
+
+        start.assert_called_once_with(running=False)
+        self.assertFalse(state["active"])
+        self.assertEqual(state["error"], "")
+
+    def test_a_failed_install_is_reported_in_the_status(self) -> None:
+        state = {"active": True, "percent": 10, "stage": "", "error": ""}
+        with (
+            mock.patch.object(
+                film_service, "install_comet_runtime", return_value="network down"
+            ),
+            mock.patch.object(film_service, "_start_comet") as start,
+            mock.patch.object(film_service, "_COMET_INSTALL", state),
+        ):
+            film_service._install_comet_worker()
+            status = film_service.comet_install_status()
+
+        start.assert_not_called()
+        self.assertFalse(status["installing"])
+        self.assertEqual(status["error"], "network down")
+
+    def test_status_shows_comet_install_progress_and_availability(self) -> None:
+        state = {
+            "active": True,
+            "percent": 48,
+            "stage": "Installing Comet dependencies",
+            "error": "",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "package.json").write_text("{}", encoding="utf-8")
+            (directory / "build").mkdir()
+            (directory / "build" / "index.html").write_text("", encoding="utf-8")
+            with (
+                mock.patch.object(
+                    film_service, "stremio_web_dir", return_value=directory
+                ),
+                mock.patch.object(film_service, "_central_mode", return_value=True),
+                mock.patch.object(
+                    film_service, "_probe_all", return_value=(True, False, True, True)
+                ),
+                mock.patch.object(film_service, "comet_dir", return_value=None),
+                mock.patch.object(film_service, "IS_FROZEN", True),
+                mock.patch.object(film_service, "_COMET_INSTALL", state),
+            ):
+                data = film_service.status()
+
+        comet = data["services"]["comet"]
+        self.assertFalse(comet["available"])
+        self.assertTrue(comet["auto_install"])
+        self.assertTrue(comet["install"]["installing"])
+        self.assertEqual(comet["install"]["percent"], 48)
+        self.assertEqual(
+            comet["install"]["stage"], "Installing Comet dependencies"
+        )
+
+    def test_comet_dir_finds_the_copy_in_the_data_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = root / "data"
+            checkout = data / "films" / "comet"
+            (checkout / "comet").mkdir(parents=True)
+            (checkout / "comet" / "main.py").write_text("", encoding="utf-8")
+            with (
+                mock.patch.object(film_service, "_env_directory", return_value=None),
+                mock.patch.object(film_service, "BASE_DIR", data),
+                mock.patch.object(film_service, "SOURCE_DIR", root / "source"),
+            ):
+                self.assertEqual(film_service.comet_dir(), checkout)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -26,17 +28,110 @@ OPTIONAL_ENGINES = ("wastream", "loostream", "keyless", "mediafusion")
 STREMIO_GROUP = "stremio_stack"
 
 
+def _data_root() -> Path:
+    """Writable DowFlow folder: the shared data root in an installed build."""
+    try:
+        import config
+
+        if getattr(config, "IS_FROZEN", False):
+            return Path(config.BASE_DIR)
+    except Exception:
+        pass
+    return ROOT
+
+
 class ServiceError(RuntimeError):
     pass
 
 
+class _InProcessKeyless:
+    """DowFlow Keyless served from the central server's own process.
+
+    An installed edition has no Python interpreter on disk to run
+    ``python -m keyless_core`` as a child process.  The module is bundled in
+    the executable, so the same HTTP server runs in a daemon thread on
+    loopback, with the same ``/health`` and ``/stream`` routes on port 7010.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._server = None
+        self._thread: threading.Thread | None = None
+
+    def running(self) -> bool:
+        with self._lock:
+            return bool(
+                self._server is not None
+                and self._thread is not None
+                and self._thread.is_alive()
+            )
+
+    def start(self) -> dict[str, Any]:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return {"started": ["keyless"], "in_process": True}
+            from keyless_core.config import Settings
+            from keyless_core.http import make_server
+            from keyless_core.meta import CinemetaResolver
+            from keyless_core.service import KeylessCore
+
+            settings = Settings.from_env()
+            core = KeylessCore(
+                settings,
+                resolver=CinemetaResolver(timeout=min(settings.timeout, 6.0)),
+            )
+            server = make_server(core, settings)
+            thread = threading.Thread(
+                target=server.serve_forever,
+                name="dowflow-keyless",
+                daemon=True,
+            )
+            thread.start()
+            self._server, self._thread = server, thread
+        try:
+            core.warm_up()
+        except Exception:
+            pass
+        return {"started": ["keyless"], "in_process": True}
+
+    def stop(self) -> dict[str, Any]:
+        with self._lock:
+            server, thread = self._server, self._thread
+            self._server, self._thread = None, None
+        if server is not None:
+            try:
+                server.shutdown()
+            except Exception:
+                pass
+            try:
+                server.server_close()
+            except Exception:
+                pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+        return {"stopped": ["keyless"], "in_process": True}
+
+
 class ServiceRegistry:
     def __init__(self, root: Path | None = None, manager: ServiceManager | None = None) -> None:
-        self.root = (root or ROOT).resolve()
+        self.root = (root or _data_root()).resolve()
         self.manager = manager or ServiceManager(self.root, central_mode=True)
         self.last_used: dict[str, float] = {}
         self.started: set[str] = set()
+        self._keyless_process = _InProcessKeyless()
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    @staticmethod
+    def _keyless_in_process() -> bool:
+        """Keyless needs a process interpreter only in a source checkout."""
+        if getattr(sys, "frozen", False):
+            return True
+        try:
+            import config
+
+            return bool(getattr(config, "IS_FROZEN", False))
+        except Exception:
+            return False
 
     # ── status ───────────────────────────────────────────────────────────
 
@@ -60,6 +155,18 @@ class ServiceRegistry:
                 "last_used": self.last_used.get(name),
                 "started_by_server": name in self.started,
             }
+            if name == "keyless" and self._keyless_in_process():
+                running = self._keyless_process.running()
+                services[name].update(
+                    {
+                        "running": bool(services[name].get("running") or running),
+                        "available": True,
+                        "unavailable_reason": "",
+                        "owned": running,
+                        "in_process": True,
+                        "started_by_server": name in self.started,
+                    }
+                )
         for name, item in (film_status.get("services") or {}).items():
             # Comet is an engine managed by ServiceManager: its entry already
             # carries the pid, ownership and metrics.  The Stremio view only
@@ -166,6 +273,22 @@ class ServiceRegistry:
         return {"stopped": list(dict.fromkeys(stopped))}
 
     async def _control_engine(self, name: str, action: str) -> dict[str, Any]:
+        if name == "keyless" and self._keyless_in_process():
+            async with self._locks[name]:
+                if action == "start":
+                    result = await asyncio.to_thread(self._keyless_process.start)
+                    self.started.add(name)
+                    self.last_used[name] = time.time()
+                    return result
+                if action == "stop":
+                    result = await asyncio.to_thread(self._keyless_process.stop)
+                    self.started.discard(name)
+                    return result
+                await asyncio.to_thread(self._keyless_process.stop)
+                result = await asyncio.to_thread(self._keyless_process.start)
+                self.started.add(name)
+                self.last_used[name] = time.time()
+                return result
         async with self._locks[name]:
             if action == "start":
                 result = await asyncio.to_thread(self.manager.start, [name])
@@ -277,6 +400,11 @@ class ServiceRegistry:
                 await self.control(name, "stop")
             except Exception as exc:
                 LOGGER.warning("Clean stop of %s failed: %s", name, exc)
+        if self._keyless_in_process() and self._keyless_process.running():
+            try:
+                await asyncio.to_thread(self._keyless_process.stop)
+            except Exception as exc:
+                LOGGER.warning("Clean stop of keyless failed: %s", exc)
         self.started.clear()
 
     async def resources(self) -> dict[str, Any]:

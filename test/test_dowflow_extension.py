@@ -272,6 +272,91 @@ def test_stream_answers_at_once_when_no_source_exists(
     assert len(fake.calls) == 1
 
 
+class _StaticManager:
+    def __init__(self, services: dict) -> None:
+        self._services = services
+
+    def status(self, *args, **kwargs) -> dict:
+        return {"services": self._services}
+
+
+def _notice_app(tmp_path: Path, services: dict):
+    db = _db(tmp_path / "dowflow.db", [])
+    settings = Settings(
+        db_path=db,
+        secret=b"test-secret",
+        comet_url="http://127.0.0.1:9",
+        comet_timeout=1.0,
+        token_ttl=60,
+        config_path=tmp_path / "config.json",
+        sources_db_path=tmp_path / "sources.db",
+    )
+    application = create_app(settings, config_path=tmp_path / "config.json")
+    application.state.service_manager = _StaticManager(services)
+    return application
+
+
+def test_configure_page_explains_why_no_engine_can_answer(tmp_path: Path) -> None:
+    application = _notice_app(
+        tmp_path,
+        {
+            "comet": {
+                "label": "Comet",
+                "running": False,
+                "available": False,
+                "unavailable_reason": "dossier absent : C:/DowFlow/data/films/comet",
+            },
+            "keyless": {
+                "label": "DowFlow Keyless",
+                "running": False,
+                "available": True,
+                "unavailable_reason": "",
+            },
+        },
+    )
+    client = TestClient(application)
+
+    page = client.get("/configure")
+    assert page.status_code == 200
+    assert 'id="engine-notice"' in page.text
+    assert "Aucun moteur de flux n&#x27;est disponible" in page.text
+    assert "Comet indisponible : non installé (dossier films/comet absent)" in page.text
+    assert "Keyless local : pas encore démarré" in page.text
+
+    api = client.get("/api/engines")
+    assert api.status_code == 200
+    notices = api.json()["notices"]
+    assert any("Comet indisponible" in note for note in notices)
+    assert any("Keyless" in note for note in notices)
+
+
+def test_configure_page_names_the_engines_that_still_work(tmp_path: Path) -> None:
+    application = _notice_app(
+        tmp_path,
+        {
+            "comet": {
+                "label": "Comet",
+                "running": False,
+                "available": False,
+                "unavailable_reason": "dossier absent : C:/DowFlow/data/films/comet",
+            },
+            "keyless": {
+                "label": "DowFlow Keyless",
+                "running": True,
+                "available": True,
+                "unavailable_reason": "",
+            },
+        },
+    )
+    client = TestClient(application)
+
+    page = client.get("/configure")
+    assert page.status_code == 200
+    assert "Certains moteurs de flux sont indisponibles" in page.text
+    assert "Comet indisponible" in page.text
+    assert "pas encore démarré" not in page.text
+
+
 def test_stremio_streams_never_carry_two_label_fields() -> None:
     """Stremio aliases ``title`` to ``description``.
 

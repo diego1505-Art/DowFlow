@@ -96,7 +96,7 @@ Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the folder cont
 
 ## DowFlow Ultimate (Stremio addon)
 
-The addon is the only Stremio entry DowFlow needs. DowFlow seeds nothing else next to Stremio's three core addons (Cinemeta, OpenSubtitles v3, Local Files), and any third-party addon you install yourself keeps an Uninstall button; the Torrentio, AnimES, My Lists, Hyper, Stravo II and TorrentClaw entries seeded by older versions are removed from the profile on launch. It is served by the central server at:
+The addon is the main Stremio entry DowFlow needs. Next to Stremio's three core addons (Cinemeta, OpenSubtitles v3, Local Files), DowFlow restores the official Stremio addons missing from local profiles once (WatchHub, YouTube, Public Domain Movies), then leaves them removable. The **Search addons** button of the Addons page opens an in-app directory (WatchHub, YouTube, Public Domain Movies, Torrentio, My Lists, Hyper, Stravo II, TorrentClaw) where every addon installs in one click; third-party addons are never locked and keep an Uninstall button. The old separate Comet addon is retired on launch because the extension embeds the Comet engine. It is served by the central server at:
 
 ```text
 http://127.0.0.1:8765/manifest.json

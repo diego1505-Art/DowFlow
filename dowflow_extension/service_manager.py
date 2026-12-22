@@ -35,7 +35,36 @@ try:  # Optional: CPU metrics only.
 except Exception:  # pragma: no cover - optional dependency
     psutil = None
 
-ROOT = Path(__file__).resolve().parent.parent
+def _frozen() -> bool:
+    """True in an installed/packaged DowFlow (no Python interpreter on disk)."""
+    if getattr(sys, "frozen", False):
+        return True
+    try:
+        import config
+
+        return bool(getattr(config, "IS_FROZEN", False))
+    except Exception:
+        return False
+
+
+def _default_root() -> Path:
+    """Writable DowFlow folder: the shared data root in an installed build.
+
+    A frozen executable lives in Program Files and its modules live in
+    ``_internal``; engines it installs (Comet, its .venv) belong to the data
+    folder, next to the database and logs.
+    """
+    if _frozen():
+        try:
+            import config
+
+            return Path(config.BASE_DIR)
+        except Exception:
+            pass
+    return Path(__file__).resolve().parent.parent
+
+
+ROOT = _default_root()
 # A short snapshot lifetime keeps the status page instant: probing a stopped
 # local engine costs up to a second on Windows (the TCP connect does not fail
 # immediately), so page loads must not pay for it on every request.
@@ -78,9 +107,9 @@ def _read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def _python_windowless(directory: Path) -> Path:
+def _python_windowless(directory: Path, root: Path | None = None) -> Path:
     """``pythonw.exe`` runs the service without any console at all."""
-    executable = _python_in(directory)
+    executable = _python_in(directory, root)
     if os.name == "nt":
         windowless = executable.with_name("pythonw.exe")
         if windowless.is_file():
@@ -88,15 +117,22 @@ def _python_windowless(directory: Path) -> Path:
     return executable
 
 
-def _python_in(directory: Path) -> Path:
+def _python_in(directory: Path, root: Path | None = None) -> Path:
+    root = root or _default_root()
     candidates = (
         directory / ".venv" / "Scripts" / "python.exe",
         directory / ".venv" / "bin" / "python",
-        ROOT / ".venv" / "Scripts" / "python.exe",
-        ROOT / ".venv" / "bin" / "python",
-        Path(sys.executable),
+        root / ".venv" / "Scripts" / "python.exe",
+        root / ".venv" / "bin" / "python",
     )
-    return next((candidate for candidate in candidates if candidate.is_file()), Path(sys.executable))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    if not _frozen():
+        return Path(sys.executable)
+    # A frozen DowFlow.exe is not a Python interpreter: returning it here
+    # would spawn a second DowFlow window instead of `python -m <module>`.
+    return candidates[0]
 
 
 @dataclass(frozen=True)
@@ -123,7 +159,7 @@ class ServiceSpec:
 
 class ServiceManager:
     def __init__(self, root: Path | None = None, *, central_mode: bool = False):
-        self.root = (root or ROOT).resolve()
+        self.root = (root or _default_root()).resolve()
         # Central mode mounts the addon in-process.  This is explicit so a
         # standalone manager (and its tests) still sees the 8090 spec.
         self.central_mode = bool(central_mode)
@@ -180,7 +216,7 @@ class ServiceManager:
                 "Comet",
                 8000,
                 comet_dir,
-                (str(_python_windowless(comet_dir)), "-m", "comet.main"),
+                (str(_python_windowless(comet_dir, self.root)), "-m", "comet.main"),
                 "http://127.0.0.1:8000/manifest.json",
                 "comet.log",
                 optional=False,
@@ -190,7 +226,7 @@ class ServiceManager:
                 "WAStream",
                 7000,
                 wastream_dir,
-                (str(_python_windowless(wastream_dir)), "-m", "wastream.main"),
+                (str(_python_windowless(wastream_dir, self.root)), "-m", "wastream.main"),
                 "http://127.0.0.1:7000/health",
                 "wastream.log",
                 optional=True,
@@ -212,7 +248,7 @@ class ServiceManager:
                 "DowFlow Extension",
                 8090,
                 extension_dir,
-                (str(_python_windowless(extension_dir)), "-m", "dowflow_extension"),
+                (str(_python_windowless(extension_dir, self.root)), "-m", "dowflow_extension"),
                 "http://127.0.0.1:8090/manifest.json",
                 "dowflow_extension.log",
                 optional=False,
@@ -226,7 +262,7 @@ class ServiceManager:
                 "DowFlow Keyless",
                 7010,
                 extension_dir,
-                (str(_python_windowless(extension_dir)), "-m", "keyless_core"),
+                (str(_python_windowless(extension_dir, self.root)), "-m", "keyless_core"),
                 "http://127.0.0.1:7010/health",
                 "keyless.log",
                 optional=True,
@@ -490,6 +526,17 @@ class ServiceManager:
             "docker-compose",
         }:
             raise RuntimeError(f"exécutable absent pour {spec.label}: {spec.command[0]}")
+        if "-m" in spec.command and _frozen():
+            try:
+                executable = Path(spec.command[0]).resolve()
+            except OSError:
+                executable = None
+            if executable == Path(sys.executable).resolve():
+                # Never run DowFlow.exe with "-m module": that starts another
+                # DowFlow window instead of a Python module.
+                raise RuntimeError(
+                    f"{spec.label} n'est pas disponible dans l'édition installée"
+                )
         self.log_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.log_dir / spec.log_name
         environment = os.environ.copy()
@@ -580,11 +627,56 @@ class ServiceManager:
             self._snapshot_at = time.monotonic()
             return copy.deepcopy(snapshot)
 
+    def _availability(self, name: str, spec: ServiceSpec) -> tuple[bool, str]:
+        """Whether this machine has what the service needs to start."""
+        if name == "mediafusion":
+            if docker_available():
+                return True, ""
+            return False, "Docker Desktop n'est pas installé"
+        if name == "keyless" and _frozen():
+            # Bundled in the executable and served in-process by the central
+            # server: it needs no checkout and no Python environment.
+            return True, ""
+        if not spec.cwd.is_dir():
+            return False, f"dossier absent : {spec.cwd}"
+        if name == "comet":
+            if not (spec.cwd / "comet" / "main.py").is_file():
+                return False, "code Comet absent"
+            python = (
+                spec.cwd / ".venv" / "Scripts" / "python.exe",
+                spec.cwd / ".venv" / "bin" / "python",
+            )
+            if not any(candidate.is_file() for candidate in python):
+                return False, "environnement Python absent (uv sync)"
+            return True, ""
+        if name == "keyless":
+            if not (spec.cwd / "keyless_core" / "__init__.py").is_file():
+                return False, "module keyless_core absent"
+            if not Path(spec.command[0]).is_file():
+                return False, "interpréteur Python absent"
+            return True, ""
+        if name == "wastream":
+            if not (spec.cwd / "wastream" / "main.py").is_file():
+                return False, "code WAStream absent"
+            if not Path(spec.command[0]).is_file():
+                return False, "interpréteur Python absent"
+            return True, ""
+        if name == "loostream":
+            if not (spec.cwd / "dist" / "index.js").is_file():
+                return False, "build LooStream absent"
+            if spec.command[0] == "node" and shutil.which("node") is None:
+                return False, "Node.js n'est pas installé"
+            return True, ""
+        if name == "dowflow_extension":
+            if not (spec.cwd / "dowflow_extension" / "__main__.py").is_file():
+                return False, "module DowFlow Extension absent"
+            return True, ""
+        return True, ""
+
     def _build_status(self) -> dict[str, Any]:
         specs = self.specs()
         state = self._state()
         services: dict[str, Any] = {}
-        docker_ok = docker_available()
         items = list(specs.items())
         if items:
             with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
@@ -600,6 +692,7 @@ class ServiceManager:
             owned_alive = bool(pid and self._pid_alive(pid))
             identity = self._identity(pid) if owned_alive else None
             verified = bool(owned_alive and self._identity_matches(entry, identity))
+            available, unavailable_reason = self._availability(name, spec)
             services[name] = {
                 "label": spec.label,
                 "port": spec.port,
@@ -612,7 +705,8 @@ class ServiceManager:
                 "health_url": spec.health_url,
                 "log": str(self.log_dir / spec.log_name),
                 "optional": spec.optional,
-                "available": docker_ok if name == "mediafusion" else True,
+                "available": available,
+                "unavailable_reason": unavailable_reason,
                 "metrics": self._metrics(pid) if verified else {"cpu_percent": None, "rss_mb": None},
             }
         orphans = [

@@ -5,7 +5,7 @@
   "commit_subject": "Localize playback errors (#1563)",
   "license": "GPL-2.0",
   "patch": "patches/0001-dowflow-web-fork.patch",
-  "patch_sha256": "319dbcb526465213a18ff0e9852b2e2735730acd22e7f44f121dd3f45aa9f542",
+  "patch_sha256": "6de28a810d64c6d9b11a6b126d0236c3471dd48a998b0f33210929a467b1ca95",
   "package_manager": "pnpm@11.8.0",
   "build_command": "pnpm build",
   "output": "build/"

@@ -209,6 +209,8 @@ button:hover { filter:brightness(1.08); }
 .muted { color:var(--muted); }
 .note { border-left:3px solid var(--accent); padding:10px 14px; margin-top:18px;
         background:#101a27; color:#c9d7e8; }
+.note.bad { border-left-color: var(--bad); background:#2a1a1c; color:#f4d7d7; }
+.note ul { margin:8px 0 0 18px; padding:0; }
 .ok { color:var(--ok); } .bad { color:var(--bad); }
 .footer { margin-top:34px; color:var(--muted); font-size:12px; }
 code { background:#0a0f16; border:1px solid var(--line); border-radius:6px;
@@ -228,6 +230,7 @@ th { color:var(--muted); font-weight:500; font-size:12px; }
   <button type="button" class="btn" id="close-config">Fermer</button>
 </div>
 $load_error_html
+$engine_notice_html
 
 <form id="config-form">
 <details class="card">
@@ -1563,6 +1566,73 @@ def _indexer_public_state(request: Request, indexer: TorznabIndexerConfig) -> di
     return data
 
 
+def _enabled_engine_entries(registry) -> list[tuple[str, str]]:
+    """Enabled and configured stream engines that have a service status."""
+    entries: list[tuple[str, str]] = []
+    for engine in registry:
+        engine_id = str(getattr(engine, "engine_id", "") or "")
+        if engine_id not in {"comet", "wastream", "loostream", "keyless"}:
+            continue
+        if not bool(getattr(engine, "enabled", False)):
+            continue
+        if not bool(getattr(engine, "configured", False)):
+            continue
+        entries.append((engine_id, str(getattr(engine, "label", engine_id))))
+    return entries
+
+
+def _engine_notices(registry, services: dict) -> list[str]:
+    """Explain, in user terms, which enabled engines cannot answer here."""
+    entries = _enabled_engine_entries(registry)
+    if not entries:
+        return []
+    unavailable: list[str] = []
+    stopped: list[str] = []
+    for engine_id, label in entries:
+        state = services.get(engine_id) or {}
+        if state.get("running"):
+            continue
+        if not state.get("available", True):
+            reason = str(
+                state.get("unavailable_reason") or "non installé dans cette édition"
+            )
+            if engine_id == "comet" and reason.startswith("dossier absent"):
+                unavailable.append(
+                    "Comet indisponible : non installé (dossier films/comet absent). "
+                    "Dans l'édition installée, ouvre Films : Comet s'installe "
+                    "automatiquement au premier lancement."
+                )
+            else:
+                unavailable.append(f"{label} indisponible : {reason}")
+        else:
+            stopped.append(label)
+    notices = list(unavailable)
+    if stopped:
+        notices.append(f"{', '.join(stopped)} : pas encore démarré")
+    return notices
+
+
+def _engine_notice_html(registry, services: dict) -> str:
+    notices = _engine_notices(registry, services)
+    if not notices:
+        return ""
+    entries = _enabled_engine_entries(registry)
+    any_running = any(
+        (services.get(engine_id) or {}).get("running") for engine_id, _label in entries
+    )
+    lead = (
+        "Certains moteurs de flux sont indisponibles ; les autres moteurs "
+        "continuent de fournir des flux."
+        if any_running
+        else "Aucun moteur de flux n'est disponible : l'addon ne peut pas lister de flux pour le moment."
+    )
+    details = "".join(f"<li>{html.escape(note)}</li>" for note in notices)
+    return (
+        '<div class="note bad" id="engine-notice" role="alert">'
+        f"<strong>{html.escape(lead)}</strong><ul>{details}</ul></div>"
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     config_path=None,
@@ -1578,8 +1648,10 @@ def create_app(
     )
     app.state.settings = settings
     app.state.config_path = config_path or settings.config_path
+    # No explicit root: ServiceManager uses the shared data folder in an
+    # installed build (where Comet and its .venv are downloaded) and the
+    # checkout in source mode.
     app.state.service_manager = ServiceManager(
-        Path(__file__).resolve().parent.parent,
         central_mode=bool(settings.base_path),
     )
     app.state.extension_config = configuration
@@ -2558,6 +2630,7 @@ def create_app(
             {
                 "engines": items,
                 "services": services,
+                "notices": _engine_notices(registry, services) if services else [],
                 "loostream_issues": loostream_url_issues(
                     loostream_url or configuration.engines.loostream.url
                 ),
@@ -2905,6 +2978,19 @@ def create_app(
                 "<div class='note bad'>Configuration non chargée : "
                 f"{html.escape(configuration.load_error)}</div>"
             )
+        engine_notice_html = ""
+        try:
+            snapshot = await asyncio.wait_for(
+                asyncio.to_thread(request.app.state.service_manager.status),
+                timeout=1.5,
+            )
+        except Exception:
+            snapshot = {}
+        engine_services = snapshot.get("services") or {}
+        if engine_services:
+            engine_notice_html = _engine_notice_html(
+                request.app.state.engines, engine_services
+            )
         audio_languages = tuple(preferences["preferred_audio_languages"])
         subtitle_languages = tuple(preferences["preferred_subtitles"])
         page = CONFIG_PAGE.safe_substitute(
@@ -2912,6 +2998,7 @@ def create_app(
             addon_name=html.escape(ADDON_NAME),
             stremio_addons_url=json.dumps(_stremio_addons_url(settings)),
             load_error_html=load_error_html,
+            engine_notice_html=engine_notice_html,
             direct_checked=_checked(delivery["direct_enabled"]),
             http_checked=_checked(delivery["http_enabled"]),
             hls_checked=_checked(delivery["hls_enabled"]),

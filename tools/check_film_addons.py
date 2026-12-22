@@ -23,8 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The addons DowFlow installs on the profile (src/common/dependencyAddons.js):
-# Stremio's three core addons and DowFlow Ultimate. Third-party addons are not
-# seeded by DowFlow any more.
+# Stremio's three core addons and DowFlow Ultimate. The other addons are only
+# offered in the Addons page directory, they are never forced into the profile.
 ADDONS = [
     ("Cinemeta", "https://v3-cinemeta.strem.io"),
     ("OpenSubtitles v3", "https://opensubtitles-v3.strem.io"),

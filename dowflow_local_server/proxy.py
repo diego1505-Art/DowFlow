@@ -308,6 +308,11 @@ class ProxyClient:
                 "Upstream stalled mid-stream after %.1fs; closing the reader",
                 self.timeout,
             )
+        except Exception as exc:
+            # A seek, a player abort or a restarted server closes the upstream
+            # socket in the middle of a segment.  The player reconnects on its
+            # own; one debug line instead of a full ASGI traceback.
+            LOGGER.debug("Upstream stream ended early: %s", exc)
         finally:
             if task is not None:
                 self._active_tasks.discard(task)

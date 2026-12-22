@@ -490,6 +490,18 @@
         const STREAMING_PREPARING = "Preparing torrent playback: downloading the Streaming Server's FFmpeg libraries once (";
         const STREAMING_SETUP_FAILED = "The Streaming Server's FFmpeg libraries could not be downloaded. "
             + "Check the Internet connection, then restart DowFlow.";
+        // Comet is the torrent engine behind DowFlow Ultimate.  An installed
+        // edition ships no checkout or Python environment: DowFlow installs it
+        // once into its data folder, and says so when that is not possible.
+        const COMET_INSTALLING = "Installing the torrent engine (Comet) once (";
+        const COMET_INSTALL_FAILED = "The torrent engine (Comet) could not be installed. ";
+        const COMET_STARTING = "Starting the torrent engine (Comet); torrent streams "
+            + "will be available in a few seconds.";
+        const COMET_STOPPED = "The torrent engine (Comet) is not running: torrent streams "
+            + "cannot be listed. Keyless streams and your local files still work. Restart DowFlow to retry.";
+        const COMET_UNAVAILABLE = "The torrent engine (Comet) is not installed: torrent streams "
+            + "cannot be listed. Keyless streams and your local files still work. "
+            + "Install the Comet checkout in films/comet (or set DOWFLOW_COMET_DIR), then restart DowFlow.";
         let streamingWarningDismissed = false;
 
         function showStreamingWarning(message, command) {
@@ -556,13 +568,50 @@
                     verifyStreamingServer(1500, retries);
                     return;
                 }
-                if (streaming.running) {
+                if (!streaming.running) {
+                    showStreamingWarning(STREAMING_STOPPED);
+                    if (retries > 0) {
+                        verifyStreamingServer(2500, retries - 1);
+                    }
+                    return;
+                }
+                // Streaming Server is up. Comet (the torrent engine) is next:
+                // an installed edition installs it automatically on first use,
+                // and without it the addon answers no torrent stream.
+                const comet = status.services && status.services.comet;
+                if (!comet) {
                     hideStreamingWarning();
                     return;
                 }
-                showStreamingWarning(STREAMING_STOPPED);
+                const cometInstall = comet.install || {};
+                if (cometInstall.error) {
+                    showStreamingWarning(COMET_INSTALL_FAILED + cometInstall.error);
+                    return;
+                }
+                if (cometInstall.installing) {
+                    showStreamingWarning(COMET_INSTALLING + (cometInstall.percent || 0)
+                        + "%). " + (cometInstall.stage || ""));
+                    verifyStreamingServer(1500, retries);
+                    return;
+                }
+                if (comet.running) {
+                    hideStreamingWarning();
+                    return;
+                }
+                if (!comet.available) {
+                    if (comet.auto_install && retries > 0) {
+                        showStreamingWarning(COMET_INSTALLING + "0%).");
+                        verifyStreamingServer(1500, retries - 1);
+                    } else {
+                        showStreamingWarning(COMET_UNAVAILABLE);
+                    }
+                    return;
+                }
                 if (retries > 0) {
+                    showStreamingWarning(COMET_STARTING);
                     verifyStreamingServer(2500, retries - 1);
+                } else {
+                    showStreamingWarning(COMET_STOPPED);
                 }
             }, delay);
         }
@@ -629,6 +678,13 @@
             const initialStreaming = STACK.services && STACK.services.streaming_server;
             if (initialStreaming && !initialStreaming.available) {
                 showStreamingWarning(STREAMING_INSTALLING + "0%).");
+            } else {
+                const initialComet = STACK.services && STACK.services.comet;
+                const cometInstall = initialComet && initialComet.install;
+                if (cometInstall && cometInstall.installing) {
+                    showStreamingWarning(COMET_INSTALLING + (cometInstall.percent || 0)
+                        + "%). " + (cometInstall.stage || ""));
+                }
             }
             // No loading screen: the frame stays black for the few seconds the
             // local Stremio server needs, then it is shown.

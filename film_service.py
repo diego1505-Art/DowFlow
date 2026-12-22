@@ -37,7 +37,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import console_progress
-from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS
+from config import BASE_DIR, IS_FROZEN, SOURCE_DIR, SUBPROCESS_CREATION_FLAGS, get_bin_folder
 from film_tooling import STREMIO_PATCH_STAMP
 from film_tooling import child_environment as _child_environment
 from film_tooling import pnpm_command as _pnpm_command
@@ -107,6 +107,11 @@ EXTENSION_ROOT = Path(__file__).resolve().parent
 # A Comet process that was left behind can still be starting, so it gets a
 # short grace period to answer before DowFlow looks at it more closely.
 COMET_RESTART_GRACE = 8.0
+# The Streaming Server is busier while a cold torrent opens or a track is
+# converted, and it can miss the short /settings probe.  It gets this long to
+# answer before DowFlow replaces it: killing it drops every open torrent and
+# HLS conversion, and the player starts the same download again in a loop.
+STREAMING_RESTART_GRACE = 8.0
 # Comet migrates its SQLite database on startup and answers nothing while it
 # does. Killing a process that young can leave the database half-migrated, so
 # only one that has been alive this long without answering is considered wedged.
@@ -133,8 +138,14 @@ STREAMING_TUNING = {
     # Stremio caps the torrent engine at ~2.5 MB/s, below the bitrate of many
     # high-quality sources. Raise the cap so a 1080p remux or a 4K source can
     # be read at real time; the cap still bounds the torrent, not the link.
+    # 8 MiB/s soft and 12 MiB/s hard feed a 10 Mbps HLS stream with room to
+    # probe, without making the server and the disk work flat out: a starved
+    # server stops answering its own /settings probe while a torrent opens.
     "btDownloadSpeedSoftLimit": 8_388_608,
-    "btDownloadSpeedHardLimit": 10_485_760,
+    "btDownloadSpeedHardLimit": 12_582_912,
+    # Slightly more peer connections than the default: a cold torrent finds
+    # its first fast seeders sooner, without a connection storm.
+    "btMaxConnections": 60,
 }
 
 # Torrent cache of the Streaming Server: entries unused for this long, and
@@ -223,11 +234,24 @@ def _packaged_stremio_bundle() -> bool:
 
 
 def comet_dir() -> Path | None:
-    """The Comet clone shipped inside DowFlow, which serves the catalogue."""
+    """The Comet clone shipped inside DowFlow, which serves the catalogue.
+
+    An installed edition keeps the copy it downloaded in the writable data
+    folder (``BASE_DIR/films/comet``); a source checkout has it in
+    ``SOURCE_DIR/films/comet``.
+    """
     override = _env_directory("DOWFLOW_COMET_DIR")
     if override is not None:
         return override
-    for candidate in (SOURCE_DIR / "films" / "comet", Path.home() / "Desktop" / "comet"):
+    seen: set[Path] = set()
+    for candidate in (
+        BASE_DIR / "films" / "comet",
+        SOURCE_DIR / "films" / "comet",
+        Path.home() / "Desktop" / "comet",
+    ):
+        if candidate in seen:
+            continue
+        seen.add(candidate)
         if (candidate / "comet" / "main.py").is_file():
             return candidate
     return None
@@ -1118,8 +1142,16 @@ def _queue_streaming_ffmpeg_repair(directory: Path) -> None:
 
 
 def _streaming_environment() -> dict[str, str]:
-    """Give the Streaming Server FFmpeg binaries it can actually load."""
+    """Give the Streaming Server FFmpeg binaries it can actually load.
+
+    The HTTPS endpoint (12470) and Casting/SSDP discovery are switched off:
+    DowFlow only uses the loopback HTTP server, and both features made Windows
+    Firewall ask whether "Stremio service" may accept connections from public
+    and private networks.
+    """
     environment = os.environ.copy()
+    environment["NO_HTTPS_SERVER"] = "1"
+    environment["CASTING_DISABLED"] = "1"
     folder = stremio_desktop_dir()
     if folder is None and _streaming_ffmpeg_complete(_streaming_ffmpeg_folder()):
         folder = _streaming_ffmpeg_folder()
@@ -1293,6 +1325,66 @@ def _prune_streaming_cache() -> None:
         log.info("[film] Streaming cache pruned: %d MB freed", freed // (1024 * 1024))
 
 
+# The Stremio service listens on every interface by default (HTTP 11470 and
+# HTTPS 12470) and advertises itself for Casting.  Windows Firewall therefore
+# shows an "allow access" popup for stremio-runtime.exe on the first launch.
+# DowFlow only talks to the server over loopback, so server.js is patched once
+# to bind 127.0.0.1; HTTPS and Casting are also disabled through the
+# environment when it starts.
+_STREAMING_LOOPBACK_PATCHES = (
+    (
+        'port = 11470;\n        server.listen(port), server.on("error"',
+        'port = 11470;\n        server.listen(port, "127.0.0.1"), server.on("error"',
+    ),
+    (
+        "(console.warn(err), server.listen(port))",
+        '(console.warn(err), server.listen(port, "127.0.0.1"))',
+    ),
+    (
+        ".listen(12470),",
+        '.listen(12470, "127.0.0.1"),',
+    ),
+    (
+        "server.listen(port, (() => {",
+        'server.listen(port, "127.0.0.1", (() => {',
+    ),
+    # Casting opens SSDP/UPnP discovery sockets on every interface: off.
+    (
+        '!process.env.CASTING_DISABLED && "android" !== process.platform',
+        '!1 && "android" !== process.platform',
+    ),
+)
+
+
+def _patch_streaming_server_loopback(directory: Path) -> bool:
+    """Make the Streaming Server HTTP listeners bind to 127.0.0.1 only.
+
+    Returns True when the server.js in ``directory`` is loopback-only after
+    the call.  An unexpected server.js is left untouched and only logs a
+    warning: playback works without the patch, it only brings the firewall
+    prompt back.
+    """
+    path = directory / "server.js"
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as error:
+        log.warning("[film] Streaming Server server.js could not be read: %s", error)
+        return False
+    updated = source
+    for old, new in _STREAMING_LOOPBACK_PATCHES:
+        updated = updated.replace(old, new)
+    if updated != source:
+        try:
+            temporary = path.with_name(path.name + ".dowflow-tmp")
+            temporary.write_text(updated, encoding="utf-8")
+            os.replace(temporary, path)
+        except OSError as error:
+            log.warning("[film] Streaming Server loopback patch failed: %s", error)
+            return False
+        log.info("[film] Streaming Server bound to 127.0.0.1 (Windows Firewall prompt avoided)")
+    return 'server.listen(port, "127.0.0.1")' in updated
+
+
 def _start_streaming_server(running: bool | None = None) -> str | None:
     # The stack, the status route and the FFmpeg repair thread can all ask for
     # the server at once: probe and spawn as one step.
@@ -1306,6 +1398,7 @@ def _start_streaming_server_locked(running: bool | None = None) -> str | None:
     # binaries up on its next probe or conversion, without a restart.
     if directory is not None:
         _prepare_streaming_ffmpeg(directory)
+        _patch_streaming_server_loopback(directory)
         _queue_streaming_ffmpeg_repair(directory)
     if running is None:
         running = responds(STREAMING_SERVER_SETTINGS)
@@ -1319,13 +1412,34 @@ def _start_streaming_server_locked(running: bool | None = None) -> str | None:
             "The Stremio Streaming Server is being installed; "
             "torrents will play when it is ready."
         )
-    # Safe here and only here: the server is down, so no engine is writing the
+    # One missed probe does not make the server stuck: a busy server (cold
+    # torrent, HLS conversion, many range requests) can miss a two second
+    # /settings answer.  Give a live process a grace period to answer before
+    # calling it stuck and replacing it.
+    tracked = _PROCESSES.get("streaming-server")
+    existing: list[int] = []
+    alive = tracked is not None and tracked.poll() is None
+    if not alive:
+        existing = _streaming_processes(directory)
+        alive = bool(existing)
+    if alive and _wait_for_manifest(
+        STREAMING_SERVER_SETTINGS, STREAMING_RESTART_GRACE
+    ):
+        return None
+    # Safe here and only here: no server answers, so no engine is writing the
     # files that are about to be dropped.
     _prune_streaming_cache()
     # A stuck instance holds the service lock and would make ours exit at once.
-    for pid in _streaming_processes(directory):
+    stuck = list(existing)
+    if tracked is not None and tracked.poll() is None and tracked.pid not in stuck:
+        stuck.append(tracked.pid)
+    for pid in stuck:
         if _terminate(pid):
             log.info("[film] Stopped a stuck Streaming Server (pid %d)", pid)
+    if stuck:
+        # Let Windows release the service lock and the HTTP port before the
+        # replacement process binds them.
+        time.sleep(0.5)
     try:
         # --skip-updater: an automatic update would replace the pinned build
         # the rest of DowFlow is tested against.
@@ -1341,7 +1455,7 @@ def _start_streaming_server_locked(running: bool | None = None) -> str | None:
     return None
 
 
-def _apply_streaming_tuning(timeout: float = 30.0) -> None:
+def _apply_streaming_tuning(timeout: float = 60.0) -> None:
     """Raise the track concurrency of an already running Streaming Server.
 
     Best effort and silent: an old server that does not know the setting simply
@@ -1356,11 +1470,19 @@ def _apply_streaming_tuning(timeout: float = 30.0) -> None:
             values = payload.get("values") if isinstance(payload, dict) else None
             if not isinstance(values, dict):
                 return
+            # Exact values: a cap raised by an older DowFlow build is put
+            # back too, so the server keeps the load its settings describe.
             wanted = {
                 name: value
                 for name, value in STREAMING_TUNING.items()
-                if not isinstance(values.get(name), (int, float)) or values[name] < value
+                if values.get(name) != value
             }
+            # A previous tuning raised the encoder threads to every core; on
+            # small machines that starved the server itself. Put the default
+            # back when a stored profile still carries the higher value.
+            horsepower = values.get("transcodeHorsepower")
+            if isinstance(horsepower, (int, float)) and horsepower > 0.75:
+                wanted["transcodeHorsepower"] = 0.75
             if not wanted:
                 return
             request = urllib.request.Request(
@@ -1624,6 +1746,275 @@ def _enable_default_comet_scrapers(path: Path) -> bool:
     return True
 
 
+# ── Comet for the installed edition ─────────────────────────────────────────
+# An installed build ships neither the Comet checkout nor its Python
+# environment.  The first Films launch downloads the Comet sources and builds
+# its private .venv with uv into the writable data folder, so the same torrent
+# engine runs as in a source checkout.  Progress is exposed to the Films page
+# and to the addon status.
+COMET_ARCHIVE_URL = "https://codeload.github.com/g0ldyy/comet/zip/refs/heads/main"
+COMET_INSTALL_TIMEOUT = 1200.0
+_COMET_INSTALL_LOCK = threading.Lock()
+_COMET_INSTALL_RUN_LOCK = threading.Lock()
+_COMET_INSTALL = {"active": False, "percent": 0, "stage": "", "error": ""}
+
+
+def comet_install_dir() -> Path:
+    """Folder where an installed edition keeps its Comet runtime."""
+    return BASE_DIR / "films" / "comet"
+
+
+def comet_install_status() -> dict:
+    with _COMET_INSTALL_LOCK:
+        active = bool(_COMET_INSTALL["active"])
+        percent = int(_COMET_INSTALL["percent"])
+        stage = str(_COMET_INSTALL["stage"] or "")
+        error = str(_COMET_INSTALL["error"] or "")
+    return {
+        "installing": active,
+        "percent": max(0, min(100, percent)),
+        "stage": stage,
+        "error": error,
+    }
+
+
+def _set_comet_install(*, active=None, percent=None, stage=None, error=None) -> None:
+    with _COMET_INSTALL_LOCK:
+        if active is not None:
+            _COMET_INSTALL["active"] = bool(active)
+        if percent is not None:
+            _COMET_INSTALL["percent"] = max(0, min(100, int(percent)))
+        if stage is not None:
+            _COMET_INSTALL["stage"] = str(stage)
+        if error is not None:
+            _COMET_INSTALL["error"] = str(error)
+
+
+def _comet_python(directory: Path | None) -> Path | None:
+    """Python interpreter of Comet's private environment, when it exists."""
+    if directory is None:
+        return None
+    for candidate in (
+        directory / ".venv" / "Scripts" / "python.exe",
+        directory / ".venv" / "bin" / "python",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _download_comet_archive(archive: Path) -> str | None:
+    request = urllib.request.Request(
+        COMET_ARCHIVE_URL, headers={"User-Agent": "DowFlow/1.0"}
+    )
+    received = 0
+    try:
+        with urllib.request.urlopen(request, timeout=60.0) as response, archive.open(
+            "wb"
+        ) as handle:
+            header = response.headers.get("Content-Length")
+            total = int(header) if header and str(header).isdigit() else 0
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                handle.write(block)
+                received += len(block)
+                if total > 0:
+                    _set_comet_install(percent=5 + int(received * 30 / total))
+    except (
+        urllib.error.URLError,
+        OSError,
+        ValueError,
+        http.client.HTTPException,
+    ) as error:
+        log.warning("[film] Comet could not be downloaded: %s", error)
+        return str(error) or "download failed"
+    return None
+
+
+def _extract_comet_archive(archive: Path, target: Path) -> str | None:
+    """Extract the GitHub archive so that ``target/comet/main.py`` exists."""
+    staging = target.with_name(target.name + ".extract")
+    partial = target.with_name(target.name + ".part")
+    try:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        with zipfile.ZipFile(archive) as bundle:
+            base = staging.resolve()
+            for member in bundle.infolist():
+                resolved = (staging / member.filename).resolve()
+                if resolved != base and base not in resolved.parents:
+                    return f"unsafe path in the archive: {member.filename}"
+            damaged = bundle.testzip()
+            if damaged is not None:
+                return f"damaged archive member: {damaged}"
+            bundle.extractall(staging)
+        roots = [staging, *(path for path in staging.iterdir() if path.is_dir())]
+        source = next(
+            (root for root in roots if (root / "comet" / "main.py").is_file()),
+            None,
+        )
+        if source is None:
+            return "the archive did not contain comet/main.py"
+        if partial.exists():
+            shutil.rmtree(partial, ignore_errors=True)
+        shutil.move(str(source), str(partial))
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        partial.replace(target)
+        return None
+    except (OSError, zipfile.BadZipFile, ValueError) as error:
+        shutil.rmtree(partial, ignore_errors=True)
+        return str(error) or "extraction failed"
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def _ensure_uv_binary() -> tuple[Path | None, str | None]:
+    """Find uv, or download its official archive into DowFlow's tools folder."""
+    found = shutil.which("uv")
+    if found:
+        return Path(found), None
+    candidates = (
+        get_bin_folder() / "uv" / "uv.exe",
+        get_bin_folder() / "uv.exe",
+        BASE_DIR / "bin" / "uv" / "uv.exe",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate, None
+    _set_comet_install(stage="Installing the Python installer (uv)", percent=35)
+    try:
+        from system_dependencies import _install_archive, _uv_archive
+
+        url, checksum = _uv_archive()
+        destination = get_bin_folder() / "uv"
+        _install_archive(url, checksum, destination, "uv.exe", "uv")
+    except Exception as error:
+        log.warning("[film] uv could not be installed: %s", error)
+        return None, f"uv could not be installed: {error}"
+    binary = destination / "uv.exe"
+    if not binary.is_file():
+        return None, "uv could not be installed: uv.exe is missing"
+    return binary, None
+
+
+def _sync_comet_environment(uv: Path, directory: Path) -> str | None:
+    """Create Comet's private .venv with uv; None on success."""
+    _set_comet_install(stage="Installing Comet dependencies", percent=40)
+    try:
+        result = subprocess.run(
+            [str(uv), "sync", "--python", "3.13"],
+            cwd=str(directory),
+            check=False,
+            timeout=COMET_INSTALL_TIMEOUT,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=_child_environment(),
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"Comet dependencies could not be installed: {error}"
+    if result.returncode != 0:
+        return f"Comet dependencies could not be installed: {_failure_detail(result)}"
+    _set_comet_install(percent=95)
+    return None
+
+
+def install_comet_runtime(progress=None) -> str | None:
+    """Download Comet and build its private Python environment once.
+
+    Returns None when Comet is ready, otherwise a short error message.
+    ``progress`` is accepted for symmetry with ``install_streaming_server``;
+    progress is published through ``comet_install_status()``.
+    """
+    del progress
+    with _COMET_INSTALL_RUN_LOCK:
+        try:
+            directory = comet_dir()
+            target = directory or comet_install_dir()
+            if not (target / "comet" / "main.py").is_file():
+                if IS_FROZEN:
+                    target = comet_install_dir()
+                _set_comet_install(stage="Downloading Comet", percent=5)
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as error:
+                    return str(error) or "folder could not be created"
+                with tempfile.TemporaryDirectory(prefix="dowflow-comet-") as temporary:
+                    archive = Path(temporary) / "comet.zip"
+                    error = _download_comet_archive(archive)
+                    if error is None:
+                        _set_comet_install(stage="Extracting Comet", percent=38)
+                        error = _extract_comet_archive(archive, target)
+                if error is not None:
+                    return error
+                _set_comet_install(percent=45)
+                log.info("[film] Comet sources installed in %s", target)
+            env_path = target / ".env"
+            if not env_path.is_file() and (target / ".env-sample").is_file():
+                shutil.copyfile(target / ".env-sample", env_path)
+            if env_path.is_file():
+                _repair_comet_env(env_path)
+                _enable_default_comet_scrapers(env_path)
+            python = _comet_python(target)
+            if python is None:
+                uv, error = _ensure_uv_binary()
+                if error is not None or uv is None:
+                    return error or "uv could not be installed"
+                error = _sync_comet_environment(uv, target)
+                if error is not None:
+                    return error
+                python = _comet_python(target)
+                if python is None:
+                    return "Comet dependencies could not be installed: .venv is missing"
+            _set_comet_install(stage="Ready", percent=100)
+            return None
+        except Exception as exc:
+            log.error("[film] Comet install failed: %s", exc, exc_info=True)
+            return str(exc) or "installation failed"
+
+
+def _install_comet_worker() -> None:
+    error: str | None
+    try:
+        error = install_comet_runtime()
+    except Exception as exc:  # never leave the Movies page waiting for ever
+        log.error("[film] Comet install failed: %s", exc, exc_info=True)
+        error = str(exc) or "installation failed"
+    if error:
+        _set_comet_install(active=False, error=error)
+        return
+    _set_comet_install(active=False, error="")
+    try:
+        start_error = _start_comet(running=False)
+        if start_error:
+            log.warning("[film] Comet could not start after install: %s", start_error)
+    except Exception as exc:
+        log.error("[film] Comet could not start after install: %s", exc, exc_info=True)
+
+
+def _queue_comet_install() -> None:
+    """Download Comet and build its environment in the background, once."""
+    directory = comet_dir()
+    if directory is not None and _comet_python(directory) is not None:
+        return
+    with _COMET_INSTALL_LOCK:
+        if _COMET_INSTALL["active"]:
+            return
+        _COMET_INSTALL.update(
+            active=True, percent=0, stage="Waiting to install Comet", error=""
+        )
+    threading.Thread(
+        target=_install_comet_worker,
+        name="dowflow-comet-install",
+        daemon=True,
+    ).start()
+
+
 def _start_comet(running: bool | None = None) -> str | None:
     # The stack, the status route and the Stremio mount can all ask for Comet
     # at once: the probe and the spawn must be one step, or two writers open
@@ -1638,8 +2029,18 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
     if running:
         return None
     directory = comet_dir()
-    if directory is None:
-        return "Comet folder not found. Set DOWFLOW_COMET_DIR to its checkout."
+    python = _comet_python(directory)
+    if directory is None or (IS_FROZEN and python is None):
+        if IS_FROZEN:
+            # Installed editions ship no checkout or .venv: install Comet once
+            # into the writable data folder, then start it.
+            _queue_comet_install()
+            return (
+                "Comet is being installed in the background; "
+                "torrent streams will work when it is ready."
+            )
+        if directory is None:
+            return "Comet folder not found. Set DOWFLOW_COMET_DIR to its checkout."
     # Two DowFlow windows starting at once both missed the manifest above; the
     # loser would only prime a second writer on the same SQLite file. A process
     # that never answers is a different story: it would keep the port and the
@@ -1682,10 +2083,7 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
             log.info("[film] Stopped the stuck Comet (pid %d)", pid)
         # Give Windows a moment to release the port before the new process binds it.
         time.sleep(0.5)
-    python = directory / ".venv" / "Scripts" / "python.exe"
-    if not python.is_file():
-        python = directory / ".venv" / "bin" / "python"
-    if not python.is_file():
+    if python is None:
         return "Comet has no Python environment yet. Run `uv sync` inside the Comet folder."
     _repair_comet_env(directory / ".env")
     _enable_default_comet_scrapers(directory / ".env")
@@ -2172,6 +2570,10 @@ def status() -> dict:
     ready = streaming_running and comet_running and stremio_available
     if not central:
         ready = ready and extension_running and stremio_running
+    comet_directory = comet_dir()
+    comet_available = bool(
+        comet_directory is not None and _comet_python(comet_directory) is not None
+    )
     return {
         "ready": ready,
         "url": _stremio_public_url(),
@@ -2188,7 +2590,9 @@ def status() -> dict:
             "comet": {
                 "label": "Comet (torrent engine)",
                 "running": comet_running,
-                "available": comet_dir() is not None,
+                "available": comet_available,
+                "install": comet_install_status(),
+                "auto_install": bool(IS_FROZEN),
             },
             "dowflow_extension": {
                 "label": "DowFlow Extension (Stremio addon)",

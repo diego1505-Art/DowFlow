@@ -234,8 +234,10 @@ def _configure() -> None:
         file_handler.suffix = "%Y%m%d"  # → dowflow.log.20260908
         root.addHandler(file_handler)
 
-        # Reduce noise from third-party libraries.
-        for noisy in ("urllib3", "requests", "playwright", "flask"):
+        # Reduce noise from third-party libraries. httpx runs inside the local
+        # proxy: the player's range, HLS and subtitle requests each wrote an
+        # INFO line, which filled the console during playback.
+        for noisy in ("urllib3", "requests", "playwright", "flask", "httpx", "httpcore"):
             logging.getLogger(noisy).setLevel(logging.WARNING)
         logging.getLogger("werkzeug").setLevel(logging.INFO)
         logging.getLogger("yt_dlp").setLevel(logging.INFO)

@@ -243,6 +243,138 @@ def test_registry_restarts_the_addon_in_process() -> None:
     assert result["started"] == ["dowflow_extension"]
 
 
+def test_the_installed_edition_serves_keyless_in_process(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import asyncio
+    import threading
+
+    import keyless_core.http
+    import keyless_core.meta
+    import keyless_core.service
+
+    class FakeServer:
+        def __init__(self) -> None:
+            self.started = threading.Event()
+            self.stop_event = threading.Event()
+            self.closed = False
+
+        def serve_forever(self) -> None:
+            self.started.set()
+            self.stop_event.wait(5.0)
+
+        def shutdown(self) -> None:
+            self.stop_event.set()
+
+        def server_close(self) -> None:
+            self.closed = True
+
+    servers: list[FakeServer] = []
+
+    def fake_make_server(core, settings):
+        server = FakeServer()
+        servers.append(server)
+        return server
+
+    class FakeCore:
+        def __init__(self, settings, *, resolver=None) -> None:
+            self.settings = settings
+            self.resolver = resolver
+
+        def warm_up(self) -> None:
+            return None
+
+    class FakeManager:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, list[str]]] = []
+
+        def specs(self) -> dict:
+            return {"keyless": object()}
+
+        def status(self) -> dict:
+            return {
+                "services": {
+                    "keyless": {
+                        "label": "DowFlow Keyless",
+                        "running": False,
+                        "available": False,
+                        "unavailable_reason": "dossier absent",
+                    }
+                }
+            }
+
+        def start(self, names):
+            self.calls.append(("start", list(names)))
+            return {"started": list(names), "errors": []}
+
+        def stop(self, names):
+            self.calls.append(("stop", list(names)))
+            return {"stopped": list(names), "errors": []}
+
+    monkeypatch.setattr(keyless_core.http, "make_server", fake_make_server)
+    monkeypatch.setattr(keyless_core.service, "KeylessCore", FakeCore)
+    monkeypatch.setattr(
+        keyless_core.meta, "CinemetaResolver", lambda timeout=6.0: object()
+    )
+    monkeypatch.setattr(
+        ServiceRegistry, "_keyless_in_process", staticmethod(lambda: True)
+    )
+
+    manager = FakeManager()
+    registry = ServiceRegistry(root=tmp_path, manager=manager)
+    monkeypatch.setattr(registry, "_film_status", lambda: {"services": {}})
+
+    async def scenario():
+        started = await registry.control("keyless", "start")
+        snapshot = await registry.status()
+        stopped = await registry.control("keyless", "stop")
+        return started, snapshot, stopped
+
+    started, snapshot, stopped = asyncio.run(scenario())
+
+    assert started == {"started": ["keyless"], "in_process": True}
+    assert manager.calls == []
+    assert len(servers) == 1
+    assert servers[0].started.wait(2.0)
+    keyless = snapshot["services"]["keyless"]
+    assert keyless["running"] is True
+    assert keyless["in_process"] is True
+    assert keyless["available"] is True
+    assert keyless["unavailable_reason"] == ""
+    assert stopped == {"stopped": ["keyless"], "in_process": True}
+    assert servers[0].closed is True
+    assert registry._keyless_process.running() is False
+
+
+def test_the_installed_edition_keeps_engines_in_the_data_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import config as config_module
+    from dowflow_extension import service_manager
+    from dowflow_local_server import services as local_services
+
+    monkeypatch.setattr(config_module, "IS_FROZEN", True)
+    monkeypatch.setattr(config_module, "BASE_DIR", tmp_path)
+
+    manager = service_manager.ServiceManager(central_mode=True)
+    assert manager.root == tmp_path.resolve()
+    specs = manager.specs()
+    assert specs["comet"].cwd == tmp_path.resolve() / "films" / "comet"
+    # A frozen DowFlow.exe must never be used as a Python interpreter.
+    python = service_manager._python_in(specs["comet"].cwd, manager.root)
+    assert python != Path(service_manager.sys.executable)
+    registry = local_services.ServiceRegistry(manager=manager)
+    assert registry.root == tmp_path.resolve()
+
+
+def test_engine_availability_explains_missing_checkouts(tmp_path: Path) -> None:
+    manager = ServiceManager(root=tmp_path)
+    services = manager.status(fresh=True)["services"]
+    assert services["comet"]["available"] is False
+    assert "dossier absent" in services["comet"]["unavailable_reason"]
+    assert services["loostream"]["available"] is False
+
+
 def test_engine_autostart_selects_enabled_and_configured_engines() -> None:
     from types import SimpleNamespace
 

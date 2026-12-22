@@ -306,6 +306,9 @@ def build() -> None:
         code = run([*manager, "install", "--frozen-lockfile"], FORK_DIR, log=log).returncode
         if code != 0:
             raise SystemExit(_failure_message("pnpm install", code, log_path))
+        # A dependency patch (e.g. @stremio/stremio-video) can stay unseen in
+        # webpack's filesystem cache after pnpm applies it; start clean.
+        shutil.rmtree(FORK_DIR / "node_modules" / ".cache" / "webpack", ignore_errors=True)
         print("Building the web application ...")
         code = run([*manager, "run", "build"], FORK_DIR, log=log).returncode
         if code != 0:

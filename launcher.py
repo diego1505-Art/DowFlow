@@ -81,6 +81,16 @@ PRESERVED_NAMES = frozenset(
         UPDATE_MARKER,
     )
 )
+# Generated folders below the top level that a ZIP update must keep. Only the
+# top-level names were preserved, so every ZIP update deleted the Music
+# install and build (desktop/liner) and the next start reinstalled all the
+# Music dependencies from scratch.
+PRESERVED_PATHS = (
+    "desktop/liner/node_modules/",
+    "desktop/liner/dist/",
+    "desktop/liner/dist-electron/",
+    "desktop/liner/release-build/",
+)
 
 _LOG_ENTRY_RE = re.compile(
     r"^(?P<time>\d{2}:\d{2}:\d{2})\s*\|\s*(?P<level>[A-Z]+)\s*\|\s*"
@@ -319,8 +329,9 @@ def _safe_extract(bundle: zipfile.ZipFile, destination: Path) -> None:
 
 
 def _is_preserved(relative: str) -> bool:
-    top = relative.split("/")[0].casefold()
-    if top in PRESERVED_NAMES:
+    lowered = relative.casefold()
+    top = lowered.split("/")[0]
+    if top in PRESERVED_NAMES or lowered.startswith(PRESERVED_PATHS):
         return True
     # Backups written by the addon installer: film-library.json.dowflow-backup-*
     return top.startswith("film-library.json.dowflow-backup-")
@@ -1795,7 +1806,7 @@ def _prepare_music_sources(root: Path) -> None:
         _liner_toolchain(root, liner)
 
 
-MUSIC_SETUP_PROMPT = "Set up DowFlow Music now (dependencies and build)? [O/n] "
+MUSIC_SETUP_PROMPT = "Set up DowFlow Music now (dependencies and build)? [y/N] "
 
 
 def music_sources_ready(root: Path) -> bool:

@@ -300,15 +300,26 @@ def test_zip_update_keeps_user_data_and_local_installs(tmp_path) -> None:
     destination = tmp_path / "project"
     (archive / "app.py").parent.mkdir(parents=True)
     (archive / "app.py").write_text("new", encoding="utf-8")
+    (archive / "desktop/liner/src/app.ts").parent.mkdir(parents=True)
+    (archive / "desktop/liner/src/app.ts").write_text("new", encoding="utf-8")
     destination.mkdir(parents=True)
     (destination / "app.py").write_text("old", encoding="utf-8")
     (destination / "removed.py").write_text("old", encoding="utf-8")
+    (destination / "desktop/liner/src/app.ts").parent.mkdir(parents=True)
+    (destination / "desktop/liner/src/app.ts").write_text("old", encoding="utf-8")
+    (destination / "desktop/liner/src/stale.ts").write_text("old", encoding="utf-8")
     keep = (
         "films/stremio-web/package.json",
         "data/dowflow-extension.json",
         "film-library.json",
         "dowflow-sources.db",
         "webview-data/Cookies",
+        # Music dependencies and build: a ZIP update must not delete them, or
+        # the next start reinstalls everything from scratch.
+        "desktop/liner/node_modules/electron/dist/electron.exe",
+        "desktop/liner/dist/index.html",
+        "desktop/liner/dist-electron/main.js",
+        "desktop/liner/release-build/win-unpacked/dowflow-music.exe",
     )
     for relative in keep:
         path = destination / relative
@@ -318,7 +329,9 @@ def test_zip_update_keeps_user_data_and_local_installs(tmp_path) -> None:
     launcher._copy_project_files(archive, destination)
 
     assert (destination / "app.py").read_text(encoding="utf-8") == "new"
+    assert (destination / "desktop/liner/src/app.ts").read_text(encoding="utf-8") == "new"
     assert not (destination / "removed.py").exists()
+    assert not (destination / "desktop/liner/src/stale.ts").exists()
     for relative in keep:
         assert (destination / relative).read_text(encoding="utf-8") == "keep"
 

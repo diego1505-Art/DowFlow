@@ -310,6 +310,9 @@ def test_zip_update_keeps_user_data_and_local_installs(tmp_path) -> None:
     (destination / "desktop/liner/src/stale.ts").write_text("old", encoding="utf-8")
     keep = (
         "films/stremio-web/package.json",
+        # FFmpeg libraries of the Streaming Server: deleting them forces a new
+        # download and a server restart on every ZIP update.
+        "stremio-ffmpeg/avcodec-58.dll",
         "data/dowflow-extension.json",
         "film-library.json",
         "dowflow-sources.db",

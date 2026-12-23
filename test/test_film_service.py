@@ -242,6 +242,60 @@ class CometGuardTests(unittest.TestCase):
         processes.assert_not_called()
         spawn.assert_not_called()
 
+    def test_a_tracked_comet_is_waited_for_when_the_process_scan_misses_it(self) -> None:
+        """A failed process scan must not start a second Comet on the same port."""
+        with tempfile.TemporaryDirectory() as folder:
+            directory = self._comet_dir(folder)
+            tracked = mock.Mock(pid=4242)
+            tracked.poll.return_value = None
+            answered = iter([False, False])
+            with (
+                mock.patch.object(film_service, "_PROCESSES", {"comet": tracked}),
+                mock.patch.object(
+                    film_service,
+                    "responds",
+                    side_effect=lambda _url: next(answered, False),
+                ),
+                mock.patch.object(film_service, "comet_dir", return_value=directory),
+                mock.patch.object(film_service, "_comet_processes", return_value=[]),
+                mock.patch.object(film_service, "_process_age", return_value=60.0),
+                mock.patch.object(film_service, "_spawn") as spawn,
+                mock.patch.object(film_service, "COMET_RESTART_GRACE", 0.0),
+            ):
+                error = film_service._start_comet()
+
+        self.assertIsNone(error)
+        spawn.assert_not_called()
+
+    def test_a_comet_that_stops_at_startup_reports_its_log(self) -> None:
+        """Port taken or broken database: show Comet's own error, not silence."""
+        with tempfile.TemporaryDirectory() as folder:
+            directory = self._comet_dir(folder)
+            directory.joinpath(".env").write_text("", encoding="utf-8")
+            log_path = Path(folder) / "logs" / "film-comet.log"
+            log_path.parent.mkdir()
+            log_path.write_text("", encoding="utf-8")
+            process = mock.Mock(spec=subprocess.Popen)
+            process.wait.return_value = 1
+
+            def fake_spawn(*_args, **_kwargs):
+                with log_path.open("a", encoding="utf-8") as handle:
+                    handle.write("=== launch\nerror: address already in use\n")
+                return process
+
+            with (
+                mock.patch.object(film_service, "BASE_DIR", Path(folder)),
+                mock.patch.object(film_service, "_PROCESSES", {}),
+                mock.patch.object(film_service, "comet_dir", return_value=directory),
+                mock.patch.object(film_service, "_comet_processes", return_value=[]),
+                mock.patch.object(film_service, "responds", return_value=False),
+                mock.patch.object(film_service, "_spawn", side_effect=fake_spawn),
+            ):
+                error = film_service._start_comet()
+
+        self.assertIn("Comet stopped at startup", error or "")
+        self.assertIn("address already in use", error or "")
+
 
 class CometEnvTests(unittest.TestCase):
     """Comet must start with the .env DowFlow copies from .env-sample."""

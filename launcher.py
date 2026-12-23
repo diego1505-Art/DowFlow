@@ -73,6 +73,10 @@ PRESERVED_NAMES = frozenset(
         "film-ui.json",
         "data",
         "films",
+        # Streaming Server FFmpeg libraries downloaded once into the project:
+        # a ZIP update deleted them, so the next launch downloaded them again
+        # and restarted the Streaming Server.
+        "stremio-ffmpeg",
         "webview-data",
         "music-profile",
         "browser_profile",

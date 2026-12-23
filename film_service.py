@@ -904,7 +904,9 @@ def stop_services(timeout: float | None = None) -> list[str]:
     return list(dict.fromkeys(stopped))
 
 
-def _spawn(name: str, command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+def _spawn(
+    name: str, command: list[str], cwd: Path, env: dict[str, str] | None = None
+) -> subprocess.Popen:
     log_dir = BASE_DIR / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"film-{name}.log"
@@ -930,6 +932,25 @@ def _spawn(name: str, command: list[str], cwd: Path, env: dict[str, str] | None 
         identity=identity,
     )
     log.info("[film] Started %s (pid %d), log: %s", name, process.pid, log_path)
+    return process
+
+
+def _comet_log_tail(offset: int = 0) -> str:
+    """Last meaningful line of Comet's log, after ``offset`` when given."""
+    path = BASE_DIR / "logs" / "film-comet.log"
+    try:
+        with path.open("rb") as handle:
+            if offset:
+                handle.seek(offset)
+            data = handle.read()
+    except OSError:
+        return ""
+    lines = [
+        line.strip()
+        for line in data.decode("utf-8", errors="replace").splitlines()
+        if line.strip() and not line.lstrip().startswith("===")
+    ]
+    return lines[-1][:300] if lines else ""
 
 
 # The Stremio Service WinGet package is a zip with ffmpeg.exe/ffprobe.exe but
@@ -1514,17 +1535,31 @@ def _wait_for_manifest(url: str, timeout: float, delay: float = 0.5) -> bool:
 
 
 def _comet_processes(directory: Path) -> list[int]:
-    """Comet processes started from this checkout (Windows only).
+    """Comet processes of this machine (Windows only).
 
     Two Comet instances share one SQLite database and lock each other, which
     shows up as multi-second stream requests. A second instance can only fail
     to bind the port, so it is never worth spawning.
+
+    On Windows the ``python.exe`` of a virtual environment is a redirector:
+    it starts the base interpreter as a child process whose command line no
+    longer contains the venv path. Matching only the checkout path therefore
+    missed the real Comet process, and an orphaned child left behind by a
+    killed redirector kept port 8000 and made every new Comet exit. The child
+    is now found through its parent, and any Comet process that owns the
+    engine's port is included too.
     """
     if os.name != "nt":
         return []
     script = (
-        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" "
-        "| Select-Object ProcessId,CommandLine | ConvertTo-Csv -NoTypeInformation"
+        "Get-CimInstance Win32_Process "
+        "-Filter \"Name='python.exe' or Name='pythonw.exe'\" "
+        "| Select-Object ProcessId,ParentProcessId,CommandLine "
+        "| ConvertTo-Csv -NoTypeInformation; "
+        "'---PORT---'; "
+        "Get-NetTCPConnection -LocalPort 8000 -State Listen "
+        "-ErrorAction SilentlyContinue "
+        "| Select-Object -ExpandProperty OwningProcess -Unique"
     )
     try:
         result = subprocess.run(
@@ -1541,18 +1576,40 @@ def _comet_processes(directory: Path) -> list[int]:
     except (OSError, subprocess.SubprocessError):
         return []
     marker = str(directory).casefold()
-    pids: list[int] = []
-    for line in (result.stdout or "").splitlines()[1:]:
-        cells = [cell.strip().strip('"') for cell in line.split('","')]
-        if len(cells) < 2 or "-m comet.main" not in cells[1].casefold():
+    rows: list[tuple[int, int, str]] = []
+    port_owners: set[int] = set()
+    in_ports = False
+    for line in (result.stdout or "").splitlines():
+        if line.strip() == "---PORT---":
+            in_ports = True
             continue
-        if marker not in cells[1].casefold():
+        if in_ports:
+            raw = line.strip().strip('"')
+            if raw.isdigit():
+                port_owners.add(int(raw))
+            continue
+        if not line.strip() or line.lstrip().startswith('"ProcessId"'):
+            continue
+        cells = [cell.strip().strip('"') for cell in line.split('","')]
+        if len(cells) < 3 or "-m comet.main" not in cells[2].casefold():
             continue
         try:
-            pids.append(int(cells[0]))
+            rows.append((int(cells[0]), int(cells[1]), cells[2].casefold()))
         except ValueError:
             continue
-    return pids
+    matched = {
+        pid
+        for pid, _parent, command in rows
+        if marker in command or pid in port_owners
+    }
+    changed = True
+    while changed:
+        changed = False
+        for pid, parent, _command in rows:
+            if pid not in matched and parent in matched:
+                matched.add(pid)
+                changed = True
+    return sorted(matched)
 
 
 def _process_age(pid: int) -> float | None:
@@ -1615,7 +1672,9 @@ def _stop_process(pid: int, timeout: float, name: str = "Comet") -> bool:
         return _wait_for_exit(pid, timeout)
     try:
         subprocess.run(
-            ["taskkill", "/PID", str(pid)],
+            # /T: the Windows venv python.exe is a redirector, its real
+            # interpreter is a child process and must be closed with it.
+            ["taskkill", "/PID", str(pid), "/T"],
             capture_output=True,
             timeout=20,
             check=False,
@@ -2048,7 +2107,13 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
     # loser would only prime a second writer on the same SQLite file. A process
     # that never answers is a different story: it would keep the port and the
     # database locked, so it is replaced instead of trusted.
+    tracked = _PROCESSES.get("comet")
     already = _comet_processes(directory)
+    if tracked is not None and tracked.poll() is None and tracked.pid not in already:
+        # The process scan can miss a starting Comet (or fail): the process
+        # this launch started is proof enough to wait instead of spawning a
+        # second one on the same SQLite database and port.
+        already.insert(0, tracked.pid)
     if already:
         log.info("[film] Comet is already running (pid %s), waiting for its manifest", already[0])
         if _wait_for_manifest(COMET_MANIFEST, COMET_RESTART_GRACE):
@@ -2068,6 +2133,9 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
                 already[0],
                 detail,
             )
+            hint = _comet_log_tail()
+            if hint:
+                log.info("[film] Comet log: %s", hint)
             return None
         log.warning(
             "[film] Comet (pid %s) has been alive %.0f min without answering, closing it",
@@ -2093,11 +2161,33 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
     environment["PYTHONUNBUFFERED"] = "1"
+    log_path = BASE_DIR / "logs" / "film-comet.log"
     try:
-        _spawn("comet", [str(python), "-m", "comet.main"], directory, environment)
+        log_offset = log_path.stat().st_size
+    except OSError:
+        log_offset = 0
+    try:
+        process = _spawn(
+            "comet", [str(python), "-m", "comet.main"], directory, environment
+        )
     except OSError as error:
         log.error("[film] Comet could not start: %s", error)
         return f"Comet could not start: {error}"
+    if isinstance(process, subprocess.Popen):
+        # A Comet that exits at once (port already taken, broken database)
+        # used to be reported as started: the Movies page kept waiting for
+        # streams that could never arrive. Show its own error instead.
+        try:
+            code = process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            code = None
+        if code is not None:
+            detail = _comet_log_tail(log_offset)
+            message = f"Comet stopped at startup (code {code})"
+            if detail:
+                message = f"{message}: {detail}"
+            log.error("[film] %s", message)
+            return message
     return None
 
 

@@ -461,6 +461,7 @@ def liner_sources_are_built(liner_root: Path) -> bool:
         liner_root / "electron",
         liner_root / "src",
         liner_root / "package.json",
+        liner_root / "tsconfig.json",
     )
     return all(path.is_file() for path in outputs) and newest_mtime(*sources) <= (
         newest_mtime(*outputs)

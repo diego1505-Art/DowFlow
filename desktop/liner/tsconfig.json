@@ -11,6 +11,10 @@
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
+    // Only Node's types are ambient. The automatic @types scan included every
+    // hoisted @types package (deep-eql, http-cache-semantics, ms...), so one
+    // incomplete install made tsc fail with TS2688 before any code was built.
+    "types": ["node"],
     "strict": true,
     "noUnusedLocals": false,
     "noUnusedParameters": false,

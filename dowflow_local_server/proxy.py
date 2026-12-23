@@ -79,27 +79,77 @@ HLS_TYPES = frozenset(
     }
 )
 REWRITE_LIMIT = 4 * 1024 * 1024
+# Request bodies up to this size are read before the upstream call so it can
+# still be cancelled when the browser leaves (a magnet ``/create`` JSON body).
+BODY_BUFFER_LIMIT = 1024 * 1024
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 
 
 class ProxyStreamingResponse(StreamingResponse):
-    """A proxy stream that can be aborted without waiting for the client.
+    """A proxy stream that ends as soon as either side closes.
 
     Starlette's compatibility path for ASGI 2.3 starts a second task that
     waits for ``http.disconnect``.  On an explicit server shutdown that task
     can keep uvicorn's graceful wait alive after the upstream reader has been
-    closed.  Uvicorn cancels request tasks on disconnect, which is the ASGI 2.4
-    contract, so this response opts into the direct path.  The proxy's own
-    cancellation still closes the upstream response in ``finally``.
+    closed.  Uvicorn does not cancel the request task when the browser closes
+    its socket (its ``send`` silently drops the remaining chunks), so this
+    response drives the stream itself: it watches ``http.disconnect`` and
+    cancels the upstream reader at once.  Without that watch, a seek, an
+    aborted segment or Back kept the pooled connection busy until the
+    upstream ended or the read timeout fired.
     """
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope.get("type") == "http":
-            scope = dict(scope)
-            asgi = dict(scope.get("asgi") or {})
-            asgi["spec_version"] = "2.4"
-            scope["asgi"] = asgi
-        await super().__call__(scope, receive, send)
+        if scope.get("type") != "http":
+            await super().__call__(scope, receive, send)
+            return
+        scope = dict(scope)
+        asgi = dict(scope.get("asgi") or {})
+        asgi["spec_version"] = "2.4"
+        scope["asgi"] = asgi
+
+        stream_task = asyncio.ensure_future(self.stream_response(send))
+        disconnect_task = asyncio.ensure_future(_wait_for_disconnect(receive))
+        failure: BaseException | None = None
+        try:
+            done, _pending = await asyncio.wait(
+                {stream_task, disconnect_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if stream_task in done:
+                disconnect_task.cancel()
+                if not stream_task.cancelled():
+                    failure = stream_task.exception()
+            else:
+                # The browser closed its request: stop reading the upstream
+                # now so the pool slot returns at once.
+                stream_task.cancel()
+        finally:
+            if not stream_task.done():
+                stream_task.cancel()
+            if not disconnect_task.done():
+                disconnect_task.cancel()
+                disconnect_task.add_done_callback(_consume_task_result)
+            await asyncio.gather(stream_task, disconnect_task, return_exceptions=True)
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                # Closing the generator runs the reader's ``finally``, which
+                # closes the upstream response even when the stream task was
+                # cancelled while waiting to send a chunk.
+                await close()
+            if self.background is not None:
+                await self.background()
+        if failure is not None:
+            raise failure
+
+
+def _large_body(request: Request) -> bool:
+    length = request.headers.get("content-length")
+    if length is None:
+        return False
+    try:
+        return int(length) > BODY_BUFFER_LIMIT
+    except ValueError:
+        return True
 
 
 def _loopback_origins(upstream: str) -> list[str]:
@@ -422,7 +472,14 @@ class ProxyClient:
             if name.lower() not in HOP_BY_HOP
             and name.lower() not in {"host", "content-length"}
         ]
-        content = request.stream() if request.method in BODY_METHODS else None
+        stream_body = False
+        content: bytes | None = None
+        if request.method in BODY_METHODS:
+            if _large_body(request):
+                # A large upload keeps streaming; it cannot be replayed.
+                stream_body = True
+            else:
+                content = await request.body()
         client = await self.client()
         started = time.monotonic()
         try:
@@ -430,14 +487,14 @@ class ProxyClient:
                 request.method,
                 url,
                 headers=headers,
-                content=content,
+                content=request.stream() if stream_body else content,
             )
             try:
-                if request.method in BODY_METHODS:
+                if stream_body:
                     response = await client.send(outbound, stream=True)
                 else:
-                    # GET/HEAD: the body is already known, so the request can
-                    # be abandoned as soon as the browser goes away.
+                    # The request body is already known, so the call can be
+                    # abandoned as soon as the browser goes away.
                     response = await self._send_or_disconnect(client, outbound, request)
             except _ClientDisconnected:
                 return Response(status_code=CLIENT_CLOSED_STATUS)

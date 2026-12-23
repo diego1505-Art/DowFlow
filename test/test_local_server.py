@@ -25,7 +25,7 @@ from dowflow_local_server.config import (
     PROXY_CONNECT_TIMEOUT_SECONDS,
     PROXY_TIMEOUT_SECONDS,
 )
-from dowflow_local_server.proxy import ProxyClient
+from dowflow_local_server.proxy import ProxyClient, ProxyStreamingResponse
 from dowflow_local_server.services import ServiceRegistry
 
 
@@ -497,6 +497,10 @@ def test_streaming_path_classification() -> None:
     assert _streaming_path("/casting")
     assert _streaming_path("/network-info")
     assert _streaming_path("/device-info")
+    # The player asks for the torrent hash and the embedded subtitle signature
+    # on the origin root as well.
+    assert _streaming_path("/opensubHash")
+    assert _streaming_path("/subtitleSignature")
     assert not _streaming_path("/proxy/http/token")
     assert not _streaming_path("/proxy/segment/token")
     assert not _streaming_path("/proxy/hls/token")
@@ -809,3 +813,208 @@ def test_proxy_pool_wait_is_bounded_when_the_streaming_pool_is_busy() -> None:
     assert payload["service"] == "streaming_server"
     assert "PoolTimeout" in payload["detail"]
     assert elapsed < 1.5
+
+
+def test_proxy_stops_a_stream_when_the_browser_disconnects() -> None:
+    """Once headers are sent, leaving the stream must still free its slot.
+
+    Uvicorn does not cancel the request task when the browser closes its
+    socket: it only drops the following sends.  The proxy must watch
+    http.disconnect itself, otherwise every seek, aborted segment or Back
+    keeps a pool connection until the upstream ends or the read timeout
+    fires, and the streaming pool fills up with PoolTimeout for everyone.
+    """
+
+    async def scenario() -> tuple[float, str, list[dict]]:
+        release = asyncio.Event()
+        held: list[asyncio.StreamWriter] = []
+
+        async def upstream(reader, writer):
+            request = await reader.read(4096)
+            if b"GET /ok" in request:
+                writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                await writer.drain()
+                writer.close()
+                return
+            held.append(writer)
+            writer.write(
+                b"HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\ncontent-length: 1000\r\n\r\n"
+                + b"x" * 10
+            )
+            await writer.drain()
+            await release.wait()
+            writer.close()
+
+        server = await asyncio.start_server(upstream, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        proxy = ProxyClient(timeout=10.0, pool_timeout=0.6, max_connections=2)
+        try:
+            client = await proxy.client()
+            # Occupy one of the two pool slots for the whole scenario.
+            blocker = await client.send(
+                client.build_request("GET", base + "/hold"), stream=True
+            )
+
+            request, messages = _streaming_request(path="/streaming-server/hash/0")
+            messages.put_nowait(
+                {"type": "http.request", "body": b"", "more_body": False}
+            )
+            forwarded = await proxy.forward(
+                request,
+                base,
+                public_base="http://127.0.0.1:8765",
+                service="streaming_server",
+            )
+            assert isinstance(forwarded, ProxyStreamingResponse)
+
+            async def receive():
+                await asyncio.sleep(0.15)
+                return {"type": "http.disconnect"}
+
+            sent: list[dict] = []
+
+            async def send(message):
+                sent.append(message)
+
+            scope = {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/streaming-server/hash/0",
+                "raw_path": b"/streaming-server/hash/0",
+                "query_string": b"",
+                "headers": [],
+                "client": ("127.0.0.1", 50001),
+                "server": ("127.0.0.1", 8765),
+                "asgi": {"version": "3.0", "spec_version": "2.4"},
+            }
+            started = time.monotonic()
+            await asyncio.wait_for(forwarded(scope, receive, send), timeout=3.0)
+            elapsed = time.monotonic() - started
+
+            assert sent[0]["type"] == "http.response.start"
+            assert any(message.get("body") for message in sent)
+            # Two slots: the blocker and the stream the browser just left.  A
+            # held stream makes this call fail with PoolTimeout after 0.6 s.
+            second = await client.get(base + "/ok")
+            await blocker.aclose()
+        finally:
+            release.set()
+            for writer in held:
+                writer.close()
+            await proxy.aclose()
+            server.close()
+            await server.wait_closed()
+        return elapsed, second.text, sent
+
+    elapsed, text, sent = asyncio.run(asyncio.wait_for(scenario(), 10.0))
+    assert text == "ok"
+    assert elapsed < 2.0
+    assert sent[0]["type"] == "http.response.start"
+
+
+def test_proxy_frees_a_pending_magnet_create_when_the_browser_disconnects() -> None:
+    """A POST /<hash>/create waiting for torrent metadata is cancellable too.
+
+    The browser sends a small JSON body; the upstream waits for the torrent
+    metadata.  When the player moves to another stream, that pending call
+    must give its pool slot back at once.
+    """
+
+    async def scenario() -> tuple[int, float, str, bytes, bytes]:
+        release = asyncio.Event()
+        received = asyncio.Event()
+        seen: dict = {}
+        held: list[asyncio.StreamWriter] = []
+
+        async def upstream(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            if head.startswith(b"GET /ok"):
+                writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                await writer.drain()
+                writer.close()
+                return
+            if head.startswith(b"GET /hold"):
+                held.append(writer)
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\ncontent-length: 1000\r\n\r\n"
+                    + b"x" * 10
+                )
+                await writer.drain()
+                await release.wait()
+                writer.close()
+                return
+            length = 0
+            for line in head.split(b"\r\n"):
+                if line.lower().startswith(b"content-length:"):
+                    length = int(line.split(b":", 1)[1])
+            body = await reader.readexactly(length) if length else b""
+            if head.startswith(b"POST "):
+                seen["request"] = head.split(b"\r\n", 1)[0]
+                seen["body"] = body
+                received.set()
+            held.append(writer)
+            await release.wait()
+            writer.close()
+
+        server = await asyncio.start_server(upstream, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        hash_ = b"a" * 40
+        body = b'{"torrent":{"infoHash":"' + hash_ + b'"},"guessFileIdx":{}}'
+        proxy = ProxyClient(timeout=10.0, pool_timeout=0.6, max_connections=2)
+        disconnect_task: asyncio.Task | None = None
+        try:
+            client = await proxy.client()
+            blocker = await client.send(
+                client.build_request("GET", base + "/hold"), stream=True
+            )
+
+            request, messages = _streaming_request(
+                method="POST", path="/streaming-server/" + hash_.decode() + "/create"
+            )
+            messages.put_nowait(
+                {"type": "http.request", "body": body, "more_body": False}
+            )
+
+            async def disconnect():
+                # The browser leaves only once the upstream holds the call.
+                await asyncio.wait_for(received.wait(), timeout=3.0)
+                messages.put_nowait({"type": "http.disconnect"})
+
+            disconnect_task = asyncio.create_task(disconnect())
+            started = time.monotonic()
+            response = await asyncio.wait_for(
+                proxy.forward(
+                    request,
+                    base,
+                    strip_prefix="/streaming-server",
+                    public_base="http://127.0.0.1:8765",
+                    service="streaming_server",
+                ),
+                timeout=3.0,
+            )
+            elapsed = time.monotonic() - started
+            second = await client.get(base + "/ok")
+            await blocker.aclose()
+        finally:
+            if disconnect_task is not None and not disconnect_task.done():
+                disconnect_task.cancel()
+            release.set()
+            for writer in held:
+                writer.close()
+            await proxy.aclose()
+            server.close()
+            await server.wait_closed()
+        return response.status_code, elapsed, second.text, seen.get("request", b""), seen.get("body", b"")
+
+    status, elapsed, text, request_line, forwarded_body = asyncio.run(
+        asyncio.wait_for(scenario(), 10.0)
+    )
+    assert status == 499
+    assert elapsed < 2.0
+    assert text == "ok"
+    assert request_line == b"POST /" + b"a" * 40 + b"/create HTTP/1.1"
+    assert forwarded_body == b'{"torrent":{"infoHash":"' + b"a" * 40 + b'"},"guessFileIdx":{}}'

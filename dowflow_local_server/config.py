@@ -186,6 +186,11 @@ STREAMING_ROOT_PATHS = (
     "/subtitles.vtt",
     "/embedded-ass",
     "/stats.json",
+    # The player asks for the torrent hash and the embedded subtitle
+    # signature on the origin root too: without these the calls fell through
+    # to the web app and 404ed.
+    "/opensubHash",
+    "/subtitleSignature",
     # The app asks for these four on its own origin: Casting, the network
     # panel and the device info 404ed on the central port instead of reaching
     # the Streaming Server that answers them.

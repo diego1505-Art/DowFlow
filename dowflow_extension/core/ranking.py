@@ -32,10 +32,22 @@ _MULTI_AUDIO = re.compile(
 )
 _SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(tib|tb|gio|go|gib|gb|mio|mo|mib|mb)\b", re.IGNORECASE)
 _CACHED = re.compile(r"(?<!\w)(cached?|cache|instant|⚡)(?!\w)", re.IGNORECASE)
+# Peer counts written by the engines: DowFlow/Comet use "👤 12" and DowFlow
+# Keyless writes "12 seeders". A torrent nobody seeds cannot start.
+_SEEDERS = re.compile(
+    r"👤\s*(\d+)|(?<!\w)(\d+)\s*seeders?\b|(?<!\w)seeders?\s*[:=]?\s*(\d+)",
+    re.IGNORECASE,
+)
+# "SUBFRENCH" is glued together, so the word-bounded language patterns below
+# never see the "fr" inside it.
+_FRENCH_SUBTITLES = re.compile(
+    r"(?<![a-z])(subfrench|subs?[- ._]?fr(?:ench)?|french[- ._]?subs?)(?![a-z])",
+    re.IGNORECASE,
+)
 
 _LANGUAGES = {
     "fr": re.compile(
-        r"(?<![a-z])(fr|vf|vff|vfq|truefrench|french|français|francais)(?![a-z])",
+        r"(?<![a-z])(fr|fre|fra|vf|vff|vfq|vf2|vfi|truefrench|french|français|francais)(?![a-z])",
         re.IGNORECASE,
     ),
     "en": re.compile(r"(?<![a-z])(en|eng|english|vo|vost)(?![a-z])", re.IGNORECASE),
@@ -55,6 +67,7 @@ class StreamFeatures:
     ten_bit: bool = False
     audio_languages: set[str] = field(default_factory=set)
     subtitle_languages: set[str] = field(default_factory=set)
+    seeders: int | None = None
     size_bytes: int | None = None
     cached: bool = False
     direct: bool = False
@@ -118,6 +131,14 @@ def _languages(text: str) -> set[str]:
     return found
 
 
+def _seeders(text: str) -> int | None:
+    match = _SEEDERS.search(text)
+    if not match:
+        return None
+    value = match.group(1) or match.group(2) or match.group(3)
+    return int(value) if value is not None else None
+
+
 def extract_features(stream: Mapping[str, Any]) -> StreamFeatures:
     text = _stream_text(stream)
     hints = stream.get("behaviorHints")
@@ -126,6 +147,8 @@ def extract_features(stream: Mapping[str, Any]) -> StreamFeatures:
     if re.search(r"(?<!\w)(vostfr|vost|sous[- ]?titres?|subtitles?|subs?)(?!\w)", text, re.IGNORECASE):
         subtitles |= _languages(text)
     if re.search(r"(?<!\w)vostfr(?!\w)", text, re.IGNORECASE):
+        subtitles.add("fr")
+    if _FRENCH_SUBTITLES.search(text):
         subtitles.add("fr")
     return StreamFeatures(
         resolution=_resolution(text),
@@ -143,6 +166,7 @@ def extract_features(stream: Mapping[str, Any]) -> StreamFeatures:
         ten_bit=bool(_TEN_BIT.search(text)),
         audio_languages=_languages(text),
         subtitle_languages=subtitles,
+        seeders=_seeders(text),
         size_bytes=_size(text, stream),
         cached=bool(_CACHED.search(text)),
         direct=bool(stream.get("url")),
@@ -241,9 +265,12 @@ def score_stream(
 
     audio = features.audio_languages
     if preferences.preferred_audio_languages:
+        # The chosen audio language comes first: a French 1080p H.264 release
+        # must outrank an English 4K one (20 points of resolution gap were
+        # enough to push it down when the bonus was only 20).
         for rank, language in enumerate(preferences.preferred_audio_languages):
             if language.casefold() in audio:
-                score += max(4.0, 20.0 - rank * 4.0)
+                score += max(14.0, 50.0 - rank * 6.0)
                 break
     elif audio:
         score += 2.0
@@ -251,11 +278,22 @@ def score_stream(
         score += 4.0
 
     if preferences.preferred_subtitles and features.subtitle_languages:
-        if any(
-            language.casefold() in features.subtitle_languages
-            for language in preferences.preferred_subtitles
-        ):
+        for rank, language in enumerate(preferences.preferred_subtitles):
+            if language.casefold() in features.subtitle_languages:
+                score += max(8.0, 20.0 - rank * 4.0)
+                break
+
+    if features.seeders is not None:
+        if features.seeders <= 0:
+            score -= 30.0
+        elif features.seeders == 1:
+            score -= 10.0
+        elif features.seeders < 5:
+            score -= 4.0
+        elif features.seeders >= 50:
             score += 8.0
+        elif features.seeders >= 10:
+            score += 4.0
 
     if features.size_bytes is not None:
         gib = features.size_bytes / 1024**3
@@ -489,13 +527,9 @@ def order_streams_for_connection(
             for item in stable
             if not (non_hevc_target and item[1] == target and item[2])
         ]
-        kept.sort(
-            key=lambda item: (
-                0 if item[1] == target else 1,
-                -int(item[1]) if item[1] is not None else 0,
-                item[0],
-            )
-        )
+        # Keep the order produced by the ranking. Sorting by resolution here
+        # pushed an English 4K release above the French 1080p H.264 stream the
+        # user asked for, and a heavily seeded source below a dead one.
         return [item[3] for item in kept]
 
     # Nothing fits: keep the lightest high resolution (a 1080p source is less

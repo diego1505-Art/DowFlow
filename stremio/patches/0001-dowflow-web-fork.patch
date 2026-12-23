@@ -1798,6 +1798,103 @@ index 0000000..72dd2f3
 +export const DOWFLOW_LOGO = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(DOWFLOW_MARK);
 +
 +export default DOWFLOW_LOGO;
+diff --git a/src/common/languages.ts b/src/common/languages.ts
+index a2def56..a217ab5 100644
+--- a/src/common/languages.ts
++++ b/src/common/languages.ts
+@@ -23,9 +23,92 @@ const label = (code: string) => {
+     return language?.label ?? code;
+ };
+ 
++// DowFlow: HLS renditions do not always carry an ISO code. The streaming
++// server tags them with the track title ("Français", "TrueFrench", "VF") and
++// other sources send a region tag ("fr-FR") or an English name ("French").
++// The stock lookup only accepts exact alpha2/alpha3/IETF codes, so the
++// preferred audio and subtitle language never matched those tracks.
++const LANGUAGE_ALIASES: Record<string, string> = {
++    vf: 'fr',
++    vff: 'fr',
++    vfq: 'fr',
++    vf2: 'fr',
++    vfi: 'fr',
++    truefrench: 'fr',
++    francais: 'fr',
++};
++
++const fold = (value: string) => {
++    return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
++};
++
++// Every result goes through the same lookup so "fr", "fre" and "fra" all
++// return the one code stored in the settings (the langs table resolves them
++// to 'fra'); otherwise a track tagged "Français" never matched 'fre'.
++const canonical = (code: string) => find(code)?.code ?? code;
++
++const byName = (value: string) => {
++    const folded = fold(value);
++    return all.find((language) => (
++        fold(String(language.name ?? '')) === folded
++        || fold(String(language.local ?? '')) === folded
++    ))?.code;
++};
++
++const normalizePreferred = (code?: string | null) => {
++    if (typeof code !== 'string') {
++        return undefined;
++    }
++
++    const raw = code.trim();
++    if (!raw) {
++        return undefined;
++    }
++
++    const bases = [raw, ...raw.split(/[-_ (\[]/).map((part) => part.trim())]
++        .filter(Boolean);
++    for (const candidate of bases) {
++        const direct = find(candidate) ?? find(candidate.toLowerCase());
++        if (direct) {
++            return direct.code;
++        }
++
++        const folded = fold(candidate);
++        if (LANGUAGE_ALIASES[folded]) {
++            return canonical(LANGUAGE_ALIASES[folded]);
++        }
++
++        const name = byName(candidate);
++        if (name) {
++            return name;
++        }
++    }
++
++    // Track titles such as "French 5.1" or "Audio Français": match any word
++    // against an ISO code or a language name/local name.
++    for (const token of fold(raw).split(/[^a-z]+/).filter(Boolean)) {
++        if (LANGUAGE_ALIASES[token]) {
++            return canonical(LANGUAGE_ALIASES[token]);
++        }
++
++        const byCode = find(token);
++        if (byCode) {
++            return byCode.code;
++        }
++
++        const name = byName(token);
++        if (name) {
++            return name;
++        }
++    }
++
++    return bases[0].toLowerCase();
++};
++
+ export {
+     all,
+     find,
+     toCode,
+     label,
++    normalizePreferred,
+ };
 diff --git a/src/common/playInStremioWeb.js b/src/common/playInStremioWeb.js
 new file mode 100644
 index 0000000..1e244fc
@@ -6249,10 +6346,10 @@ index fea13b8..dc2b6e0 100644
  };
 diff --git a/src/routes/Details/Streams/useStreamPrefetch.ts b/src/routes/Details/Streams/useStreamPrefetch.ts
 new file mode 100644
-index 0000000..ed0825f
+index 0000000..4ced752
 --- /dev/null
 +++ b/src/routes/Details/Streams/useStreamPrefetch.ts
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,144 @@
 +// Copyright (C) 2017-2026 Smart code 203358507
 +
 +import { useEffect, useRef } from 'react';
@@ -6369,24 +6466,28 @@ index 0000000..ed0825f
 +        if (warmed.current.keys.size >= MAX_PREFETCH_PER_TITLE) {
 +            return;
 +        }
-+        // The first group can be a catalogue of links (WatchHub and friends)
-+        // with nothing to open, so the first *torrent* of the list is the one
-+        // the first playable row points at.
-+        const stream = groups
-+            .flatMap((group) => group.streams)
-+            .find((candidate) => (
++        // Warm the first torrent of each addon group, starting with DowFlow:
++        // warming only the first row of the combined list opened a Torrentio
++        // torrent the user did not click (DowFlow has its own ranked rows).
++        const dowflowGroups = groups.filter(({ addon }) => addon?.manifest?.id === 'org.dowflow.extension');
++        const otherGroups = groups.filter(({ addon }) => addon?.manifest?.id !== 'org.dowflow.extension');
++        for (const group of [...dowflowGroups, ...otherGroups]) {
++            if (warmed.current.keys.size >= MAX_PREFETCH_PER_TITLE) {
++                break;
++            }
++            const stream = group.streams.find((candidate) => (
 +                typeof candidate.infoHash === 'string' &&
 +                candidate.infoHash.length > 0 &&
 +                hasPeers(candidate)
 +            ));
-+        if (stream === undefined || stream.infoHash === undefined) {
-+            return;
-+        }
-+        const key = `${stream.infoHash}:${typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1}`;
-+        if (warmed.current.keys.has(key)) {
-+            return;
-+        }
-+        if (startWarm(stream)) {
++            if (stream === undefined || stream.infoHash === undefined) {
++                continue;
++            }
++            const key = `${stream.infoHash}:${typeof stream.fileIdx === 'number' && isFinite(stream.fileIdx) ? stream.fileIdx : -1}`;
++            if (warmed.current.keys.has(key)) {
++                continue;
++            }
++            startWarm(stream);
 +            warmed.current.keys.add(key);
 +        }
 +    }, [groups, metaId, enabled]);
@@ -6394,10 +6495,10 @@ index 0000000..ed0825f
 +
 +export default useStreamPrefetch;
 diff --git a/src/routes/Details/Streams/useStreamsByAddon.ts b/src/routes/Details/Streams/useStreamsByAddon.ts
-index 569f5f7..c20b10a 100644
+index 569f5f7..54f73a5 100644
 --- a/src/routes/Details/Streams/useStreamsByAddon.ts
 +++ b/src/routes/Details/Streams/useStreamsByAddon.ts
-@@ -13,6 +13,94 @@ type StreamsByAddon = {
+@@ -13,6 +13,112 @@ type StreamsByAddon = {
      total: number,
  };
  
@@ -6489,15 +6590,33 @@ index 569f5f7..c20b10a 100644
 +    return dead.length === 0 || alive.length === 0 ? streams : [...alive, ...dead];
 +};
 +
++// DowFlow: the extension already orders its streams by score (preferred
++// audio and subtitles, codec, seeders, resolution). Sorting its rows again by
++// resolution here put an English 4K HEVC above the French 1080p H.264 release
++// the user asked for. Only the other addons keep the resolution/seeders sort.
++const DOWFLOW_ADDON_ID = 'org.dowflow.extension';
++
++const hasDowflowRank = (stream: Stream): boolean => {
++    const hints = (stream as Stream & { behaviorHints?: { dowflowRank?: unknown } }).behaviorHints;
++    return hints !== undefined && typeof hints === 'object' && typeof hints.dowflowRank === 'number';
++};
++
++export const orderAddonStreams = (addon: Addon, streams: Stream[]): Stream[] => {
++    if (addon?.manifest?.id === DOWFLOW_ADDON_ID || streams.some(hasDowflowRank)) {
++        return streams;
++    }
++    return withDeadTorrentsLast(byResolutionThenSources(streams));
++};
++
  const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
      return useMemo(() => {
          const groups: StreamGroup[] = [];
-@@ -22,7 +110,7 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
+@@ -22,7 +128,7 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
              if (content.type === 'Loading') {
                  loadingCount++;
              } else if (content.type === 'Ready' && content.content.length > 0) {
 -                groups.push({ addon, streams: content.content });
-+                groups.push({ addon, streams: withDeadTorrentsLast(byResolutionThenSources(content.content)) });
++                groups.push({ addon, streams: orderAddonStreams(addon, content.content) });
                  total += content.content.length;
              }
          });
@@ -6603,16 +6722,17 @@ index 1eb10ff..d7f8544 100644
                          <div className={styles['season']}>{options[0].label}</div>
 diff --git a/src/routes/Details/useAutoPlay.ts b/src/routes/Details/useAutoPlay.ts
 new file mode 100644
-index 0000000..cfc21b0
+index 0000000..d415dd6
 --- /dev/null
 +++ b/src/routes/Details/useAutoPlay.ts
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,95 @@
 +// Copyright (C) 2017-2026 Smart code 203358507
 +
 +import { useEffect } from 'react';
 +import { useNavigate } from 'react-router';
 +import { toPath } from 'stremio-router';
 +import useStreamsByAddon, { streamPeerCount } from './Streams/useStreamsByAddon';
++import type { StreamGroup } from './Streams/useStreamsByAddon';
 +
 +// One auto play per click: going back from the player must show the sources,
 +// not start the same stream again.
@@ -6624,14 +6744,32 @@ index 0000000..cfc21b0
 +
 +const hasPeers = (stream: Stream): boolean => peerCount(stream) > 0;
 +
-+// DowFlow: the first playable row is not always the one that can stream: a
-+// resume used to start whatever torrent came first, even with one seeder, and
-+// spent the next minute buffering. When there is no last-used source, the one
-+// with the most peers wins, so a resume starts on the healthiest torrent.
-+const bestSeeded = (streams: Stream[]): Stream | undefined => {
-+    return streams.reduce<Stream | undefined>((best, candidate) => (
-+        best === undefined || peerCount(candidate) > peerCount(best) ? candidate : best
-+    ), undefined);
++const DOWFLOW_ADDON_ID = 'org.dowflow.extension';
++
++// DowFlow: a resume used to start whatever torrent had the most peers, even
++// when that was a 4K HEVC release that the WebView cannot decode and that
++// buffered or failed. The rows are sorted best-first (DowFlow by score, the
++// other addons by resolution then seeders), so the first playable row is now
++// the one a manual click would pick. DowFlow is checked first because its
++// ranking already accounts for language, codec and seeders.
++const firstPlayable = (groups: StreamGroup[]): Stream | undefined => {
++    const ordered = [
++        ...groups.filter(({ addon }) => addon?.manifest?.id === DOWFLOW_ADDON_ID),
++        ...groups.filter(({ addon }) => addon?.manifest?.id !== DOWFLOW_ADDON_ID),
++    ];
++    for (const group of ordered) {
++        const stream = group.streams.find((candidate) => (
++            typeof candidate.infoHash === 'string' &&
++            candidate.infoHash.length > 0 &&
++            hasPeers(candidate) &&
++            typeof candidate.deepLinks?.player === 'string' &&
++            candidate.deepLinks.player.length > 0
++        ));
++        if (stream) {
++            return stream;
++        }
++    }
++    return undefined;
 +};
 +
 +// DowFlow: Stremio only remembers the stream of the last played title, so a
@@ -6669,7 +6807,7 @@ index 0000000..cfc21b0
 +        }
 +
 +        const stream = playable.find((candidate) => candidate.lastUsed === true)
-+            ?? bestSeeded(playable);
++            ?? firstPlayable(groups);
 +        const playerHref = stream?.deepLinks?.player;
 +        if (typeof playerHref !== 'string' || playerHref.length === 0) {
 +            return;
@@ -8194,6 +8332,50 @@ index b068f60..0000000
 -import Placeholder from './Placeholder';
 -
 -export default Placeholder;
+diff --git a/src/routes/Player/AudioMenu/AudioMenu.tsx b/src/routes/Player/AudioMenu/AudioMenu.tsx
+index 87ee150..0827c56 100644
+--- a/src/routes/Player/AudioMenu/AudioMenu.tsx
++++ b/src/routes/Player/AudioMenu/AudioMenu.tsx
+@@ -9,11 +9,20 @@ type Props = {
+     className: string,
+     selectedAudioTrackId: string | null,
+     audioTracks: AudioTrack[],
++    audioLanguage?: string | null,
+     onAudioTrackSelected: (id: string) => void,
+ };
+ 
+-const AudioMenu = memo(forwardRef<HTMLDivElement, Props>(({ className, selectedAudioTrackId, audioTracks, onAudioTrackSelected }: Props, ref) => {
++const AudioMenu = memo(forwardRef<HTMLDivElement, Props>(({ className, selectedAudioTrackId, audioTracks, audioLanguage, onAudioTrackSelected }: Props, ref) => {
+     const { t } = useTranslation();
++    // DowFlow: the language chosen in the settings is listed first, even when
++    // the HLS track carries a title ("Français", "TrueFrench") instead of an
++    // ISO code.
++    const preferredLanguage = languages.normalizePreferred(audioLanguage);
++    const orderedTracks = preferredLanguage ? [
++        ...audioTracks.filter(({ lang }) => languages.normalizePreferred(lang) === preferredLanguage),
++        ...audioTracks.filter(({ lang }) => languages.normalizePreferred(lang) !== preferredLanguage),
++    ] : audioTracks;
+ 
+     const onAudioTrackClick = useCallback(({ currentTarget }: MouseEvent) => {
+         const id = currentTarget.getAttribute('data-id')!;
+@@ -33,7 +42,7 @@ const AudioMenu = memo(forwardRef<HTMLDivElement, Props>(({ className, selectedA
+                 </div>
+                 <div className={styles['list']}>
+                     {
+-                        audioTracks.map(({ id, label, lang }, index) => (
++                        orderedTracks.map(({ id, label, lang }, index) => (
+                             <Button
+                                 key={index}
+                                 title={label}
+@@ -43,7 +52,7 @@ const AudioMenu = memo(forwardRef<HTMLDivElement, Props>(({ className, selectedA
+                             >
+                                 <div className={styles['info']}>
+                                     <div className={styles['lang']}>
+-                                        {languages.label(lang)}
++                                        {languages.label(languages.normalizePreferred(lang) ?? lang)}
+                                     </div>
+                                     <div className={styles['label']}>
+                                         {label}
 diff --git a/src/routes/Player/Buffering/Buffering.tsx b/src/routes/Player/Buffering/Buffering.tsx
 index 6c95715..dd97576 100644
 --- a/src/routes/Player/Buffering/Buffering.tsx
@@ -8335,7 +8517,7 @@ index e2a87da..c555d16 100644
  
  module.exports = OptionsMenu;
 diff --git a/src/routes/Player/Player.js b/src/routes/Player/Player.js
-index 99d2c8f..188ff2e 100644
+index 99d2c8f..bac4315 100644
 --- a/src/routes/Player/Player.js
 +++ b/src/routes/Player/Player.js
 @@ -35,6 +35,7 @@ const { default: useKeyboardSeek } = require('./useKeyboardSeek');
@@ -8674,7 +8856,7 @@ index 99d2c8f..188ff2e 100644
      const finishDetailsHold = React.useCallback(() => {
          const hold = detailsHold.current;
          if (hold === null) return null;
-@@ -1010,7 +1216,12 @@ const Player = () => {
+@@ -1010,7 +1216,14 @@ const Player = () => {
                          className={classnames(styles['layer'], styles['error-layer'])}
                          stream={video.state.stream}
                          {...error}
@@ -8684,11 +8866,13 @@ index 99d2c8f..188ff2e 100644
 +                            isTorrentMetadataTimeout(error.error) ?
 +                                'The torrent did not answer in time: no source was found. Try again, or choose another stream.' :
 +                                'This stream could not be opened. The file may be incomplete or corrupt; choose another stream.' :
++                            error.code === 81 ?
++                                'The source stopped answering: it is slow or has too few seeders. Try again, or choose another stream higher in the list.' :
 +                            t('PLAYER_VIDEO_ERROR_' + error.code, { defaultValue: error.message })}
                      />
                      :
                      null
-@@ -1037,6 +1248,8 @@ const Player = () => {
+@@ -1037,6 +1250,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
@@ -8697,7 +8881,15 @@ index 99d2c8f..188ff2e 100644
                  />
              </ContextMenu>
              <HorizontalNavBar
-@@ -1168,6 +1381,8 @@ const Player = () => {
+@@ -1150,6 +1365,7 @@ const Player = () => {
+                 <AudioMenu
+                     className={classnames(styles['layer'], styles['menu-layer'])}
+                     audioTracks={video.state.audioTracks}
++                    audioLanguage={settings.audioLanguage}
+                     selectedAudioTrackId={video.state.selectedAudioTrackId}
+                     onAudioTrackSelected={onAudioTrackSelected}
+                 />
+@@ -1168,6 +1384,8 @@ const Player = () => {
                      playbackDevices={playbackDevices}
                      extraSubtitlesTracks={extraSubtitleTracks}
                      selectedExtraSubtitlesTrackId={selectedExtraSubtitleTrackId}
@@ -8957,6 +9149,33 @@ index 04f0029..aa03e78 100644
              }
          </div>
      );
+diff --git a/src/routes/Player/SubtitlesMenu/SubtitlesMenu.js b/src/routes/Player/SubtitlesMenu/SubtitlesMenu.js
+index c9da502..296cddb 100644
+--- a/src/routes/Player/SubtitlesMenu/SubtitlesMenu.js
++++ b/src/routes/Player/SubtitlesMenu/SubtitlesMenu.js
+@@ -20,7 +20,7 @@ const ORIGIN_PRIORITIES = [
+ 
+ const normalizeTracksLang = (tracks) => tracks.map((track) => ({
+     ...track,
+-    lang: languages.toCode(track.lang),
++    lang: languages.normalizePreferred(track.lang) ?? languages.toCode(track.lang),
+ }));
+ 
+ const sortByValues = (items, values, getValue = (item) => item) => items.sort((a, b) => {
+@@ -46,9 +46,10 @@ const SubtitlesMenu = React.memo(React.forwardRef((props, ref) => {
+     }, [subtitlesTracks, extraSubtitlesTracks]);
+ 
+     const subtitlesLanguages = React.useMemo(() => {
+-        const userLanguage = languages.toCode(props.subtitlesLanguage) ?? DEFAULT_SUBTITLES_LANGUAGE;
+-        const interfaceLanguage = languages.toCode(props.interfaceLanguage) ?? DEFAULT_SUBTITLES_LANGUAGE;
+-        const priorities = [LOCAL_SUBTITLES_LANGUAGE, userLanguage, interfaceLanguage];
++        const userLanguage = languages.normalizePreferred(props.subtitlesLanguage) ?? DEFAULT_SUBTITLES_LANGUAGE;
++        const interfaceLanguage = languages.normalizePreferred(props.interfaceLanguage) ?? DEFAULT_SUBTITLES_LANGUAGE;
++        // DowFlow: the language chosen in the settings is listed first.
++        const priorities = [userLanguage, LOCAL_SUBTITLES_LANGUAGE, interfaceLanguage];
+         const langs = [...new Set(allSubtitles.map(({ lang }) => lang))].sort((a, b) => a.localeCompare(b));
+         return sortByValues(langs, priorities);
+     }, [allSubtitles, props.subtitlesLanguage, props.interfaceLanguage]);
 diff --git a/src/routes/Player/streamFormat.js b/src/routes/Player/streamFormat.js
 new file mode 100644
 index 0000000..ac74029
@@ -9189,6 +9408,24 @@ index 0000000..ac74029
 +    shouldRetryWithDirectPlayback,
 +    shouldRetryWithTranscoding,
 +};
+diff --git a/src/routes/Player/useAudio.ts b/src/routes/Player/useAudio.ts
+index 385d377..f7ee7fe 100644
+--- a/src/routes/Player/useAudio.ts
++++ b/src/routes/Player/useAudio.ts
+@@ -18,12 +18,7 @@ type Args = {
+ };
+ 
+ const normalizeLanguage = (language?: string | null) => {
+-    if (!language) {
+-        return undefined;
+-    }
+-
+-    const value = language.trim();
+-    return (languages.find(value) ?? languages.find(value.toLowerCase()))?.code;
++    return languages.normalizePreferred(language);
+ };
+ 
+ const findPreferredTrack = (
 diff --git a/src/routes/Player/useStatistics.ts b/src/routes/Player/useStatistics.ts
 index b6ce403..97c9f91 100644
 --- a/src/routes/Player/useStatistics.ts
@@ -9201,11 +9438,31 @@ index b6ce403..97c9f91 100644
          peers: statistics?.peers ?? 0,
          speed: statistics ? Number((statistics.downloadSpeed / 1000 / 1000).toFixed(2)) : 0,
          completed: typeof statistics?.streamProgress === 'number' ? Number((statistics.streamProgress * 100).toFixed(2)) : null,
+diff --git a/src/routes/Player/useSubtitles.ts b/src/routes/Player/useSubtitles.ts
+index a69e78d..3c1e634 100644
+--- a/src/routes/Player/useSubtitles.ts
++++ b/src/routes/Player/useSubtitles.ts
+@@ -31,14 +31,7 @@ const findTrackById = (tracks: SubtitleTrack[], id?: string | null) => {
+ };
+ 
+ const normalizeLanguage = (language?: string | null) => {
+-    if (!language) {
+-        return undefined;
+-    }
+-
+-    const value = language.trim();
+-    const normalized = languages.find(value) ?? languages.find(value.toLowerCase());
+-
+-    return normalized?.code;
++    return languages.normalizePreferred(language);
+ };
+ 
+ const findTrackByLanguage = (tracks: SubtitleTrack[], language?: string | null) => {
 diff --git a/src/routes/Player/useVideo.js b/src/routes/Player/useVideo.js
-index a29bc65..dd820c5 100644
+index a29bc65..fe226f1 100644
 --- a/src/routes/Player/useVideo.js
 +++ b/src/routes/Player/useVideo.js
-@@ -2,8 +2,62 @@
+@@ -2,8 +2,68 @@
  
  const React = require('react');
  const Video = require('@stremio/stremio-video');
@@ -9231,22 +9488,28 @@ index a29bc65..dd820c5 100644
 +// fragment timeouts of 10 s) kept a dead torrent loading for more than 20
 +// minutes before any error. Keep the long first wait for the server's own
 +// ffprobe (it stops at 120 s) but bound every retry.
-+hlsConfig.manifestLoadingTimeOut = 90000;
++// DowFlow: a cold torrent can need more than 20 s to produce its first level
++// playlist and more than 15 s for the first fragment. Those short timeouts
++// turned a slow start into "Error occurred when downloading" (code 81) while
++// the server was still working. The proxy already stops a silent upstream at
++// 120 s, so the player waits slightly longer than that for the manifest and
++// gives the level and fragments enough room for a cold swarm.
++hlsConfig.manifestLoadingTimeOut = 130000;
 +hlsConfig.manifestLoadingMaxRetry = 1;
 +hlsConfig.manifestLoadingRetryDelay = 1000;
 +hlsConfig.manifestLoadingMaxRetryTimeout = 2000;
-+hlsConfig.levelLoadingTimeOut = 20000;
++hlsConfig.levelLoadingTimeOut = 45000;
 +hlsConfig.levelLoadingMaxRetry = 2;
 +hlsConfig.levelLoadingRetryDelay = 1000;
 +hlsConfig.levelLoadingMaxRetryTimeout = 2000;
 +hlsConfig.fragLoadPolicy = {
 +    default: {
-+        maxTimeToFirstByteMs: 15000,
-+        maxLoadTimeMs: 60000,
++        maxTimeToFirstByteMs: 30000,
++        maxLoadTimeMs: 120000,
 +        timeoutRetry: {
-+            maxNumRetry: 3,
-+            retryDelayMs: 250,
-+            maxRetryDelayMs: 1000
++            maxNumRetry: 4,
++            retryDelayMs: 500,
++            maxRetryDelayMs: 1500
 +        },
 +        errorRetry: {
 +            maxNumRetry: 2,
@@ -9268,7 +9531,7 @@ index a29bc65..dd820c5 100644
  const events = new EventEmitter();
  
  const useVideo = () => {
-@@ -161,10 +215,6 @@ const useVideo = () => {
+@@ -161,10 +221,6 @@ const useVideo = () => {
          setProp('videoScale', scale);
      }, [setProp]);
  
@@ -9279,7 +9542,7 @@ index a29bc65..dd820c5 100644
      const setFullscreen = React.useCallback((state) => {
          setProp('fullscreen', state);
      }, [setProp]);
-@@ -274,7 +324,6 @@ const useVideo = () => {
+@@ -274,7 +330,6 @@ const useVideo = () => {
          setSubtitlesBold,
          setExtraSubtitlesTrack,
          setVideoScale,

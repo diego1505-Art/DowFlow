@@ -51,12 +51,15 @@ def test_slow_line_removes_sources_above_720p() -> None:
     assert _titles(ordered) == ["Film 720p", "Film 480p"]
 
 
-def test_fast_line_keeps_4k_first() -> None:
+def test_fast_line_keeps_the_ranked_order() -> None:
     ordered = order_streams_for_connection(
         [_stream(720), _stream(1080), _stream(2160)], 20
     )
 
-    assert _titles(ordered) == ["Film 2160p", "Film 1080p", "Film 720p"]
+    # The ranking already put the preferred language, codec and seeders in
+    # order: sorting by resolution again brought the 4K English release back
+    # above the French 1080p one.
+    assert _titles(ordered) == ["Film 720p", "Film 1080p", "Film 2160p"]
 
 
 def test_unknown_sources_are_removed_when_stable_exists() -> None:
@@ -161,6 +164,63 @@ def test_4k_hdr_hevc_does_not_outrank_1080p_h264() -> None:
     ]
 
     assert _ranked(names)[0] == "1080p"
+
+
+def test_preferred_french_audio_outranks_english_4k() -> None:
+    streams = [
+        {
+            "name": "EN 4K",
+            "title": "Movie.2026.2160p.WEB-DL.H.264.Atmos",
+            "url": "https://cdn.example/en.mp4",
+            "behaviorHints": {
+                "filename": "Movie.2026.2160p.H264.mkv",
+                "videoSize": 20 * 1024**3,
+            },
+        },
+        {
+            "name": "FR 1080p",
+            "title": "Movie.2026.1080p.WEB-DL.H.264.TRUEFRENCH",
+            "url": "https://cdn.example/fr.mp4",
+            "behaviorHints": {
+                "filename": "Movie.2026.1080p.H264.TRUEFRENCH.mkv",
+                "videoSize": 8 * 1024**3,
+            },
+        },
+    ]
+    ranked = rank_streams(
+        streams, PreferencesConfig(preferred_audio_languages=("fr",))
+    )
+    assert ranked[0]["name"] == "FR 1080p"
+    # The connection filter must not undo that order on a fast line.
+    ordered = order_streams_for_connection(ranked, 34.4)
+    assert ordered[0]["name"] == "FR 1080p"
+
+
+def test_dead_and_weak_torrents_go_below_seeded_ones() -> None:
+    def torrent(name: str, seeders: int) -> dict:
+        return {
+            "name": name,
+            "title": f"Movie.2026.1080p.WEB-DL.H.264 👤 {seeders} 💾 8 GB",
+            "infoHash": name.lower().ljust(40, "a"),
+            "behaviorHints": {
+                "filename": f"Movie.{name}.1080p.mkv",
+                "videoSize": 8 * 1024**3,
+            },
+        }
+
+    ranked = rank_streams(
+        [torrent("DEAD", 0), torrent("ONE", 1), torrent("ALIVE", 250)],
+        PreferencesConfig(),
+    )
+    assert [stream["name"] for stream in ranked] == ["ALIVE", "ONE", "DEAD"]
+
+
+def test_subfrench_marks_french_subtitles_not_french_audio() -> None:
+    features = extract_features(
+        {"name": "Film.2026.1080p.SUBFRENCH.WEB-DL"}
+    )
+    assert "fr" in features.subtitle_languages
+    assert "fr" not in features.audio_languages
 
 
 class _Search:

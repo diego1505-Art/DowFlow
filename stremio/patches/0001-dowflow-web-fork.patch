@@ -228,10 +228,10 @@ index f366b7b..00b9f4a 100644
                          </ShortcutsProvider>
 diff --git a/src/App/DefaultAddons.js b/src/App/DefaultAddons.js
 new file mode 100644
-index 0000000..dc87c3a
+index 0000000..6103a66
 --- /dev/null
 +++ b/src/App/DefaultAddons.js
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,252 @@
 +// Copyright (C) 2017-2023 Smart code 203358507
 +
 +// DowFlow's addon dependencies: they are installed once per profile, then kept
@@ -419,9 +419,10 @@ index 0000000..dc87c3a
 +            }));
 +        };
 +
-+        // Stremio's local profile only installs a few official addons.
-+        // WatchHub, YouTube and Public Domain Movies are restored once so they
-+        // appear in the Addons page, then the user can uninstall them.
++        // Stremio's local profile only installs a few official addons: the
++        // whole directory (WatchHub, YouTube, Public Domain Movies, Torrentio,
++        // My Lists, Hyper, Stravo II, TorrentClaw) is installed once so it is
++        // already there on first launch, then the user can uninstall it.
 +        const installStarterAddons = async () => {
 +            const alreadyDone = readStarterDone();
 +            const pending = STARTER_ADDONS.filter((addon) => alreadyDone.indexOf(addon.manifestId) === -1);
@@ -1278,17 +1279,18 @@ index 0000000..b35f66b
 +};
 diff --git a/src/common/dependencyAddons.js b/src/common/dependencyAddons.js
 new file mode 100644
-index 0000000..159ec37
+index 0000000..e929f0f
 --- /dev/null
 +++ b/src/common/dependencyAddons.js
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,196 @@
 +// Copyright (C) 2026 DowFlow
 +
 +// The addons DowFlow depends on: Stremio's three core addons (installed and
 +// protected by the core) and DowFlow's own addon, which is installed on launch
 +// when the profile does not have it yet. None of them can be uninstalled from
-+// the Addons page. Third-party addons are not seeded and stay under the user's
-+// control: the Addons page keeps a working Uninstall button for them.
++// the Addons page. The directory addons are installed once on launch (see
++// STARTER_ADDONS), then stay under the user's control: the Addons page keeps a
++// working Uninstall button for them.
 +// Their manifests are compared with the published ones, from time to time, so
 +// an addon update is picked up automatically.
 +// The page is served by the central DowFlow server and tells the app where it
@@ -1348,9 +1350,9 @@ index 0000000..159ec37
 +const SEEDED_DEPENDENCIES = DEPENDENCY_ADDONS.filter((addon) => !addon.official);
 +
 +// The addon directory behind the "Search addons" button. These entries are
-+// not dependencies: they are never locked and keep an Uninstall button. The
-+// official Stremio addons missing from local profiles are installed once as
-+// starters, then stay removable like any other addon.
++// not dependencies: they are never locked and keep an Uninstall button. Every
++// entry is installed once as a starter on launch, so a new profile already has
++// them, then stays removable like any other addon.
 +const ADDON_DIRECTORY = [
 +    {
 +        manifestId: 'org.stremio.watchhub',
@@ -1381,30 +1383,35 @@ index 0000000..159ec37
 +        name: 'Torrentio',
 +        description: 'Popular torrent stream index. Some streams duplicate DowFlow Ultimate.',
 +        transportUrl: 'https://torrentio.strem.fun/manifest.json',
++        starter: true,
 +    },
 +    {
 +        manifestId: 'app.my-list',
 +        name: 'My Lists',
 +        description: 'Custom movie and series lists in your library.',
 +        transportUrl: 'https://mylistsaddon.com/manifest.json',
++        starter: true,
 +    },
 +    {
 +        manifestId: 'org.fayallc.hyper',
 +        name: 'Hyper',
 +        description: 'Streams for movies and series from its own sources.',
 +        transportUrl: 'https://hyper.stravo.site/local/manifest.json',
++        starter: true,
 +    },
 +    {
 +        manifestId: 'org.fayallc.stravo-ii',
 +        name: 'Stravo II',
 +        description: 'Catalog, metadata, subtitles and streams from Stravo.',
 +        transportUrl: 'https://v2.stravo.site/local/manifest.json',
++        starter: true,
 +    },
 +    {
 +        manifestId: 'com.torrentclaw.addon',
 +        name: 'TorrentClaw',
 +        description: 'Torrent streams and metadata for movies and series.',
 +        transportUrl: 'https://torrentclaw.com/api/stremio/manifest.json',
++        starter: true,
 +    },
 +];
 +
@@ -10552,6 +10559,43 @@ index 5b4788b..6035802 100644
 -    Intro
 +    Player
  };
+diff --git a/tests/defaultAddons.spec.js b/tests/defaultAddons.spec.js
+new file mode 100644
+index 0000000..0cf8ed1
+--- /dev/null
++++ b/tests/defaultAddons.spec.js
+@@ -0,0 +1,31 @@
++// Copyright (C) 2026 DowFlow
++
++const {
++    ADDON_DIRECTORY,
++    STARTER_ADDONS,
++    matchesDependency,
++} = require('../src/common/dependencyAddons');
++
++describe('DowFlow starter addons', () => {
++    test('installs every addon of the directory on launch', () => {
++        // The Community addons dialog must not wait for a manual Install:
++        // Torrentio, My Lists, Hyper, Stravo II and TorrentClaw are seeded
++        // like the official Stremio addons.
++        for (const entry of ADDON_DIRECTORY) {
++            expect(STARTER_ADDONS).toContain(entry);
++        }
++    });
++
++    test('recognizes an installed starter by its manifest id or its host', () => {
++        for (const entry of ADDON_DIRECTORY) {
++            expect(matchesDependency({
++                manifest: { id: entry.manifestId },
++                transportUrl: entry.transportUrl,
++            }, entry)).toBe(true);
++            expect(matchesDependency({
++                manifest: { id: 'org.example.other' },
++                transportUrl: entry.transportUrl,
++            }, entry)).toBe(true);
++        }
++    });
++});
 diff --git a/tests/streamFormat.spec.js b/tests/streamFormat.spec.js
 new file mode 100644
 index 0000000..c443e19

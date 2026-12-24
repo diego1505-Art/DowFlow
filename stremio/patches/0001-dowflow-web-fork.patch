@@ -6235,6 +6235,288 @@ index 85a4f20..9b1a2e1 100644
                                  }
                                  {installAddons}
                              </div>
+diff --git a/src/routes/Details/Streams/streamLanguage.js b/src/routes/Details/Streams/streamLanguage.js
+new file mode 100644
+index 0000000..80dc1da
+--- /dev/null
++++ b/src/routes/Details/Streams/streamLanguage.js
+@@ -0,0 +1,276 @@
++// Copyright (C) 2026 DowFlow
++
++// DowFlow: Stremio keeps the preferred audio and subtitle languages in the
++// Player settings, but the stream list ignored them. Torrentio and the other
++// addons list their results in their own order, so a French user found a
++// Russian, German or English release above every French one. The rows that
++// match the chosen languages are now moved first inside each addon group.
++// The order inside the same group is kept: DowFlow rank, or resolution and
++// seeders for the other addons.
++//
++// The languages are read from the release name and description (words such
++// as "VFF", "TrueFrench", "English", "German" and the flag emojis Torrentio
++// adds), and from the DowFlow hints when the local addon is the source.
++
++const LANGUAGE_TABLE = [
++    { code: 'fr', codes: ['fr', 'fre', 'fra'], names: ['french', 'francais'], tags: ['vf', 'vff', 'vfq', 'vf2', 'vfi', 'truefrench'] },
++    { code: 'en', codes: ['en', 'eng'], names: ['english', 'anglais'], tags: [] },
++    { code: 'de', codes: ['de', 'ger', 'deu'], names: ['german', 'deutsch', 'allemand'], tags: [] },
++    { code: 'es', codes: ['es', 'spa'], names: ['spanish', 'espanol', 'castellano', 'latino', 'espagnol'], tags: [] },
++    { code: 'it', codes: ['it', 'ita'], names: ['italian', 'italiano', 'italien'], tags: [] },
++    { code: 'pt', codes: ['pt', 'por'], names: ['portuguese', 'portugues', 'portugais'], tags: [] },
++    { code: 'ru', codes: ['ru', 'rus'], names: ['russian', 'русский', 'russe'], tags: [] },
++    { code: 'ja', codes: ['ja', 'jpn'], names: ['japanese', 'japonais'], tags: [] },
++    { code: 'zh', codes: ['zh', 'zho', 'chi'], names: ['chinese', 'chinois', 'mandarin'], tags: [] },
++    { code: 'ko', codes: ['ko', 'kor'], names: ['korean', 'coreen'], tags: [] },
++    { code: 'ar', codes: ['ar', 'ara'], names: ['arabic', 'arabe'], tags: [] },
++    { code: 'nl', codes: ['nl', 'nld', 'dut'], names: ['dutch', 'nederlands', 'neerlandais'], tags: [] },
++    { code: 'sv', codes: ['sv', 'swe'], names: ['swedish', 'suedois'], tags: [] },
++    { code: 'no', codes: ['no', 'nor'], names: ['norwegian', 'norvegien'], tags: [] },
++    { code: 'da', codes: ['da', 'dan'], names: ['danish', 'danois'], tags: [] },
++    { code: 'fi', codes: ['fi', 'fin'], names: ['finnish', 'finnois'], tags: [] },
++    { code: 'pl', codes: ['pl', 'pol'], names: ['polish', 'polski', 'polonais'], tags: [] },
++    { code: 'tr', codes: ['tr', 'tur'], names: ['turkish', 'turkce', 'turc'], tags: [] },
++    { code: 'uk', codes: ['uk', 'ukr'], names: ['ukrainian', 'ukrainien'], tags: [] },
++    { code: 'cs', codes: ['cs', 'ces', 'cze'], names: ['czech', 'tcheque'], tags: [] },
++    { code: 'hu', codes: ['hu', 'hun'], names: ['hungarian', 'hongrois'], tags: [] },
++    { code: 'ro', codes: ['ro', 'ron', 'rum'], names: ['romanian', 'roumain'], tags: [] },
++    { code: 'el', codes: ['el', 'ell', 'gre'], names: ['greek', 'grec'], tags: [] },
++    { code: 'he', codes: ['he', 'heb'], names: ['hebrew', 'hebreu'], tags: [] },
++    { code: 'hi', codes: ['hi', 'hin'], names: ['hindi'], tags: [] },
++    { code: 'th', codes: ['th', 'tha'], names: ['thai', 'thailandais'], tags: [] },
++    { code: 'vi', codes: ['vi', 'vie'], names: ['vietnamese', 'vietnamien'], tags: [] },
++    { code: 'id', codes: ['id', 'ind'], names: ['indonesian', 'indonesien'], tags: [] },
++    { code: 'fa', codes: ['fa', 'fas'], names: ['persian', 'farsi', 'persan'], tags: [] },
++    { code: 'ca', codes: ['ca', 'cat'], names: ['catalan'], tags: [] },
++    { code: 'eu', codes: ['eu', 'baq', 'eus'], names: ['basque'], tags: [] },
++    { code: 'bg', codes: ['bg', 'bul'], names: ['bulgarian', 'bulgare'], tags: [] },
++    { code: 'hr', codes: ['hr', 'hrv'], names: ['croatian', 'croate'], tags: [] },
++    { code: 'sr', codes: ['sr', 'srp'], names: ['serbian', 'serbe'], tags: [] },
++    { code: 'sk', codes: ['sk', 'slk', 'slo'], names: ['slovak', 'slovaque'], tags: [] },
++    { code: 'sl', codes: ['sl', 'slv'], names: ['slovenian', 'slovene'], tags: [] },
++    { code: 'is', codes: ['is', 'isl'], names: ['icelandic', 'islandais'], tags: [] },
++    { code: 'lv', codes: ['lv', 'lav'], names: ['latvian', 'letton'], tags: [] },
++    { code: 'lt', codes: ['lt', 'lit'], names: ['lithuanian', 'lituanien'], tags: [] },
++    { code: 'et', codes: ['et', 'est'], names: ['estonian', 'estonien'], tags: [] },
++    { code: 'ta', codes: ['ta', 'tam'], names: ['tamil'], tags: [] },
++    { code: 'te', codes: ['te', 'tel'], names: ['telugu'], tags: [] },
++    { code: 'bn', codes: ['bn', 'ben'], names: ['bengali'], tags: [] },
++    { code: 'ur', codes: ['ur', 'urd'], names: ['urdu'], tags: [] },
++    { code: 'ms', codes: ['ms', 'msa'], names: ['malay', 'malais'], tags: [] },
++    { code: 'tl', codes: ['tl', 'fil'], names: ['filipino', 'tagalog'], tags: [] },
++    { code: 'sw', codes: ['sw', 'swa'], names: ['swahili'], tags: [] },
++    { code: 'af', codes: ['af', 'afr'], names: ['afrikaans'], tags: [] },
++];
++
++// Three-letter codes that are also common words or names: they are accepted
++// for the settings but never guessed from a release title.
++const UNSAFE_TEXT_CODES = new Set([
++    'ben', 'cat', 'dan', 'fin', 'geo', 'gre', 'mac', 'may', 'nor', 'per', 'rum', 'slo', 'tam', 'wel',
++]);
++
++const COUNTRIES = {
++    FR: ['fr'], BE: ['fr', 'nl'], CA: ['en', 'fr'], CH: ['de', 'fr', 'it'], LU: ['fr', 'de'],
++    GB: ['en'], US: ['en'], AU: ['en'], NZ: ['en'], IE: ['en'], ZA: ['en'], SG: ['en'], IN: ['hi', 'en'],
++    DE: ['de'], AT: ['de'],
++    ES: ['es'], MX: ['es'], AR: ['es'], CO: ['es'], CL: ['es'], PE: ['es'], VE: ['es'], UY: ['es'],
++    PY: ['es'], BO: ['es'], EC: ['es'], GT: ['es'], CR: ['es'], PA: ['es'], DO: ['es'], PR: ['es'],
++    SV: ['es'], HN: ['es'], NI: ['es'], CU: ['es'],
++    IT: ['it'], BR: ['pt'], PT: ['pt'],
++    RU: ['ru'], UA: ['uk'], BY: ['ru'],
++    PL: ['pl'], NL: ['nl'], SE: ['sv'], NO: ['no'], DK: ['da'], FI: ['fi'],
++    TR: ['tr'], JP: ['ja'], KR: ['ko'], CN: ['zh'], TW: ['zh'], HK: ['zh'],
++    CZ: ['cs'], HU: ['hu'], RO: ['ro'], GR: ['el'], IL: ['he'], SA: ['ar'], AE: ['ar'], EG: ['ar'],
++    TH: ['th'], VN: ['vi'], ID: ['id'], IR: ['fa'],
++    HR: ['hr'], RS: ['sr'], SK: ['sk'], SI: ['sl'], BG: ['bg'], IS: ['is'], LV: ['lv'], LT: ['lt'], EE: ['et'],
++};
++
++const fold = (value) => String(value)
++    .normalize('NFD')
++    .replace(/[\u0300-\u036f]/g, '')
++    .toLowerCase();
++
++const escapePattern = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
++
++const aliases = new Map();
++LANGUAGE_TABLE.forEach(({ code, codes, names, tags }) => {
++    [code, ...codes, ...names, ...tags].forEach((alias) => {
++        const key = fold(alias);
++        if (!aliases.has(key)) {
++            aliases.set(key, code);
++        }
++    });
++});
++
++const normalizePreferred = (value) => {
++    if (typeof value !== 'string') {
++        return null;
++    }
++    const raw = value.trim();
++    if (raw.length === 0) {
++        return null;
++    }
++    const candidates = [raw, ...raw.split(/[^a-z0-9]+/i)]
++        .map((part) => part.trim())
++        .filter((part) => part.length > 0);
++    for (const candidate of candidates) {
++        const code = aliases.get(fold(candidate));
++        if (code !== undefined) {
++            return code;
++        }
++    }
++    return null;
++};
++
++const languagePatterns = LANGUAGE_TABLE.map(({ code, codes, names, tags }) => {
++    const tokens = [
++        ...names,
++        ...tags,
++        ...codes.filter((token) => (
++            token.length >= 3 && !UNSAFE_TEXT_CODES.has(token)
++        )),
++    ].map((token) => escapePattern(fold(token)));
++    return {
++        code,
++        pattern: new RegExp(`(?<![a-z0-9])(?:${tokens.join('|')})(?![a-z0-9])`, 'i'),
++    };
++});
++
++const CYRILLIC_PATTERN = /[\u0400-\u04FF]/;
++const FLAG_PATTERN = /([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])/gu;
++const MULTI_PATTERN = /(?<![a-z0-9])(?:multi(?:[- ._]?(?:audio|subs?))?|dual[- ._]?audio)(?![a-z0-9])/i;
++const SUBTITLE_MARKER = /(?<![a-z0-9])(?:vostfr|vost|sous[- ]?titres?|subtitles?|subs?)(?![a-z0-9])/i;
++const FRENCH_SUBTITLES = /(?<![a-z0-9])(?:vostfr|vost[- ._]?fr|subfrench|subs?[- ._]?(?:fr|fre|fra|french)|french[- ._]?subs?|fr[- ._]?subs?)(?![a-z0-9])/i;
++
++const countryOf = (first, second) => (
++    String.fromCharCode(65 + first.codePointAt(0) - 0x1F1E6) +
++    String.fromCharCode(65 + second.codePointAt(0) - 0x1F1E6)
++);
++
++const detectStreamLanguages = (stream) => {
++    const audio = new Set();
++    const subtitles = new Set();
++    let multi = false;
++    if (!stream || typeof stream !== 'object') {
++        return { audio, subtitles, multi };
++    }
++    const hints = stream.behaviorHints && typeof stream.behaviorHints === 'object' ?
++        stream.behaviorHints
++        :
++        {};
++    const rawText = [
++        stream.name,
++        stream.title,
++        stream.description,
++        stream.quality,
++        stream.codec,
++        stream.audio,
++        hints.filename,
++    ]
++        .filter((value) => typeof value === 'string' && value.length > 0)
++        .join(' ');
++    const text = fold(rawText);
++
++    languagePatterns.forEach(({ code, pattern }) => {
++        if (pattern.test(text)) {
++            audio.add(code);
++        }
++    });
++    if (CYRILLIC_PATTERN.test(rawText)) {
++        audio.add('ru');
++    }
++    for (const match of rawText.matchAll(FLAG_PATTERN)) {
++        const languages = COUNTRIES[countryOf(match[1], match[2])];
++        if (languages) {
++            languages.forEach((code) => audio.add(code));
++        }
++    }
++    if (MULTI_PATTERN.test(text)) {
++        multi = true;
++    }
++
++    const hintedAudio = Array.isArray(hints.dowflowAudioLanguages) ?
++        hints.dowflowAudioLanguages
++        :
++        [];
++    hintedAudio.forEach((value) => {
++        const raw = String(value).trim();
++        if (raw.toLowerCase() === 'multi') {
++            multi = true;
++            return;
++        }
++        const code = normalizePreferred(raw);
++        if (code) {
++            audio.add(code);
++        }
++    });
++    const hintedSubtitles = Array.isArray(hints.dowflowSubtitleLanguages) ?
++        hints.dowflowSubtitleLanguages
++        :
++        [];
++    hintedSubtitles.forEach((value) => {
++        const code = normalizePreferred(String(value).trim());
++        if (code) {
++            subtitles.add(code);
++        }
++    });
++
++    if (SUBTITLE_MARKER.test(text)) {
++        audio.forEach((code) => subtitles.add(code));
++    }
++    if (FRENCH_SUBTITLES.test(text)) {
++        subtitles.add('fr');
++    }
++
++    return { audio, subtitles, multi };
++};
++
++const streamTier = (stream, preferredAudio, preferredSubtitles) => {
++    const { audio, subtitles, multi } = detectStreamLanguages(stream);
++    if (preferredAudio && audio.has(preferredAudio)) {
++        return 0;
++    }
++    if (
++        preferredSubtitles &&
++        (subtitles.has(preferredSubtitles) || (!preferredAudio && audio.has(preferredSubtitles)))
++    ) {
++        return 1;
++    }
++    if (multi && (preferredAudio || preferredSubtitles)) {
++        return 2;
++    }
++    // Explicitly another audio language: the worst place. A release whose
++    // language is unknown keeps its chance in the middle of the list.
++    if (audio.size > 0) {
++        return 4;
++    }
++    return 3;
++};
++
++const orderStreamsByLanguage = (streams, preference) => {
++    if (!Array.isArray(streams) || streams.length < 2 || !preference) {
++        return streams;
++    }
++    const preferredAudio = normalizePreferred(preference.audio);
++    const preferredSubtitles = normalizePreferred(preference.subtitles);
++    if (!preferredAudio && !preferredSubtitles) {
++        return streams;
++    }
++    const entries = streams.map((stream, index) => ({
++        stream,
++        index,
++        tier: streamTier(stream, preferredAudio, preferredSubtitles),
++    }));
++    if (entries.every((entry) => entry.tier === entries[0].tier)) {
++        return streams;
++    }
++    entries.sort((left, right) => left.tier - right.tier || left.index - right.index);
++    return entries.map((entry) => entry.stream);
++};
++
++module.exports = {
++    detectStreamLanguages,
++    normalizePreferred,
++    orderStreamsByLanguage,
++    streamTier,
++};
 diff --git a/src/routes/Details/Streams/useStreamPlay.ts b/src/routes/Details/Streams/useStreamPlay.ts
 index fea13b8..dc2b6e0 100644
 --- a/src/routes/Details/Streams/useStreamPlay.ts
@@ -6495,10 +6777,19 @@ index 0000000..4ced752
 +
 +export default useStreamPrefetch;
 diff --git a/src/routes/Details/Streams/useStreamsByAddon.ts b/src/routes/Details/Streams/useStreamsByAddon.ts
-index 569f5f7..54f73a5 100644
+index 569f5f7..907cc3a 100644
 --- a/src/routes/Details/Streams/useStreamsByAddon.ts
 +++ b/src/routes/Details/Streams/useStreamsByAddon.ts
-@@ -13,6 +13,112 @@ type StreamsByAddon = {
+@@ -1,6 +1,8 @@
+ // Copyright (C) 2017-2026 Smart code 203358507
+ 
+ import { useMemo } from 'react';
++import { useProfile } from 'stremio/common';
++import { orderStreamsByLanguage } from './streamLanguage';
+ 
+ type StreamGroup = {
+     addon: Addon,
+@@ -13,7 +15,134 @@ type StreamsByAddon = {
      total: number,
  };
  
@@ -6594,32 +6885,65 @@ index 569f5f7..54f73a5 100644
 +// audio and subtitles, codec, seeders, resolution). Sorting its rows again by
 +// resolution here put an English 4K HEVC above the French 1080p H.264 release
 +// the user asked for. Only the other addons keep the resolution/seeders sort.
++// DowFlow: the audio and subtitle languages chosen in the Player settings
++// apply to every addon, online ones included: Torrentio used to keep its own
++// order, where French releases stayed below Russian, German or English ones.
 +const DOWFLOW_ADDON_ID = 'org.dowflow.extension';
++
++type StreamLanguagePreference = {
++    audio?: string | null,
++    subtitles?: string | null,
++};
 +
 +const hasDowflowRank = (stream: Stream): boolean => {
 +    const hints = (stream as Stream & { behaviorHints?: { dowflowRank?: unknown } }).behaviorHints;
 +    return hints !== undefined && typeof hints === 'object' && typeof hints.dowflowRank === 'number';
 +};
 +
-+export const orderAddonStreams = (addon: Addon, streams: Stream[]): Stream[] => {
++export const orderAddonStreams = (
++    addon: Addon,
++    streams: Stream[],
++    preference?: StreamLanguagePreference,
++): Stream[] => {
 +    if (addon?.manifest?.id === DOWFLOW_ADDON_ID || streams.some(hasDowflowRank)) {
-+        return streams;
++        return orderStreamsByLanguage(streams, preference);
 +    }
-+    return withDeadTorrentsLast(byResolutionThenSources(streams));
++    const ordered = orderStreamsByLanguage(byResolutionThenSources(streams), preference);
++    // A dead torrent stays at the end even when its language is preferred.
++    return withDeadTorrentsLast(ordered);
 +};
 +
  const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
++    const profile = useProfile();
++    const audioLanguage = profile?.settings?.audioLanguage;
++    const subtitlesLanguage = profile?.settings?.subtitlesLanguage;
++    const preference = useMemo(
++        () => ({ audio: audioLanguage, subtitles: subtitlesLanguage }),
++        [audioLanguage, subtitlesLanguage],
++    );
      return useMemo(() => {
          const groups: StreamGroup[] = [];
-@@ -22,7 +128,7 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
+         let loadingCount = 0;
+@@ -22,7 +151,7 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
              if (content.type === 'Loading') {
                  loadingCount++;
              } else if (content.type === 'Ready' && content.content.length > 0) {
 -                groups.push({ addon, streams: content.content });
-+                groups.push({ addon, streams: orderAddonStreams(addon, content.content) });
++                groups.push({ addon, streams: orderAddonStreams(addon, content.content, preference) });
                  total += content.content.length;
              }
          });
+@@ -32,8 +161,8 @@ const useStreamsByAddon = (streams: MetaDetails['streams']): StreamsByAddon => {
+             loadingCount,
+             total,
+         };
+-    }, [streams]);
++    }, [streams, preference]);
+ };
+ 
+-export type { StreamGroup };
++export type { StreamGroup, StreamLanguagePreference };
+ export default useStreamsByAddon;
 diff --git a/src/routes/Details/Videos/Video.tsx b/src/routes/Details/Videos/Video.tsx
 index fba1e02..fb8ea98 100644
 --- a/src/routes/Details/Videos/Video.tsx
@@ -11499,6 +11823,120 @@ index 0000000..c443e19
 +            error: null,
 +            canTranscodeStream: true,
 +        })).toBe(false);
++    });
++});
+diff --git a/tests/streamLanguage.spec.js b/tests/streamLanguage.spec.js
+new file mode 100644
+index 0000000..7297d4b
+--- /dev/null
++++ b/tests/streamLanguage.spec.js
+@@ -0,0 +1,108 @@
++// Copyright (C) 2026 DowFlow
++
++const {
++    detectStreamLanguages,
++    normalizePreferred,
++    orderStreamsByLanguage,
++} = require('../src/routes/Details/Streams/streamLanguage');
++
++const french = { audio: 'fre', subtitles: 'fre' };
++
++const torrentioRow = (name, description) => ({ name, description });
++
++describe('normalizePreferred', () => {
++    test('maps the codes stored in the Player settings', () => {
++        expect(normalizePreferred('fre')).toBe('fr');
++        expect(normalizePreferred('fra')).toBe('fr');
++        expect(normalizePreferred('fr')).toBe('fr');
++        expect(normalizePreferred('Français')).toBe('fr');
++        expect(normalizePreferred('pt-BR')).toBe('pt');
++        expect(normalizePreferred(null)).toBe(null);
++        expect(normalizePreferred('')).toBe(null);
++    });
++});
++
++describe('detectStreamLanguages', () => {
++    test('reads the Torrentio flags and release names', () => {
++        const frenchRelease = detectStreamLanguages(torrentioRow(
++            'Torrentio 1080p',
++            'Dexter.Resurrection.S01E01.MULTI.VFF.1080p.WEBrip.EAC3.5.1.x265-TyHD\n👤 1 💾 766.27 MB ⚙️ EXT\nMulti Audio / 🇬🇧 / 🇫🇷',
++        ));
++        expect(frenchRelease.audio.has('fr')).toBe(true);
++        expect(frenchRelease.audio.has('en')).toBe(true);
++        expect(frenchRelease.multi).toBe(true);
++
++        const russianRelease = detectStreamLanguages(torrentioRow(
++            'L2',
++            'Dexter.Resurrection.S01E01.1080p.Kerob.mkv\n👤 1 💾 1.92 GB ⚙️ Rutor\n🇷🇺',
++        ));
++        expect(russianRelease.audio.has('ru')).toBe(true);
++        expect(russianRelease.audio.has('fr')).toBe(false);
++    });
++
++    test('does not take a French subtitle release for a French audio one', () => {
++        const release = detectStreamLanguages(torrentioRow(
++            'Torrentio 1080p',
++            'Dexter.Resurrection.S01E01.VOSTFR.1080p.WEB.H264',
++        ));
++        expect(release.subtitles.has('fr')).toBe(true);
++        expect(release.audio.has('fr')).toBe(false);
++    });
++
++    test('reads the DowFlow language hints', () => {
++        const release = detectStreamLanguages({
++            name: 'DowFlow 1080p',
++            description: 'Dexter.Resurrection.S01E01.1080p.WEB.H264',
++            behaviorHints: {
++                dowflowAudioLanguages: ['en', 'fr', 'multi'],
++                dowflowSubtitleLanguages: ['fr'],
++            },
++        });
++        expect(release.audio.has('fr')).toBe(true);
++        expect(release.subtitles.has('fr')).toBe(true);
++        expect(release.multi).toBe(true);
++    });
++});
++
++describe('orderStreamsByLanguage', () => {
++    test('moves French audio releases above Russian, German and English ones', () => {
++        const streams = [
++            torrentioRow('L2', 'Dexter.Resurrection.S01E01.1080p.Kerob.mkv\n👤 1 💾 1.92 GB ⚙️ Rutor\n🇷🇺'),
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.GERMAN.DL.1080p.WEB.H264\n👤 5 💾 1.5 GB\n🇩🇪'),
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.ENGLISH.1080p.WEB.H264\n👤 8 💾 1.6 GB\n🇬🇧'),
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.MULTI.VFF.1080p.WEBrip.EAC3.5.1.x265-TyHD\n👤 1 💾 766.27 MB\nMulti Audio / 🇬🇧 / 🇫🇷'),
++        ];
++        const ordered = orderStreamsByLanguage(streams, french);
++        expect(ordered[0].description).toContain('MULTI.VFF');
++        expect(ordered.slice(1).map((stream) => stream.description)).toEqual([
++            'Dexter.Resurrection.S01E01.1080p.Kerob.mkv\n👤 1 💾 1.92 GB ⚙️ Rutor\n🇷🇺',
++            'Dexter.Resurrection.S01E01.GERMAN.DL.1080p.WEB.H264\n👤 5 💾 1.5 GB\n🇩🇪',
++            'Dexter.Resurrection.S01E01.ENGLISH.1080p.WEB.H264\n👤 8 💾 1.6 GB\n🇬🇧',
++        ]);
++    });
++
++    test('keeps the order of the rows that share the same tier', () => {
++        const streams = [
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.MULTI.1080p.WEB.H265-TFA\n👤 1 💾 1.64 GB\nMulti Audio'),
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.1080p.WEB.H264\n👤 20 💾 1.2 GB'),
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.VOSTFR.1080p.WEB.H264'),
++            torrentioRow('L2', 'Dexter.Resurrection.S01E01.1080p.Kerob.mkv\n👤 1 💾 1.92 GB\n🇷🇺'),
++        ];
++        const ordered = orderStreamsByLanguage(streams, french);
++        expect(ordered.map((stream) => stream.description)).toEqual([
++            'Dexter.Resurrection.S01E01.VOSTFR.1080p.WEB.H264',
++            'Dexter.Resurrection.S01E01.MULTI.1080p.WEB.H265-TFA\n👤 1 💾 1.64 GB\nMulti Audio',
++            'Dexter.Resurrection.S01E01.1080p.WEB.H264\n👤 20 💾 1.2 GB',
++            'Dexter.Resurrection.S01E01.1080p.Kerob.mkv\n👤 1 💾 1.92 GB\n🇷🇺',
++        ]);
++    });
++
++    test('leaves the list untouched without a preference', () => {
++        const streams = [
++            torrentioRow('L2', 'Dexter.Resurrection.S01E01.1080p.Kerob.mkv\n🇷🇺'),
++            torrentioRow('Torrentio 1080p', 'Dexter.Resurrection.S01E01.MULTI.VFF.1080p'),
++        ];
++        expect(orderStreamsByLanguage(streams, { audio: null, subtitles: null })).toBe(streams);
++        expect(orderStreamsByLanguage(streams, undefined)).toBe(streams);
 +    });
 +});
 diff --git a/tests/withStreamingServer.spec.js b/tests/withStreamingServer.spec.js

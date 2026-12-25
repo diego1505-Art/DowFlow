@@ -41,7 +41,7 @@ Music is a full player and library:
 
 - **Home and Search**: daily mixes, popular tracks, albums and artists, listening history. Search covers tracks, artists, albums and playlists with the YouTube and SoundCloud catalogs, with the server catalog as fallback.
 - **Library**: liked songs, playlists, albums and artists. DowFlow has no account, so likes, playlists and saved items stay on this device.
-- **On this device**: the local collection. It syncs the DowFlow Music folder, which is DowFlow's single download folder (default `%USERPROFILE%\Downloads\dowflow-download`), so every track downloaded in Music appears there on its own. **Add files** or drag and drop local audio (MP3, FLAC, M4A, AAC, OGG, OPUS, WAV, WebM, and MP4/M4V single-video downloads); the originals stay where they are. Missing covers are written beside the files as `<track>.jpg` (YouTube thumbnail first, then Deezer).
+- **On this device**: the local collection. It syncs the `Musique` subfolder of DowFlow's download folder (default `%USERPROFILE%\Downloads\dowflow-download\Musique`), so every track downloaded in Music appears there on its own. Videos and other files downloaded by DowFlow stay in `dowflow-download` and never appear in Music. **Add files** or drag and drop local audio (MP3, FLAC, M4A, AAC, OGG, OPUS, WAV, WebM, and MP4/M4V single-video downloads); the originals stay where they are. Missing covers are written beside the files as `<track>.jpg` (YouTube thumbnail first, then Deezer).
 - **Playlists**: create, rename, share as a `dowflow-playlist` JSON file, or import from a link (YouTube, SoundCloud, Spotify, Deezer, Apple Music) or a JSON file. Imported playlists are matched track by track, with a review step for uncertain matches.
 - **Playback**: queue, shuffle, repeat, autoplay of similar tracks, fullscreen player with animated backgrounds and visual quality modes, synced lyrics from LRCLIB when available (with an offset control), speed and pitch (key lock, presets), equalizer presets and reverb.
 - **Desktop integration**: mini-player overlay (default shortcut `Alt+Shift+O`), global and in-app keyboard shortcuts, Discord Rich Presence, 11 interface languages, themes, and an offline mode where tracks saved on this device keep playing when YouTube or the servers are unreachable.
@@ -49,7 +49,7 @@ Music is a full player and library:
 
 ### Music downloads and YouTube cookies
 
-The download button of the player sends the track to DowFlow's shared download queue (`POST /api/music/download`): `yt-dlp` writes an MP3 with its cover into the single download folder, and the track appears in **On this device** as soon as it finishes. A track already in the folder or still downloading is reused, not downloaded again. Liked songs can also be downloaded automatically from Settings → Cache & Storage, with an optional limit.
+The download button of the player sends the track to DowFlow's shared download queue (`POST /api/music/download`): `yt-dlp` writes an MP3 with its cover into the `Musique` subfolder of the download folder, and the track appears in **On this device** as soon as it finishes. A track already in the folder or still downloading is reused, not downloaded again. Liked songs can also be downloaded automatically from Settings → Cache & Storage, with an optional limit.
 
 Settings → **Cache & Storage** also shows the download folder (the same root as Video) and imports YouTube cookies in Netscape format so `yt-dlp` can use your session. Cookie files and their locations are described in [Cookies and local data](#cookies-and-local-data).
 
@@ -120,7 +120,7 @@ python -m playwright install chromium
 python launcher.py
 ```
 
-Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the folder control changes the root folder and saves it in `config.json`. DowFlow creates the `dowflow-download` subfolder again if it is deleted, and ignores other files in the root. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
+Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the folder control changes the root folder and saves it in `config.json`. DowFlow creates the `dowflow-download` subfolder again if it is deleted, and ignores other files in the root. Music downloads go into the `Musique` subfolder of `dowflow-download`. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
 
 ## DowFlow Ultimate (Stremio addon)
 

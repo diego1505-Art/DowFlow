@@ -12,6 +12,8 @@ export interface LocalTrackRecord {
   addedAt: number;
   /** Which version of the file in the download folder this track came from. */
   sourceStamp?: string;
+  /** Folder synced by DowFlow when this track was imported automatically. */
+  sourceFolder?: string;
 }
 
 export interface LocalLibraryUsage {
@@ -25,6 +27,8 @@ export interface LocalImportResult {
   failed: string[];
   /** Tracks already in the library that received their sidecar cover now. */
   coversAdded: number;
+  /** Auto-synced tracks removed because they came from another folder. */
+  removed: number;
 }
 
 export const LOCAL_AUDIO_EXTENSIONS = [

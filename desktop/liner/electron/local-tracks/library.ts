@@ -180,6 +180,7 @@ export class LocalTrackLibrary {
         duplicates: 0,
         failed: [],
         coversAdded: 0,
+        removed: 0,
       };
       await fsp.mkdir(this.filePath("audio"), { recursive: true });
       await fsp.mkdir(this.filePath("covers"), { recursive: true });
@@ -212,6 +213,7 @@ export class LocalTrackLibrary {
         duplicates: 0,
         failed: [],
         coversAdded: 0,
+        removed: 0,
       };
       let entries: Dirent[];
       try {
@@ -229,7 +231,52 @@ export class LocalTrackLibrary {
         }
       }
 
+      const resolvedFolder = path.resolve(folder);
+      const folderKey = (value: string) => {
+        const resolved = path.resolve(value);
+        return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+      };
+      const currentFolder = folderKey(resolvedFolder);
+      const fileNames = new Set(
+        entries.filter((entry) => entry.isFile()).map((entry) => entry.name),
+      );
+
       const records = [...(await this.load())];
+      // Music only keeps the tracks synced from its own folder.  A track
+      // imported by an older version (no sourceFolder yet) is kept only when
+      // the same file is still in this folder.  Files added by hand have no
+      // sourceStamp and always stay.
+      const stale = records.filter((record) => {
+        if (!record.sourceStamp) return false;
+        if (record.sourceFolder) {
+          return folderKey(record.sourceFolder) !== currentFolder;
+        }
+        return !fileNames.has(record.fileName);
+      });
+      let changed = false;
+      if (stale.length > 0) {
+        const staleIds = new Set(stale.map((record) => record.id));
+        for (let index = records.length - 1; index >= 0; index -= 1) {
+          if (staleIds.has(records[index].id)) records.splice(index, 1);
+        }
+        for (const record of stale) {
+          await fsp.rm(this.filePath("audio", record.audioFile), { force: true });
+          if (record.coverFile) {
+            await fsp.rm(this.filePath("covers", record.coverFile), {
+              force: true,
+            });
+          }
+        }
+        result.removed = stale.length;
+        changed = true;
+      }
+      for (const record of records) {
+        if (record.sourceStamp && !record.sourceFolder) {
+          record.sourceFolder = resolvedFolder;
+          changed = true;
+        }
+      }
+
       const known = new Set(records.map((record) => record.id));
       // Recognise files that are already imported before hashing them: reading
       // every track on each sync tick saturated the disk and slowed the app.
@@ -247,7 +294,6 @@ export class LocalTrackLibrary {
       await fsp.mkdir(this.filePath("audio"), { recursive: true });
       await fsp.mkdir(this.filePath("covers"), { recursive: true });
 
-      let changed = false;
       for (const entry of entries) {
         if (!entry.isFile()) continue;
         if (isPartialName(entry.name)) continue;
@@ -305,6 +351,7 @@ export class LocalTrackLibrary {
             continue;
           }
           record.sourceStamp = stamp;
+          record.sourceFolder = resolvedFolder;
           known.add(record.id);
           knownSources.add(`${record.fileName}\u0000${record.byteSize}`);
           records.push(record);

@@ -161,16 +161,51 @@ class MusicCoverBackfillTests(unittest.TestCase):
         get.assert_not_called()
 
 
+class MusicFolderTests(unittest.TestCase):
+    def test_music_folder_is_musique_inside_the_download_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(music, "MUSIC_FOLDER", None), patch.object(
+                music, "get_download_path", return_value=root
+            ):
+                folder = music._music_folder()
+
+            self.assertEqual(folder, root / music.MUSIC_SUBFOLDER)
+            self.assertEqual(music.MUSIC_SUBFOLDER, "Musique")
+            self.assertTrue(folder.is_dir())
+
+    def test_library_only_lists_tracks_in_the_music_subfolder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            music_folder = root / music.MUSIC_SUBFOLDER
+            music_folder.mkdir()
+            (music_folder / "Song.mp3").write_bytes(b"audio")
+            (root / "YouTube.mp4").write_bytes(b"video")
+            with patch.object(music, "MUSIC_FOLDER", None), patch.object(
+                music, "get_download_path", return_value=root
+            ), patch.object(download_manager, "present_entries", return_value=[]):
+                tracks = music.library_tracks()
+
+            self.assertEqual(
+                [track["filename"] for track in tracks], ["Song.mp3"]
+            )
+            self.assertEqual(
+                tracks[0]["audio_url"], f"/media/{music.MUSIC_SUBFOLDER}/Song.mp3"
+            )
+
+
 class MusicDownloadTests(unittest.TestCase):
-    def test_download_writes_into_root_and_records_the_index(self):
+    def test_download_writes_into_music_subfolder_and_records_the_index(self):
         with tempfile.TemporaryDirectory() as output:
-            media_path = Path(output) / "Track.mp3"
-            media_path.write_bytes(b"audio")
+            music_folder = Path(output) / music.MUSIC_SUBFOLDER
+            media_path = music_folder / "Track.mp3"
 
             def fake_download_media(url, **kwargs):
                 self.assertNotIn("force_folder", kwargs)
                 self.assertEqual(kwargs["download_type"], "audio")
-                self.assertEqual(Path(kwargs["output_path"]), Path(output))
+                self.assertEqual(Path(kwargs["output_path"]), music_folder)
+                Path(kwargs["output_path"]).mkdir(parents=True, exist_ok=True)
+                media_path.write_bytes(b"audio")
                 return {"filepath": str(media_path), "filename": "Track.mp3"}
 
             cover_payload = {"data": [{"album": {"cover_xl": "https://cdn/cover.jpg"}}]}
@@ -197,11 +232,14 @@ class MusicDownloadTests(unittest.TestCase):
                         )
 
             self.assertTrue(Path(result["cover_path"]).is_file())
-            self.assertEqual(result["cover_url"], "/media/Track.jpg")
+            self.assertEqual(
+                result["cover_url"], f"/media/{music.MUSIC_SUBFOLDER}/Track.jpg"
+            )
             index = download_manager.load_index(index_root=Path(output))
             self.assertEqual(len(index), 1)
             self.assertEqual(index[0]["url"], "https://www.youtube.com/watch?v=abc123")
             self.assertEqual(index[0]["title"], "Track")
+            self.assertEqual(index[0]["path"], str(media_path))
             self.assertEqual(index[0]["status"], "present")
 
 if __name__ == "__main__":

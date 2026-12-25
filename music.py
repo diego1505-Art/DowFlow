@@ -26,13 +26,36 @@ from utils import is_http_url, yt_dlp_runtime_options
 
 log = get_logger("music")
 
-# Tests and the desktop player can override the folder; otherwise Music uses
-# the single download root directly.
+# Music owns a subfolder of DowFlow's download folder so videos and other
+# downloads never show up in the Music library.  Tests and the desktop player
+# can still override the folder directly.
+MUSIC_SUBFOLDER = "Musique"
 MUSIC_FOLDER: Path | None = None
 
 
 def _music_folder() -> Path:
-    return MUSIC_FOLDER or get_download_path()
+    if MUSIC_FOLDER is not None:
+        return MUSIC_FOLDER
+    folder = get_download_path() / MUSIC_SUBFOLDER
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return folder
+
+
+def _music_media_url(folder: Path, name: str) -> str:
+    """Return the /media/ URL of a file stored in the Music folder."""
+    root = get_download_path(required=False)
+    if root is not None:
+        try:
+            relative = (folder / name).resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            pass
+        else:
+            return f"/media/{quote(relative.as_posix(), safe='/')}"
+    return f"/media/{quote(name)}"
+
 
 COVER_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 # DowFlow Music (Liner) also imports single video downloads (mp4/m4v) and
@@ -99,8 +122,10 @@ def _music_track_payload(folder: Path, path: Path, artist: str, title: str) -> d
         "filename": path.name,
         "title": title or path.stem,
         "artist": artist,
-        "audio_url": f"/media/{quote(path.name)}",
-        "cover_url": f"/media/{quote(cover_name)}" if cover_name else None,
+        "audio_url": _music_media_url(folder, path.name),
+        "cover_url": (
+            _music_media_url(folder, cover_name) if cover_name else None
+        ),
     }
 
 
@@ -221,13 +246,22 @@ def download_music_track(
     artist: str | None = None,
     progress_hook=None,
 ) -> dict[str, Any]:
-    """Download a track as audio (with optional cover) directly into the root."""
+    """Download a track as audio (with optional cover) into the Music folder."""
     from playlist import download_media
 
-    base_output = output_path or str(get_download_path())
+    if output_path:
+        root_output = Path(output_path)
+        music_output = root_output / MUSIC_SUBFOLDER
+        try:
+            music_output.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    else:
+        music_output = _music_folder()
+        root_output = music_output.parent
     result = download_media(
         url,
-        output_path=base_output,
+        output_path=str(music_output),
         download_type="audio",
         audio_format=audio_format,
         progress_hook=progress_hook,
@@ -243,6 +277,7 @@ def download_music_track(
             title or result.get("title"),
             artist,
             filepath,
+            root=music_output,
         )
         if with_cover:
             # The YouTube thumbnail is immediate. Only fall back to Deezer for
@@ -255,7 +290,7 @@ def download_music_track(
                     result["cover_url"] = cover_source
                     cover_path = _save_cover_image(filepath, cover_source, None)
             if cover_path:
-                cover_relative = os.path.relpath(cover_path, base_output).replace("\\", "/")
+                cover_relative = os.path.relpath(cover_path, root_output).replace("\\", "/")
                 result["cover_path"] = cover_path
                 result["cover_url"] = f"/media/{cover_relative}"
         elif not result.get("cover_path"):

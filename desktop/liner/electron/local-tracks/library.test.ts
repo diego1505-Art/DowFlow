@@ -288,6 +288,57 @@ describe("LocalTrackLibrary", () => {
     expect(third.coversAdded).toBe(0);
   });
 
+  it("drops auto-synced tracks when the synced folder changes", async () => {
+    const library = new LocalTrackLibrary(root);
+    const downloads = path.join(sources, "dowflow-download");
+    await fs.mkdir(downloads);
+    const video = path.join(downloads, "YouTube.mp4");
+    await fs.writeFile(video, "video bytes");
+    await settle(video);
+    const first = await library.importExternalFolder(downloads);
+    expect(first.added).toHaveLength(1);
+
+    const manual = await source("Manual---Song.mp3", "manual bytes");
+    await library.importFiles([manual]);
+
+    const musicFolder = path.join(downloads, "Musique");
+    await fs.mkdir(musicFolder);
+    const second = await library.importExternalFolder(musicFolder);
+
+    expect(second.removed).toBe(1);
+    expect((await library.list()).map((record) => record.fileName)).toEqual([
+      "Manual---Song.mp3",
+    ]);
+    await expect(
+      fs.access(path.join(root, "audio", first.added[0].audioFile)),
+    ).rejects.toThrow();
+  });
+
+  it("drops legacy downloads that are not in the synced music folder", async () => {
+    const library = new LocalTrackLibrary(root);
+    const downloads = path.join(sources, "dowflow-download");
+    await fs.mkdir(downloads);
+    const video = path.join(downloads, "YouTube.mp4");
+    await fs.writeFile(video, "video bytes");
+    await settle(video);
+    await library.importExternalFolder(downloads);
+
+    // Records saved before sourceFolder existed only carry their stamp.
+    const indexPath = path.join(root, "library.json");
+    const saved = JSON.parse(await fs.readFile(indexPath, "utf8"));
+    delete saved[0].sourceFolder;
+    await fs.writeFile(indexPath, JSON.stringify(saved));
+
+    const musicFolder = path.join(downloads, "Musique");
+    await fs.mkdir(musicFolder);
+    const result = await new LocalTrackLibrary(root).importExternalFolder(
+      musicFolder,
+    );
+
+    expect(result.removed).toBe(1);
+    expect(await new LocalTrackLibrary(root).list()).toEqual([]);
+  });
+
   it("refuses ids that could escape the library folder", async () => {
     const library = new LocalTrackLibrary(root);
     expect(await library.locate("audio", "../../etc/passwd")).toBeNull();

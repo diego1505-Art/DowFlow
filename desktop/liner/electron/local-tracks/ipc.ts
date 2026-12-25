@@ -117,7 +117,11 @@ export function setupLocalTracks(saved: SavedTrackLibrary) {
         void refreshCovers();
       }
       const result = await library.importExternalFolder(folder);
-      if (result.added.length > 0 || result.coversAdded > 0) {
+      if (
+        result.added.length > 0 ||
+        result.coversAdded > 0 ||
+        result.removed > 0
+      ) {
         notifyChanged();
       }
       if (result.added.some((record) => !record.coverFile)) {

@@ -51,7 +51,7 @@ Music is a full player and library:
 
 The download button of the player sends the track to DowFlow's shared download queue (`POST /api/music/download`): `yt-dlp` writes an MP3 with its cover into the `Musique` subfolder of the download folder, and the track appears in **On this device** as soon as it finishes. A track already in the folder or still downloading is reused, not downloaded again. Liked songs can also be downloaded automatically from Settings → Cache & Storage, with an optional limit.
 
-Settings → **Cache & Storage** also shows the download folder (the same root as Video) and imports YouTube cookies in Netscape format so `yt-dlp` can use your session. Cookie files and their locations are described in [Cookies and local data](#cookies-and-local-data).
+The download root folder is set once in the menu's **Settings** page and is shared by Video and Music. Settings → **Cache & Storage** in Music imports YouTube cookies in Netscape format so `yt-dlp` can use your session. Cookie files and their locations are described in [Cookies and local data](#cookies-and-local-data).
 
 ### How Music talks to DowFlow
 
@@ -120,7 +120,7 @@ python -m playwright install chromium
 python launcher.py
 ```
 
-Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the folder control changes the root folder and saves it in `config.json`. DowFlow creates the `dowflow-download` subfolder again if it is deleted, and ignores other files in the root. Music downloads go into the `Musique` subfolder of `dowflow-download`. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
+Downloads default to `%USERPROFILE%\Downloads\dowflow-download`; the root folder is changed in the menu's **Settings** page (next to **Stats**) and saved in `config.json`. That one setting applies to Video and Music. DowFlow creates the `dowflow-download` subfolder again if it is deleted, and ignores other files in the root. Music downloads go into the `Musique` subfolder of `dowflow-download`. Installed editions keep configuration, database, logs and native tools in `%LOCALAPPDATA%\DowFlow\data\`, shared by every edition. A source checkout keeps them in the project.
 
 ## DowFlow Ultimate (Stremio addon)
 

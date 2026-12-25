@@ -119,15 +119,6 @@
         .menu-actions { display: flex; gap: 10px; flex-wrap: wrap; }
         .action-button { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; color: #fff; background: rgba(255, 255, 255, 0.1); cursor: pointer; font: inherit; font-size: 0.84rem; }
         .action-button:hover { background: rgba(201, 96, 52, 0.25); border-color: rgba(201, 96, 52, 0.6); }
-        dialog { max-width: 440px; width: calc(100% - 32px); border: 1px solid #675044; border-radius: 18px; padding: 24px; color: #fff; background: #211914; }
-        dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
-        dialog h2 { margin-bottom: 16px; font-size: 1.2rem; }
-        dialog label { display: block; margin: 14px 0 6px; color: rgba(255, 255, 255, 0.7); font-size: 0.85rem; }
-        dialog input, dialog select { width: 100%; border: 1px solid #675044; border-radius: 10px; padding: 10px; color: #fff; background: #120e0b; font: inherit; }
-        .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
-        #downloadFolderDialog { margin: auto; }
-        #downloadFolderDialog p { color: rgba(255, 255, 255, 0.72); line-height: 1.5; }
-        #downloadFolderStatus { margin-top: 12px; overflow-wrap: anywhere; }
 
         /* The Music card starts the DowFlow Music (Liner) desktop app: this
            menu and its server stay open beside it. */
@@ -160,7 +151,10 @@
                     <span class="dot{% if has_ffmpeg %} online{% endif %}" id="ffmpegDot"></span>
                     <span id="ffmpegText">FFmpeg: {% if has_ffmpeg %}OK{% else %}not installed{% endif %}</span>
                 </div>
-                <a class="nav-link" href="/stats">Stats</a>
+                <nav class="stats-nav">
+                    <a class="nav-link" href="/stats">Stats</a>
+                    <a class="nav-link" href="/settings">Settings</a>
+                </nav>
             </header>
 
             <section class="hero">
@@ -216,49 +210,7 @@
         </section>
     </main>
 
-    <dialog id="downloadFolderDialog" aria-labelledby="downloadFolderTitle">
-        <h2 id="downloadFolderTitle">Choose a root folder</h2>
-        <p>DowFlow saves every download in a <strong>dowflow-download</strong> folder inside the root folder you choose. Other files in the root are ignored.</p>
-        <p id="downloadFolderStatus">No folder selected.</p>
-        <div class="dialog-actions">
-            <button class="action-button" id="chooseDownloadFolderButton" type="button">Choose root folder</button>
-        </div>
-    </dialog>
-
     <script>
-        const folderDialog = document.getElementById("downloadFolderDialog");
-        const folderStatus = document.getElementById("downloadFolderStatus");
-        const chooseFolderButton = document.getElementById("chooseDownloadFolderButton");
-
-        async function refreshFolderStatus() {
-            try {
-                const response = await fetch("/api/download-folder");
-                const data = await response.json();
-                folderStatus.textContent = data.path ? "Downloads: " + data.path : "No folder selected.";
-                if (data.required && !folderDialog.open) folderDialog.showModal();
-            } catch {
-                folderStatus.textContent = "Unable to read the download folder.";
-            }
-        }
-
-        chooseFolderButton.addEventListener("click", async () => {
-            chooseFolderButton.disabled = true;
-            try {
-                const response = await fetch("/api/download-folder/select", { method: "POST" });
-                const data = await response.json();
-                if (data.success) {
-                    folderStatus.textContent = "Downloads: " + data.path;
-                    folderDialog.close();
-                } else if (data.error) {
-                    folderStatus.textContent = data.error;
-                }
-            } catch {
-                folderStatus.textContent = "Unable to open the folder picker.";
-            } finally {
-                chooseFolderButton.disabled = false;
-            }
-        });
-
         // The Music card starts the DowFlow Music (Liner) desktop app. The
         // desktop shell exposes a pywebview bridge; a browser tab calls the
         // local server. The menu stays open in both cases.
@@ -326,8 +278,6 @@
             event.preventDefault();
             void openMusicApp();
         });
-
-        void refreshFolderStatus();
     </script>
     {% if is_frozen %}
     <script src="{{ url_for('static', filename='dependencies-loading.js') }}"></script>

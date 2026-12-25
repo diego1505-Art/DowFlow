@@ -2349,55 +2349,6 @@ if (!gotTheLock) {
       }
     });
 
-    handleTrusted("dowflow:choose-download-root", async (event) => {
-      const backend = await findDowflowBackend();
-      if (!backend) {
-        return {
-          success: false,
-          error:
-            "DowFlow is not running: open the DowFlow app (start.bat) and try again.",
-        };
-      }
-      const options: OpenDialogOptions = {
-        title: "Choisir le dossier de téléchargement",
-        properties: ["openDirectory", "createDirectory"],
-      };
-      const owner = BrowserWindow.fromWebContents(event.sender);
-      const selection = owner
-        ? await dialog.showOpenDialog(owner, options)
-        : await dialog.showOpenDialog(options);
-      const folder = selection.filePaths[0];
-      if (selection.canceled || !folder) {
-        return { success: false, cancelled: true };
-      }
-      try {
-        const response = await fetch(`${backend}/api/music/download-root`, {
-          method: "POST",
-          headers: desktopHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ path: folder }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        const data = (await response.json().catch(() => ({}))) as {
-          success?: boolean;
-          path?: string;
-          error?: string;
-        };
-        if (!response.ok || data.success !== true || !data.path) {
-          return {
-            success: false,
-            error: data.error || `DowFlow answered HTTP ${response.status}.`,
-          };
-        }
-        syncLocalTracksNow();
-        return { success: true, path: data.path };
-      } catch (error) {
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    });
-
     handleTrusted("dowflow:open-download-root", async () => {
       const backend = await findDowflowBackend();
       if (!backend) {

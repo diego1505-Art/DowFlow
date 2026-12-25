@@ -230,11 +230,6 @@ const SETTING_ITEMS: { tabId: TabId; titleKey: string; descKey?: string }[] = [
   },
   {
     tabId: "Storage",
-    titleKey: "settings.storage.download_root",
-    descKey: "settings.storage.download_root_desc",
-  },
-  {
-    tabId: "Storage",
     titleKey: "settings.storage.cookies_title",
     descKey: "settings.storage.cookies_desc",
   },

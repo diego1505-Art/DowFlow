@@ -836,14 +836,12 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                     timeout=8000,
                 )
 
-                # "Choose from downloads" is gone, and the folder button
-                # explains where DowFlow saves its files.
+                # "Choose from downloads" is gone; the root folder control
+                # lives in the menu Settings page now, not on this page.
                 self.assertEqual(page.locator("#chooseDownloadedVideo").count(), 0)
-                self.assertIn(
-                    "dowflow-download",
-                    page.get_attribute("#folderMenuToggle", "title"),
-                )
-                self.assertIn("Root folder", page.get_attribute("#folderMenuToggle", "title"))
+                self.assertEqual(page.locator("#folderMenuToggle").count(), 0)
+                self.assertEqual(page.locator("#chooseDownloadFolder").count(), 0)
+                self.assertEqual(page.locator("#downloadFolderPath").count(), 0)
 
                 first = Path(self.temporary.name) / "local-one.mp4"
                 second = Path(self.temporary.name) / "local-two.mp4"

@@ -103,12 +103,6 @@ export interface LinerElectronApi {
     domains?: string[];
     error?: string;
   }>;
-  chooseDownloadRoot: () => Promise<{
-    success: boolean;
-    cancelled?: boolean;
-    path?: string;
-    error?: string;
-  }>;
   openDownloadRoot: () => Promise<{ success: boolean; error?: string }>;
   fetchLyrics: (request: {
     path: string;
@@ -393,7 +387,6 @@ const api: LinerElectronApi = {
     ipcRenderer.invoke("dowflow:download-status", jobId),
   musicSettings: () => ipcRenderer.invoke("dowflow:music-settings"),
   importCookies: () => ipcRenderer.invoke("dowflow:import-cookies"),
-  chooseDownloadRoot: () => ipcRenderer.invoke("dowflow:choose-download-root"),
   openDownloadRoot: () => ipcRenderer.invoke("dowflow:open-download-root"),
   fetchLyrics: (request) => ipcRenderer.invoke("lyrics:fetch", request),
   openExportFolder: () => ipcRenderer.invoke("shell:open-export-folder"),

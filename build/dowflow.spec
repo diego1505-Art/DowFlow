@@ -18,15 +18,18 @@ if BUILD_SCOPE not in {"all", "video", "music", "film", "anime"}:
 template_sets = {
     "all": [
         "menu.html", "download.html", "coming_soon.html", "film.html",
-        "stats.html", "_dependency_loading.html",
+        "stats.html", "settings.html", "_dependency_loading.html",
     ],
-    "video": ["download.html", "stats.html", "_dependency_loading.html"],
+    "video": [
+        "download.html", "stats.html", "settings.html",
+        "_dependency_loading.html",
+    ],
     "music": [
         "menu.html", "download.html", "coming_soon.html", "film.html",
-        "stats.html", "_dependency_loading.html",
+        "stats.html", "settings.html", "_dependency_loading.html",
     ],
-    "film": ["film.html", "coming_soon.html"],
-    "anime": ["coming_soon.html"],
+    "film": ["film.html", "coming_soon.html", "settings.html"],
+    "anime": ["coming_soon.html", "settings.html"],
 }
 templates = [(str(PROJECT_ROOT / "templates" / name), "templates") for name in template_sets[BUILD_SCOPE]]
 static_files = [

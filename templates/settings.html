@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DowFlow — Settings</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
+  <style>
+    .settings-panel {
+      padding: 20px;
+      border: 1px solid var(--dw-border);
+      border-radius: var(--dw-radius);
+      background: var(--dw-surface-2);
+    }
+    .settings-panel + .settings-panel { margin-top: 18px; }
+    .settings-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+      padding-top: 14px;
+    }
+    .settings-row strong { display: block; font-size: 1rem; }
+    .settings-row p {
+      max-width: 760px;
+      margin-top: 6px;
+      color: var(--dw-muted);
+      font-size: .9rem;
+      line-height: 1.55;
+    }
+    .settings-row code { color: var(--dw-text); }
+    .settings-paths {
+      display: grid;
+      gap: 10px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--dw-border);
+    }
+    .settings-paths div { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .settings-paths dt {
+      min-width: 130px;
+      color: var(--dw-subtle);
+      font-size: .72rem;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .settings-paths dd { color: var(--dw-muted); font-size: .9rem; overflow-wrap: anywhere; }
+    .settings-message { min-height: 1.3em; margin-top: 12px; color: var(--dw-muted); font-size: .88rem; }
+    .settings-message.error { color: #ff8b91; }
+    .settings-message.success { color: #8be2aa; }
+    .settings-pill { white-space: nowrap; }
+  </style>
+</head>
+<body class="stats-page settings-page">
+  <main class="page">
+    <section class="shell">
+      <header class="topbar">
+        <a class="brand" href="/">
+          <div class="brand-mark">▼</div>
+          <div class="brand-copy"><h1>DowFlow</h1><p>Settings for the whole interface</p></div>
+        </a>
+        <nav class="stats-nav">
+          <a class="nav-link" href="/">Home</a>
+          <a class="nav-link" href="/stats">Stats</a>
+          <a class="nav-link active" href="/settings">Settings</a>
+        </nav>
+      </header>
+      <section class="stats-content">
+        <div class="stats-heading">
+          <div>
+            <div class="eyebrow">Menu</div>
+            <h2>Settings</h2>
+            <p>Useful options shared by Video, Music and the rest of DowFlow.</p>
+          </div>
+        </div>
+
+        <section class="settings-panel" aria-labelledby="downloadSettingsTitle">
+          <div class="panel-heading">
+            <h3 id="downloadSettingsTitle">Download folder</h3>
+            <span>Used by Video and Music</span>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>Root folder</strong>
+              <p>
+                DowFlow saves every download in a <code>dowflow-download</code> folder
+                inside this root. Video files stay there; Music puts its tracks in the
+                <code>Musique</code> subfolder.
+              </p>
+            </div>
+            <button class="ghost-button" id="changeDownloadFolder" type="button">Change folder…</button>
+          </div>
+          <dl class="settings-paths">
+            <div><dt>Root folder</dt><dd id="downloadRootPath">Loading…</dd></div>
+            <div><dt>Download folder</dt><dd id="downloadFolderPath">Loading…</dd></div>
+          </dl>
+          <p class="settings-message" id="settingsMessage" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="settings-panel" aria-labelledby="toolsSettingsTitle">
+          <div class="panel-heading">
+            <h3 id="toolsSettingsTitle">Media tools</h3>
+            <span>Used by every download</span>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>FFmpeg</strong>
+              <p>
+                Merges video and audio and converts music files. DowFlow also uses
+                it for thumbnails and subtitles.
+              </p>
+            </div>
+            <span class="status-pill settings-pill" id="settingsFfmpeg">Checking…</span>
+          </div>
+        </section>
+      </section>
+      <footer class="footer">
+        <span>DowFlow — Universal Media Experience</span>
+        <span>Saved changes apply to Video and Music</span>
+      </footer>
+    </section>
+  </main>
+  <script>
+    const folderButton = document.getElementById("changeDownloadFolder");
+    const rootPath = document.getElementById("downloadRootPath");
+    const folderPath = document.getElementById("downloadFolderPath");
+    const message = document.getElementById("settingsMessage");
+    const ffmpegPill = document.getElementById("settingsFfmpeg");
+
+    function showMessage(text, kind) {
+      message.textContent = text || "";
+      message.className = "settings-message" + (kind ? " " + kind : "");
+    }
+
+    function showFolder(data) {
+      rootPath.textContent = data.root || "—";
+      folderPath.textContent = data.path || "No folder selected.";
+    }
+
+    async function loadFolder() {
+      try {
+        const response = await fetch("/api/download-folder", { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Unable to read the download folder.");
+        showFolder(data);
+      } catch (error) {
+        folderPath.textContent = "Download folder unavailable.";
+        showMessage(error.message || "Unable to read the download folder.", "error");
+      }
+    }
+
+    folderButton.addEventListener("click", async () => {
+      folderButton.disabled = true;
+      showMessage("Opening the folder picker…");
+      try {
+        const response = await fetch("/api/download-folder/select", { method: "POST" });
+        const data = await response.json();
+        if (data.success) {
+          await loadFolder();
+          showMessage("Download folder updated for Video and Music.", "success");
+        } else if (data.error) {
+          showMessage(data.error, "error");
+        } else {
+          showMessage("");
+        }
+      } catch (error) {
+        showMessage(error.message || "Unable to open the folder picker.", "error");
+      } finally {
+        folderButton.disabled = false;
+      }
+    });
+
+    async function loadFfmpeg() {
+      try {
+        const response = await fetch("/check-ffmpeg", { cache: "no-store" });
+        const data = await response.json();
+        ffmpegPill.textContent = data.has_ffmpeg ? "OK" : "Not installed";
+        ffmpegPill.classList.add(data.has_ffmpeg ? "success" : "failed");
+      } catch (error) {
+        ffmpegPill.textContent = "Unavailable";
+        ffmpegPill.classList.add("failed");
+      }
+    }
+
+    void loadFolder();
+    void loadFfmpeg();
+  </script>
+  {% if is_frozen %}
+  <script src="{{ url_for('static', filename='update.js') }}" defer></script>
+  {% endif %}
+</body>
+</html>

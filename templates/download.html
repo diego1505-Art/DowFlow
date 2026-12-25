@@ -1603,60 +1603,6 @@
             margin-top: 12px;
         }
 
-        .folder-menu {
-            position: relative;
-        }
-
-        .folder-menu-toggle {
-            width: 48px;
-            min-height: 48px;
-            padding: 0;
-            font-size: 1.35rem;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            color: rgba(255, 255, 255, 0.82);
-        }
-
-        .folder-menu-toggle svg {
-            width: 21px;
-            height: 21px;
-        }
-
-        .folder-menu-popover {
-            position: absolute;
-            z-index: 20;
-            top: calc(100% + 6px);
-            right: 0;
-            display: none;
-            min-width: 230px;
-            padding: 8px;
-            border: 1px solid rgba(255, 255, 255, 0.18);
-            border-radius: 12px;
-            background: rgba(18, 18, 18, 0.96);
-            box-shadow: 0 16px 36px rgba(0, 0, 0, 0.38);
-        }
-
-        .folder-menu:hover .folder-menu-popover,
-        .folder-menu:focus-within .folder-menu-popover {
-            display: block;
-        }
-
-        .folder-menu-popover button {
-            width: 100%;
-            justify-content: flex-start;
-            border-radius: 8px;
-            padding: 10px 12px;
-        }
-
-        .download-folder-path {
-            display: block;
-            margin-top: 8px;
-            color: rgba(255, 255, 255, 0.62);
-            font-size: 0.78rem;
-            overflow-wrap: anywhere;
-        }
-
         .local-file-name {
             min-height: 20px;
             color: rgba(255, 255, 255, 0.72);
@@ -1885,18 +1831,8 @@
                         <div class="local-picker">
                             <button class="btn btn-secondary" type="button" id="pickLocalFile" title="Choose one or more local videos or music files. Several files play as a playlist.">Choose local files</button>
                             <input id="localVideoFile" type="file" accept="video/*,audio/*,.mkv,.m4v,.avi,.mov,.webm,.mp3,.m4a,.flac,.wav,.ogg,.opus" multiple hidden>
-                            <div class="folder-menu">
-                                <button class="btn btn-secondary folder-menu-toggle" type="button" id="folderMenuToggle" aria-label="Root folder settings" aria-haspopup="true" title="Root folder. DowFlow saves every download in the dowflow-download folder inside it. Other files in the root are ignored. Click to change the root folder.">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
-                                </button>
-                                <div class="folder-menu-popover" role="menu">
-                                    <button class="btn btn-secondary" type="button" id="chooseDownloadFolder" role="menuitem">Change root folder…</button>
-                                </div>
-                            </div>
                         </div>
                         <div class="local-file-name" id="localFileName">No local file selected.</div>
-                        <span class="download-folder-path" id="downloadFolderPath">Loading download folder...</span>
-
                         <span class="field-label" id="downloadTypeLabel">Download type</span>
                         <div class="download-type-selector" role="group" aria-labelledby="downloadTypeLabel">
                             <button class="btn btn-secondary" type="button" data-type="audio">Audio</button>
@@ -2210,8 +2146,7 @@ https://example.com/video..."
         const pickLocalFile = document.getElementById("pickLocalFile");
         const localVideoFile = document.getElementById("localVideoFile");
         const localFileName = document.getElementById("localFileName");
-        const chooseDownloadFolder = document.getElementById("chooseDownloadFolder");
-        const downloadFolderPath = document.getElementById("downloadFolderPath");
+
         const openBatchBtn = document.getElementById("openBatchBtn");
         const batchModal = document.getElementById("batchModal");
         const batchDialog = document.getElementById("batchDialog");
@@ -2310,41 +2245,6 @@ https://example.com/video..."
                     ffmpegDot.classList.remove("online");
                     ffmpegText.textContent = "Server: offline";
                 });
-        }
-
-        async function refreshDownloadFolder() {
-            try {
-                const response = await fetch("/api/download-folder");
-                const data = await response.json();
-                downloadFolderPath.textContent = data.path
-                    ? "Download folder: " + data.path
-                    : "Choose a root folder to continue.";
-                downloadFolderPath.title = data.root
-                    ? "Root folder: " + data.root + ". DowFlow keeps its files in the dowflow-download subfolder."
-                    : "";
-            } catch {
-                downloadFolderPath.textContent = "Download folder unavailable.";
-            }
-        }
-
-        async function selectDownloadFolder() {
-            chooseDownloadFolder.disabled = true;
-            try {
-                const response = await fetch("/api/download-folder/select", { method: "POST" });
-                const data = await response.json();
-                if (data.success) {
-                    downloadFolderPath.textContent = "Download folder: " + data.path;
-                    downloadFolderPath.title = data.root
-                        ? "Root folder: " + data.root + ". DowFlow keeps its files in the dowflow-download subfolder."
-                        : "";
-                } else if (data.error) {
-                    updateStatus("Unable to select folder: " + data.error, "error");
-                }
-            } catch {
-                updateStatus("Unable to open the folder picker.", "error");
-            } finally {
-                chooseDownloadFolder.disabled = false;
-            }
         }
 
         function formatSpeed(bytesPerSec) {
@@ -4452,7 +4352,6 @@ https://example.com/video..."
         }
 
         pickLocalFile.addEventListener("click", () => localVideoFile.click());
-        chooseDownloadFolder.addEventListener("click", selectDownloadFolder);
         localPlaylistCloseBtn.addEventListener("click", () => {
             // Fold the playlist away; the current track keeps playing and the
             // banner opens the same list again.
@@ -4463,7 +4362,6 @@ https://example.com/video..."
             localPlaylistPanel.hidden = false;
             syncLocalPlaylistBanner();
         });
-        void refreshDownloadFolder();
         openBatchBtn.addEventListener("click", () => {
             setBatchModalVisible(true);
             void fillBatchFromRunningList();

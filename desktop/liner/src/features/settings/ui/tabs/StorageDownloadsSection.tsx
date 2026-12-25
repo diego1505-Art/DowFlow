@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   HeartFill,
   Download2Line,
-  FolderOpenLine,
   YoutubeFill,
 } from "@mingcute/react";
 import Button from "@/shared/ui/Button";
@@ -54,9 +53,8 @@ export function StorageDownloadsSection({
 }) {
   const { t } = useTranslation();
   const { toast } = useToast();
-  const [downloadRoot, setDownloadRoot] = useState<string | null>(null);
   const [cookies, setCookies] = useState<string[]>([]);
-  const [busy, setBusy] = useState<"cookies" | "root" | null>(null);
+  const [busy, setBusy] = useState<"cookies" | null>(null);
   const enabled = useSavedTracksStore((state) => state.enabled);
   const limitBytes = useSavedTracksStore((state) => state.limitBytes);
   const status = useSavedTracksStore((state) => state.status);
@@ -83,7 +81,6 @@ export function StorageDownloadsSection({
     const load = async () => {
       const result = await window.linerElectron?.musicSettings?.();
       if (cancelled || !result?.success) return;
-      setDownloadRoot(result.downloadRoot ?? null);
       setCookies(result.cookies ?? []);
     };
     void load();
@@ -91,26 +88,6 @@ export function StorageDownloadsSection({
       cancelled = true;
     };
   }, []);
-
-  const changeDownloadRoot = async () => {
-    setBusy("root");
-    try {
-      const result = await window.linerElectron?.chooseDownloadRoot?.();
-      if (result?.success && result.path) {
-        setDownloadRoot(result.path);
-        toast(t("settings.storage.download_root_changed"), "success");
-        return;
-      }
-      if (!result?.cancelled) {
-        toast(
-          result?.error || t("settings.storage.download_root_error"),
-          "error",
-        );
-      }
-    } finally {
-      setBusy(null);
-    }
-  };
 
   const importCookies = async () => {
     setBusy("cookies");
@@ -265,35 +242,6 @@ export function StorageDownloadsSection({
             disabled={localCount === 0}
             onConfirm={() => onRemove("local", localBytes, removeLocal)}
           />
-        }
-      />
-
-      <SettingRow
-        icon={
-          <RowIcon>
-            <FolderOpenLine size={17} />
-          </RowIcon>
-        }
-        title={t("settings.storage.download_root")}
-        description={
-          downloadRoot
-            ? downloadRoot
-            : t("settings.storage.download_root_missing")
-        }
-        explained
-        titleKey="settings.storage.download_root"
-        descKey="settings.storage.download_root_desc"
-        searchQuery={searchQuery}
-        control={
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={busy === "root"}
-            onClick={() => void changeDownloadRoot()}
-          >
-            {t("settings.storage.download_root_change")}
-          </Button>
         }
       />
 

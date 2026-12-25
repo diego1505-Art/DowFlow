@@ -713,28 +713,41 @@ class LocalVideoApiTests(unittest.TestCase):
 
             self.assertEqual(find_installed_data_root(root / "menu"), data.resolve())
 
-    def test_menu_and_video_pages_render_portable_folder_controls(self):
+    def test_the_folder_setting_lives_in_the_menu_settings_page(self):
         import app as app_module
 
         client = app_module.app.test_client()
         menu_response = client.get("/")
         video_response = client.get("/video")
+        settings_response = client.get("/settings")
 
         self.assertEqual(menu_response.status_code, 200)
-        self.assertIn(b"downloadFolderDialog", menu_response.data)
+        self.assertIn(b'href="/stats"', menu_response.data)
+        self.assertIn(b'href="/settings"', menu_response.data)
+        self.assertNotIn(b"downloadFolderDialog", menu_response.data)
+
         self.assertEqual(video_response.status_code, 200)
-        self.assertIn(b"chooseDownloadFolder", video_response.data)
-        # The old "Choose from downloads" button is gone; the folder button
-        # now explains the dowflow-download root behaviour on hover.
+        # The root folder control moved to the menu Settings page; Video no
+        # longer shows its own folder menu or path.
+        self.assertNotIn(b"chooseDownloadFolder", video_response.data)
+        self.assertNotIn(b"folderMenuToggle", video_response.data)
+        self.assertNotIn(b"downloadFolderPath", video_response.data)
         self.assertNotIn(b"chooseDownloadedVideo", video_response.data)
-        self.assertIn(b"folderMenuToggle", video_response.data)
-        self.assertIn(b"dowflow-download", video_response.data)
+
+        self.assertEqual(settings_response.status_code, 200)
+        settings = settings_response.data
+        self.assertIn(b"changeDownloadFolder", settings)
+        self.assertIn(b"/api/download-folder/select", settings)
+        self.assertIn(b"downloadRootPath", settings)
+        self.assertIn(b"downloadFolderPath", settings)
+        self.assertIn(b"dowflow-download", settings)
 
         # Music is the Liner desktop app: DowFlow has no Music HTML page any
         # more, and the menu starts the app instead.
         self.assertIn(b"data-open-music", menu_response.data)
         self.assertEqual(client.get("/music").status_code, 404)
         self.assertTrue(app_module._scope_allows_path("music", "/api/music/download"))
+        self.assertTrue(app_module._scope_allows_path("video", "/settings"))
         self.assertFalse(app_module._scope_allows_path("music", "/video"))
 
         category_response = client.get("/film")

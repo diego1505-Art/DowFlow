@@ -216,6 +216,7 @@ def _scope_allows_path(scope: str, path: str) -> bool:
         "/api/download-folder/select",
         "/api/stats",
         "/stats",
+        "/settings",
         "/api/update/check",
         "/api/update/install",
     }
@@ -917,6 +918,16 @@ def stats_api():
 @app.get("/stats")
 def stats_page():
     return render_template("stats.html", has_ffmpeg=has_ffmpeg())
+
+
+@app.get("/settings")
+def settings_page():
+    """Global settings shared by Video, Music and the rest of DowFlow."""
+    return render_template(
+        "settings.html",
+        has_ffmpeg=has_ffmpeg(),
+        is_frozen=IS_FROZEN,
+    )
 
 
 @app.route("/jobs", methods=["GET"])

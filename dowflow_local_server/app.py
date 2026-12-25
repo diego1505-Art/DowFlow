@@ -132,6 +132,29 @@ class AddonWarmupMiddleware:
         await self.app(scope, receive, send)
 
 
+def _serves_app_settings(scope) -> bool:
+    """True for a browser page load of the DowFlow Settings page.
+
+    ``/settings`` is also a Streaming Server path: the Stremio app asks it on
+    its own origin for the server options.  The DowFlow menu links to
+    ``/settings`` for its own page, so a page navigation (HTML accepted) must
+    reach Flask while Stremio's fetch (JSON or ``*/*``) keeps being proxied.
+    """
+    if scope.get("type") != "http":
+        return False
+    if str(scope.get("method") or "GET").upper() not in {"GET", "HEAD"}:
+        return False
+    if str(scope.get("path") or "") != "/settings":
+        return False
+    headers = {
+        key.decode("latin-1").lower(): value.decode("latin-1")
+        for key, value in scope.get("headers") or ()
+    }
+    if "text/html" in headers.get("accept", "").lower():
+        return True
+    return headers.get("sec-fetch-dest", "").lower() == "document"
+
+
 class StreamingPathDispatcher:
     """Send the player's root paths to the Streaming Server."""
 
@@ -168,8 +191,10 @@ class StreamingPathDispatcher:
             LOGGER.warning("On-demand Streaming Server start failed: %s", exc)
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] in {"http", "websocket"} and _streaming_path(
-            str(scope.get("path") or "")
+        if (
+            scope["type"] in {"http", "websocket"}
+            and _streaming_path(str(scope.get("path") or ""))
+            and not _serves_app_settings(scope)
         ):
             await self._ensure_running()
             path = str(scope.get("path") or "")

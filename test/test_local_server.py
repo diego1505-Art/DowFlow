@@ -342,6 +342,32 @@ def test_streaming_root_paths_are_proxied_without_shadowing_flask(upstream) -> N
         assert client.get("/api/status").json()["service"] == "DowFlow"
 
 
+def test_settings_page_is_served_to_the_window_and_kept_for_stremio(upstream) -> None:
+    server = create_local_server(
+        registry=FakeRegistry(),
+        allowed_hosts={"testserver"},
+        allowed_origins={"http://testserver"},
+        streaming_upstream=f"http://127.0.0.1:{upstream.server_port}",
+        engines={},
+    )
+    with _client(server) as client:
+        # The menu Settings link is a page navigation: it must open DowFlow's
+        # own settings page, not the Streaming Server's raw JSON.
+        page = client.get(
+            "/settings",
+            headers={"accept": "text/html,application/xhtml+xml"},
+        )
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "changeDownloadFolder" in page.text
+
+        # The Stremio app fetches /settings on its own origin for the server
+        # options; that request keeps reaching the Streaming Server.
+        api = client.get("/settings")
+        assert api.status_code == 200
+        assert api.json()["url"].endswith("/hlsv2/x")
+
+
 def test_stremio_bundle_is_mounted(tmp_path, monkeypatch) -> None:
     # A fresh checkout has no built bundle: serve a minimal one so the test
     # checks the mount itself instead of the developer's local build.

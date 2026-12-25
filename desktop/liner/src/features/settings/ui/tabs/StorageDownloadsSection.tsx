@@ -1,9 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  HeartFill,
-  Download2Line,
-  YoutubeFill,
-} from "@mingcute/react";
+import { HeartFill, Download2Line, YoutubeFill } from "@mingcute/react";
 import Button from "@/shared/ui/Button";
 import { ToggleSwitch, useToast } from "@/shared/ui";
 import { PresetPills } from "@/shared/ui/PresetPills";

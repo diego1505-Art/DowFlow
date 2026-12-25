@@ -260,7 +260,9 @@ export class LocalTrackLibrary {
           if (staleIds.has(records[index].id)) records.splice(index, 1);
         }
         for (const record of stale) {
-          await fsp.rm(this.filePath("audio", record.audioFile), { force: true });
+          await fsp.rm(this.filePath("audio", record.audioFile), {
+            force: true,
+          });
           if (record.coverFile) {
             await fsp.rm(this.filePath("covers", record.coverFile), {
               force: true,

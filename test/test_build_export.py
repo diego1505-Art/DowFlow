@@ -5,6 +5,7 @@ prepares its folders, its command line and its output directory.
 """
 from __future__ import annotations
 
+import ast
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +14,60 @@ from unittest import mock
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
 import build_export
+
+
+class TemplatePackagingTests(unittest.TestCase):
+    """Every page an edition may open must ship its template."""
+
+    RENDERED_PAGES = {
+        "/video": "download.html",
+        "/film": "film.html",
+        "/anime": "coming_soon.html",
+        "/stats": "stats.html",
+        "/settings": "settings.html",
+    }
+    INCLUDES = {
+        "menu.html": {"_dependency_loading.html"},
+        "download.html": {"_dependency_loading.html"},
+    }
+
+    def _template_sets(self) -> dict[str, list[str]]:
+        root = Path(__file__).resolve().parents[1]
+        spec = ast.parse(
+            (root / "build" / "dowflow.spec").read_text(encoding="utf-8")
+        )
+        for node in spec.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "template_sets"
+                for target in node.targets
+            ):
+                return ast.literal_eval(node.value)
+        self.fail("template_sets not found in build/dowflow.spec")
+
+    def test_every_page_an_edition_exposes_ships_its_template(self) -> None:
+        import app as app_module
+
+        root = Path(__file__).resolve().parents[1]
+        sets = self._template_sets()
+        self.assertEqual(set(sets), build_export.EXPORT_SCOPES)
+        all_templates = {path.name for path in (root / "templates").glob("*.html")}
+        for scope, names in sets.items():
+            for name in names:
+                self.assertTrue((root / "templates" / name).is_file(), (scope, name))
+            required: set[str] = set()
+            if scope in {"all", "music"}:
+                required.add("menu.html")
+            for path, template in self.RENDERED_PAGES.items():
+                if app_module._scope_allows_path(scope, path):
+                    required.add(template)
+            for template in list(required):
+                required.update(self.INCLUDES.get(template, set()))
+            self.assertTrue(
+                required <= set(names),
+                f"{scope} is missing {sorted(required - set(names))}",
+            )
+            if scope == "all":
+                self.assertEqual(set(names), all_templates)
 
 
 class SetupLocationTests(unittest.TestCase):

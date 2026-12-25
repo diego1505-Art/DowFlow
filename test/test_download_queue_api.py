@@ -240,6 +240,17 @@ class DownloadQueueApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["parallel"], 2)
 
+    def test_queue_list_filters_by_kind(self):
+        with patch.object(
+            app_module.download_core, "list_jobs", return_value=[]
+        ) as list_mock, patch.object(
+            app_module.download_core, "parallel_limit", return_value=2
+        ):
+            response = self.client.get("/api/download-queue?limit=1&kind=video")
+
+        self.assertEqual(response.status_code, 200)
+        list_mock.assert_called_once_with(limit=1, kind="video", active_only=False)
+
 
 class LocalPlaylistIntegrationTests(unittest.TestCase):
     """Exercise /local through the real route, core and SQLite."""
@@ -287,6 +298,22 @@ class LocalPlaylistIntegrationTests(unittest.TestCase):
         download_core._READY = False
         fresh = self.client.get(f"/api/download-queue/{job['id']}").get_json()["job"]
         self.assertTrue(any(item["local"] for item in fresh["items"]))
+
+    def test_video_queue_list_leaves_music_jobs_out(self):
+        video = download_core.enqueue(
+            ["https://example.test/video"], options={"start_paused": True}
+        )
+        music = download_core.enqueue(
+            ["https://example.test/music"],
+            kind="music",
+            origin="music",
+            options={"start_paused": True},
+        )
+
+        jobs = self.client.get("/api/download-queue?kind=video").get_json()["jobs"]
+
+        self.assertEqual([job["id"] for job in jobs], [video["id"]])
+        self.assertNotIn(music["id"], [job["id"] for job in jobs])
 
 
 if __name__ == "__main__":

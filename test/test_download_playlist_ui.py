@@ -19,6 +19,7 @@ import unittest
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import _bootstrap  # noqa: F401  (puts the project root on sys.path)
 
@@ -352,6 +353,9 @@ class DownloadPlaylistUiTests(unittest.TestCase):
                 jobs = list(state["jobs"])
                 if state["dismissed"] and jobs:
                     jobs = [{**jobs[0], "dismissed": True}, *jobs[1:]]
+                kind = (parse_qs(urlparse(url).query).get("kind") or [""])[0]
+                if kind:
+                    jobs = [job for job in jobs if (job.get("kind") or "video") == kind]
                 body = {"success": True, "jobs": jobs, "parallel": 2}
             elif "/api/download-folder" in url:
                 body = {"path": "C:/downloads"}
@@ -590,29 +594,26 @@ class DownloadPlaylistUiTests(unittest.TestCase):
             finally:
                 browser.close()
 
-    def test_add_videos_is_hidden_for_a_music_playlist(self):
-        """The Video page must not add audio URLs to a Music job."""
+    def test_a_music_download_is_not_restored_as_a_video_playlist(self):
+        """Music and Video share the queue, but a music track stays in Music."""
         summary = {key: value for key, value in MUSIC_DETAIL.items() if key != "items"}
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             try:
                 page = browser.new_page()
                 self._route(page, detail=MUSIC_DETAIL, jobs=[summary])
-                page.goto(self.base_url, wait_until="load")
-                page.wait_for_function(
-                    "document.querySelectorAll('#queuePlaylist .queue-row').length === 3",
-                    timeout=8000,
-                )
+                with page.expect_response(
+                    lambda response: "/api/download-queue?limit=1&kind=video"
+                    in response.url
+                ) as listed:
+                    page.goto(self.base_url, wait_until="load")
+                self.assertIn('"jobs": []', listed.value.text())
+                page.wait_for_timeout(300)
 
-                self.assertIsNotNone(page.get_attribute("#queueAddUrlsBtn", "hidden"))
-                page.eval_on_selector("#queueAddUrlsBtn", "el => el.click()")
-                page.wait_for_function(
-                    "document.querySelector('#statusMessage').textContent"
-                    ".includes('music playlist')",
-                    timeout=8000,
-                )
-                self.assertFalse(
-                    page.eval_on_selector("#addVideosDialog", "dialog => dialog.open")
+                self.assertIsNotNone(page.get_attribute("#queuePanel", "hidden"))
+                self.assertIsNotNone(page.get_attribute("#queueBanner", "hidden"))
+                self.assertEqual(
+                    page.evaluate("document.querySelectorAll('.queue-row').length"), 0
                 )
             finally:
                 browser.close()

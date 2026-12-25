@@ -1087,7 +1087,10 @@ def download_queue_index():
     except ValueError:
         limit = 20
     active_only = str(request.args.get("active", "0")).lower() in {"1", "true", "yes"}
-    jobs = download_core.list_jobs(limit=limit, active_only=active_only)
+    # The Video page asks for kind=video so a Music track in the shared queue
+    # never shows up there as a playlist.
+    kind = str(request.args.get("kind") or "").strip() or None
+    jobs = download_core.list_jobs(limit=limit, kind=kind, active_only=active_only)
     return jsonify(
         {
             "success": True,

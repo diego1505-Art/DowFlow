@@ -28,7 +28,7 @@ The whole application uses one download engine, `download_core.py`. Video and Mu
 | Retries | A failed item is retried with a growing wait; the other items of the list keep going. |
 | Playlist view | A list of links appears under the player as a playlist with cover, state and progress. Finished items are listed first, then the running one, then the waiting ones. |
 | Leaving early | The queue lives in the server, not in the page. Closing the page or another menu does not stop the downloads, and every job can be paused, resumed, canceled or retried. |
-| Music | Music sends its tracks to the same queue with `kind="music"` through `/api/music/download`; see [DowFlow Music](#dowflow-music). |
+| Music | Music sends its tracks to the same queue with `kind="music"` through `/api/music/download`. Music jobs stay in Music and never appear as a playlist on the Video page; see [DowFlow Music](#dowflow-music). |
 | Films | Movies / Series download through the torrent stack (Streaming Server and Comet), which is the correct engine for a torrent. |
 
 The option panel of the Video page exposes parallel files, retries, speed limit and "start paused". The download engine is covered by `test/test_download_core.py`, `test/test_download_core_e2e.py`, `test/test_download_queue_api.py` and `test/test_download_playlist_ui.py` (the last one renders the page in a real browser).

@@ -3718,12 +3718,13 @@ https://example.com/video..."
 
         async function restoreQueue() {
             try {
-                // The latest list, running or finished: a reload must not lose
-                // the playlist the user just downloaded.
-                const response = await fetch("/api/download-queue?limit=1");
+                // The latest video list, running or finished: a reload must not
+                // lose the playlist the user just downloaded. Music jobs share
+                // the queue but belong to Music, never to this page.
+                const response = await fetch("/api/download-queue?limit=1&kind=video");
                 const data = await response.json();
                 const job = (data.jobs || [])[0];
-                if (!job) {
+                if (!job || (job.kind && job.kind !== "video")) {
                     return;
                 }
                 // A dismissed playlist is still the newest job: ignoring it

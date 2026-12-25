@@ -228,13 +228,21 @@ def configure_shutdown(application, server) -> None:
     application.state.request_shutdown = request_shutdown
 
 
+class _ClientDisconnectFilter(logging.Filter):
+    """Drop asyncio's warning when a client closed its socket mid-response."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.getMessage() != "socket.send() raised exception."
+
+
 def quiet_client_disconnects(loop) -> None:
     """Stop Windows from printing a traceback when a browser drops a stream.
 
     Seeking, switching video or closing the page aborts an HTTP body in
     flight.  asyncio's Proactor loop then reports WinError 10054 as an error,
-    which is a normal client disconnect and not a DowFlow failure.  Any other
-    error keeps the default handler.
+    and keeps logging "socket.send() raised exception." while a response is
+    still written to the dead socket.  Both are a normal client disconnect and
+    not a DowFlow failure.  Any other error keeps the default handler.
     """
     previous = loop.get_exception_handler()
 
@@ -245,6 +253,11 @@ def quiet_client_disconnects(loop) -> None:
         (previous or active_loop.default_exception_handler)(context)
 
     loop.set_exception_handler(handler)
+    asyncio_logger = logging.getLogger("asyncio")
+    if not any(
+        isinstance(item, _ClientDisconnectFilter) for item in asyncio_logger.filters
+    ):
+        asyncio_logger.addFilter(_ClientDisconnectFilter())
 
 
 def run(host: str | None = None, port: int | None = None) -> None:

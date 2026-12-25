@@ -1808,6 +1808,72 @@ def _enable_default_comet_scrapers(path: Path) -> bool:
     return True
 
 
+_COMET_MEDIAFLOW_FCNTL_FALLBACK = (
+    "try:\n"
+    "    import fcntl\n"
+    "except ImportError:  # Windows has no fcntl module; Comet runs one worker there.\n"
+    "    class _NoLockFcntl:\n"
+    "        LOCK_EX = 0\n"
+    "        LOCK_NB = 0\n"
+    "        LOCK_UN = 0\n"
+    "\n"
+    "        @staticmethod\n"
+    "        def flock(fd, operation):\n"
+    "            return None\n"
+    "\n"
+    "    fcntl = _NoLockFcntl()\n"
+)
+
+
+def _patch_comet_mediaflow_fcntl(directory: Path | None) -> bool:
+    """Give Windows a fallback for mediaflow-proxy's Unix-only fcntl import.
+
+    Comet pins mediaflow-proxy 2.4.1, whose ``cache_utils`` imports ``fcntl``
+    at load time.  Comet imports it before binding its port, so on Windows it
+    stopped at startup with ``ModuleNotFoundError: No module named 'fcntl'``.
+    Comet runs one worker on Windows, so its cross-process segment lock is a
+    no-op there; everything else in the package stays unchanged.
+    """
+    if os.name != "nt" or directory is None:
+        return False
+    candidate = (
+        directory
+        / ".venv"
+        / "Lib"
+        / "site-packages"
+        / "mediaflow_proxy"
+        / "utils"
+        / "cache_utils.py"
+    )
+    if not candidate.is_file():
+        candidate = next(
+            directory.glob(
+                ".venv/lib/python*/site-packages/mediaflow_proxy/utils/cache_utils.py"
+            ),
+            None,
+        )
+    if candidate is None or not candidate.is_file():
+        return False
+    try:
+        text = candidate.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    line = "import fcntl\n"
+    if text.startswith(line):
+        patched = _COMET_MEDIAFLOW_FCNTL_FALLBACK + text[len(line):]
+    elif f"\n{line}" in text:
+        patched = text.replace(f"\n{line}", f"\n{_COMET_MEDIAFLOW_FCNTL_FALLBACK}", 1)
+    else:
+        return False
+    try:
+        candidate.write_text(patched, encoding="utf-8")
+    except OSError as error:
+        log.warning("[film] mediaflow-proxy could not be patched: %s", error)
+        return False
+    log.info("[film] Patched mediaflow-proxy fcntl fallback for Windows")
+    return True
+
+
 # ── Comet for the installed edition ─────────────────────────────────────────
 # An installed build ships neither the Comet checkout nor its Python
 # environment.  The first Films launch downloads the Comet sources and builds
@@ -2033,6 +2099,7 @@ def install_comet_runtime(progress=None) -> str | None:
                 python = _comet_python(target)
                 if python is None:
                     return "Comet dependencies could not be installed: .venv is missing"
+            _patch_comet_mediaflow_fcntl(target)
             _set_comet_install(stage="Ready", percent=100)
             return None
         except Exception as exc:
@@ -2158,6 +2225,7 @@ def _start_comet_locked(running: bool | None = None) -> str | None:
         return "Comet has no Python environment yet. Run `uv sync` inside the Comet folder."
     _repair_comet_env(directory / ".env")
     _enable_default_comet_scrapers(directory / ".env")
+    _patch_comet_mediaflow_fcntl(directory)
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
     environment["PYTHONUNBUFFERED"] = "1"

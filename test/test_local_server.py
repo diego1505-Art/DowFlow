@@ -1018,3 +1018,49 @@ def test_proxy_frees_a_pending_magnet_create_when_the_browser_disconnects() -> N
     assert text == "ok"
     assert request_line == b"POST /" + b"a" * 40 + b"/create HTTP/1.1"
     assert forwarded_body == b'{"torrent":{"infoHash":"' + b"a" * 40 + b'"},"guessFileIdx":{}}'
+
+
+def test_client_disconnect_warning_from_asyncio_is_quieted() -> None:
+    import logging
+
+    from dowflow_local_server.__main__ import (
+        _ClientDisconnectFilter,
+        quiet_client_disconnects,
+    )
+
+    loop = asyncio.new_event_loop()
+    asyncio_logger = logging.getLogger("asyncio")
+    try:
+        quiet_client_disconnects(loop)
+        quiet_client_disconnects(loop)
+        filters = [
+            item
+            for item in asyncio_logger.filters
+            if isinstance(item, _ClientDisconnectFilter)
+        ]
+        assert len(filters) == 1
+        dropped = asyncio_logger.makeRecord(
+            "asyncio",
+            logging.WARNING,
+            __file__,
+            1,
+            "socket.send() raised exception.",
+            (),
+            None,
+        )
+        kept = asyncio_logger.makeRecord(
+            "asyncio",
+            logging.WARNING,
+            __file__,
+            1,
+            "another warning",
+            (),
+            None,
+        )
+        assert filters[0].filter(dropped) is False
+        assert filters[0].filter(kept) is True
+    finally:
+        for item in list(asyncio_logger.filters):
+            if isinstance(item, _ClientDisconnectFilter):
+                asyncio_logger.removeFilter(item)
+        loop.close()

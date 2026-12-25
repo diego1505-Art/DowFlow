@@ -1451,6 +1451,72 @@ class StreamingServerFirewallTests(unittest.TestCase):
         self.assertEqual(environment["CASTING_DISABLED"], "1")
 
 
+class CometWindowsPatchTests(unittest.TestCase):
+    """mediaflow-proxy imports fcntl, which does not exist on Windows."""
+
+    def _cache_file(self, folder: str) -> Path:
+        path = (
+            Path(folder)
+            / "comet"
+            / ".venv"
+            / "Lib"
+            / "site-packages"
+            / "mediaflow_proxy"
+            / "utils"
+            / "cache_utils.py"
+        )
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "import asyncio\nimport fcntl\nimport hashlib\n", encoding="utf-8"
+        )
+        return path
+
+    def test_windows_gets_a_fcntl_fallback_before_comet_imports_it(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "comet"
+            cache = self._cache_file(folder)
+
+            with mock.patch.object(film_service.os, "name", "nt"):
+                self.assertTrue(film_service._patch_comet_mediaflow_fcntl(directory))
+                patched = cache.read_text(encoding="utf-8")
+                self.assertIn("except ImportError", patched)
+                self.assertIn("class _NoLockFcntl", patched)
+                self.assertIn("import hashlib", patched)
+                self.assertFalse(film_service._patch_comet_mediaflow_fcntl(directory))
+
+            self.assertEqual(cache.read_text(encoding="utf-8"), patched)
+
+    def test_other_systems_leave_the_package_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "comet"
+            cache = self._cache_file(folder)
+            original = cache.read_text(encoding="utf-8")
+
+            with mock.patch.object(film_service.os, "name", "posix"):
+                self.assertFalse(film_service._patch_comet_mediaflow_fcntl(directory))
+
+            self.assertEqual(cache.read_text(encoding="utf-8"), original)
+
+    def test_starting_comet_patches_the_environment_on_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "comet"
+            (directory / ".venv" / "Scripts").mkdir(parents=True)
+            (directory / ".venv" / "Scripts" / "python.exe").write_bytes(b"exe")
+            (directory / ".env").write_text("", encoding="utf-8")
+            cache = self._cache_file(folder)
+
+            with (
+                mock.patch.object(film_service.os, "name", "nt"),
+                mock.patch.object(film_service, "comet_dir", return_value=directory),
+                mock.patch.object(film_service, "_comet_processes", return_value=[]),
+                mock.patch.object(film_service, "_spawn"),
+            ):
+                error = film_service._start_comet(running=False)
+
+            self.assertIsNone(error)
+            self.assertIn("except ImportError", cache.read_text(encoding="utf-8"))
+
+
 class CometInstallTests(unittest.TestCase):
     """The installed edition installs Comet into its writable data folder."""
 

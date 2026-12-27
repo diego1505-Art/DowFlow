@@ -1,10 +1,8 @@
 """DowFlow — unified, persistent download core.
 
-Video and Music download through this module, so both share a single queue, a
-single concurrency budget, one retry policy and one history.  Films keep their
-own engine: Movies / Series is served by the Stremio torrent stack in
-``films/stremio-service``, which never goes through yt-dlp.  Callers only
-describe *what* to download; the core owns *when*.
+Every Video download goes through this module, so all items share a single
+queue, a single concurrency budget, one retry policy and one history.  Callers
+only describe *what* to download; the core owns *when*.
 
 Why it exists
 -------------
@@ -1483,30 +1481,12 @@ def _runner_for(item: dict[str, Any]) -> Callable[..., dict[str, Any]]:
     """Pick the runner for an item, including after a restart.
 
     ``_RUNNERS`` only lives in memory, so a job resumed by a new process has no
-    registered runner.  Choosing it from the job kind keeps Music's artwork and
-    metadata on resume instead of silently falling back to plain audio.
+    registered runner and falls back to the plain yt-dlp runner.
     """
     runner = _RUNNERS.get(str(item["job_id"]))
     if runner is not None:
         return runner
-    if str(item.get("kind") or "") == "music":
-        return music_runner
     return _default_runner
-
-
-def music_runner(url: str, options: dict[str, Any], progress) -> dict[str, Any]:
-    """Run one item through the Music entry point (audio, artwork, index)."""
-    from music import download_music_track
-
-    return download_music_track(
-        url,
-        output_path=options.get("output_path"),
-        audio_format=options.get("audio_format", "mp3"),
-        with_cover=bool(options.get("with_cover", True)),
-        title=options.get("title"),
-        artist=options.get("artist"),
-        progress_hook=progress,
-    )
 
 
 def _default_runner(url: str, options: dict[str, Any], progress) -> dict[str, Any]:
@@ -1563,7 +1543,6 @@ __all__ = [
     "job_detail",
     "job_summary",
     "list_jobs",
-    "music_runner",
     "parallel_limit",
     "pause_job",
     "resume_job",

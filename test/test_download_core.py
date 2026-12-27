@@ -650,7 +650,7 @@ class DownloadCoreTestCase(unittest.TestCase):
         bridge = jobs.create_job("https://example.test/bridged")
         job = download_core.enqueue(
             ["https://example.test/bridged"],
-            kind="music",
+            kind="video",
             options={"parallel": 1},
             bridge_job_id=bridge,
             runner=self.runner(),
@@ -665,13 +665,8 @@ class DownloadCoreTestCase(unittest.TestCase):
         self.assertEqual(mirrored["status"], "success")
         self.assertEqual(mirrored["result"]["relative_path"], "bridged.mp4")
 
-    def test_music_items_keep_the_music_runner_after_a_restart(self):
-        # `_RUNNERS` is process-local: a resumed job must pick its runner from
-        # the item kind, or Music loses its artwork and metadata on resume.
-        self.assertIs(
-            download_core._runner_for({"job_id": "gone", "kind": "music"}),
-            download_core.music_runner,
-        )
+    def test_unknown_jobs_fall_back_to_the_default_runner(self):
+        # `_RUNNERS` is process-local: a resumed job has no registered runner.
         self.assertIs(
             download_core._runner_for({"job_id": "gone", "kind": "video"}),
             download_core._default_runner,
@@ -746,59 +741,6 @@ class DownloadCoreTestCase(unittest.TestCase):
 
         self.assertIsNone(seen["dispatcher"])
         self.assertFalse(seen["alive"])
-
-    def test_local_server_run_closes_the_old_list_before_it_serves(self):
-        # The two earlier fixes worked in the core but never ran in the real
-        # launch path: the launcher starts dowflow_local_server, not
-        # app.run_server.  This test fails if that call site is removed.
-        import os
-
-        import app as legacy_app
-        from dowflow_local_server import __main__ as local_main
-
-        job = download_core.enqueue(
-            ["https://example.test/a"],
-            options={"start_paused": True},
-            runner=self.runner(),
-        )
-        download_core.shutdown()
-        download_core._DISPATCHER = None
-        with database._conn() as connection:
-            connection.execute(
-                "UPDATE download_jobs SET state='paused', created_at=? WHERE id=?",
-                (download_core._BOOT_TIME - 60, job["id"]),
-            )
-        download_core._RECOVERED = False
-
-        keys = ("DOWFLOW_CENTRAL_MODE", "DOWFLOW_STREMIO_PUBLIC_URL")
-        saved = {key: os.environ.get(key) for key in keys}
-
-        def restore_env():
-            for key in keys:
-                if saved[key] is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = saved[key]
-
-        self.addCleanup(restore_env)
-        seen = {}
-
-        def stop_before_serving(*_args, **_kwargs):
-            seen["detail"] = download_core.job_detail(job["id"])
-            raise RuntimeError("stop before serving")
-
-        with patch.object(local_main, "_ensure_wsgi_bridge"), patch.object(
-            legacy_app, "_start_network_detection"
-        ), patch(
-            "dowflow_local_server.app.create_local_server",
-            side_effect=stop_before_serving,
-        ):
-            with self.assertRaises(RuntimeError):
-                local_main.run(port=1)
-
-        self.assertEqual(seen["detail"]["state"], "canceled")
-        self.assertTrue(seen["detail"]["interrupted"])
-        self.assertTrue(seen["detail"]["dismissed"])
 
     def test_restart_keeps_the_lists_created_by_this_run(self):
         job = download_core.enqueue(

@@ -177,20 +177,12 @@ def expand(url: str, options: dict[str, Any]) -> ExpandResult:
     if html_result.success:
         return html_result
 
-    # 4) Playwright
-    pw_result = _from_playwright(
-        url, anime_id, base_params, lang, requested_season, scope, only_available, max_episodes
-    )
-    if pw_result.success:
-        return pw_result
-
     detail = " / ".join(
         part
         for part in [
             api_result.error,
             mal_result.error,
             html_result.error,
-            pw_result.error,
         ]
         if part
     )
@@ -497,71 +489,3 @@ def _from_next_data(
     except Exception as exc:
         return ExpandResult(success=False, error=f"HTML: {exc}")
 
-
-def _from_playwright(
-    url: str,
-    anime_id: str | None,
-    base_params: dict[str, str],
-    lang: str,
-    requested_season: int,
-    scope: str,
-    only_available: bool,
-    max_episodes: int,
-) -> ExpandResult:
-    try:
-        from playwright.sync_api import sync_playwright
-
-        from config import BROWSER_HEADLESS, BROWSER_PROFILE_DIR
-    except Exception as exc:
-        return ExpandResult(success=False, error=f"Playwright unavailable: {exc}")
-
-    BROWSER_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        with sync_playwright() as pw:
-            ctx = pw.chromium.launch_persistent_context(
-                str(BROWSER_PROFILE_DIR),
-                headless=BROWSER_HEADLESS,
-                locale="fr-FR",
-                args=["--disable-blink-features=AutomationControlled"],
-            )
-            page = ctx.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-            for _ in range(20):
-                content = page.content()
-                if "__NEXT_DATA__" in content and "just a moment" not in page.title().lower():
-                    break
-                page.wait_for_timeout(1500)
-
-            match = re.search(
-                r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
-                page.content(),
-                re.DOTALL,
-            )
-            ctx.close()
-            if not match:
-                return ExpandResult(success=False, error="Playwright: __NEXT_DATA__ not found.")
-
-            next_data = json.loads(match.group(1))
-            props = next_data.get("props", {}).get("pageProps", {})
-            anime_data = props.get("anime") or props.get("data") or {}
-            seasons = anime_data.get("saisons") or []
-            if not seasons:
-                return ExpandResult(success=False, error="Playwright: no seasons found on the page.")
-
-            params = dict(base_params)
-            if anime_id:
-                params["anime_id"] = str(anime_id)
-            title = anime_data.get("title") or "Franime"
-            urls, summary = _urls_from_seasons(
-                seasons, url, params, lang, requested_season, scope, only_available
-            )
-            urls = _limit(urls, max_episodes)
-            return ExpandResult(
-                success=True,
-                urls=urls,
-                count=len(urls),
-                title=f"{title} — {summary}",
-                site_id="franime",
-            )
-    except Exception as exc:
-        return ExpandResult(success=False, error=f"Playwright: {exc}")

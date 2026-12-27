@@ -7,10 +7,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <title>DowFlow - Menu</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
-    {% if is_frozen %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='dependencies-loading.css') }}">
-    {% endif %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261227">
     <style>
         :root {
             --surface: rgba(255, 255, 255, 0.08);
@@ -117,28 +114,9 @@
             padding: 22px 34px; border-top: 1px solid rgba(255, 255, 255, 0.1);
             background: rgba(0, 0, 0, 0.2); color: rgba(255, 255, 255, 0.55); font-size: 0.84rem;
         }
-        .footer a { color: inherit; opacity: 0.8; }
-        .menu-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-        .action-button { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; color: #fff; background: rgba(255, 255, 255, 0.1); cursor: pointer; font: inherit; font-size: 0.84rem; }
-        .action-button:hover { background: rgba(201, 96, 52, 0.25); border-color: rgba(201, 96, 52, 0.6); }
-
-        /* The Music card starts the DowFlow Music (Liner) desktop app: this
-           menu and its server stay open beside it. */
-        button.card { width: 100%; font: inherit; text-align: left; cursor: pointer; }
-        .card.busy { opacity: 0.55; pointer-events: none; }
-        .music-launch-status {
-            margin: 0 34px 24px; padding: 10px 14px; border-radius: 12px;
-            border: 1px solid rgba(201, 96, 52, 0.45);
-            background: rgba(201, 96, 52, 0.14); color: #ffd7c2;
-            font-size: 0.88rem;
-        }
-        .music-launch-status[hidden] { display: none; }
     </style>
 </head>
 <body class="menu-page">
-    {% if is_frozen %}
-    {% include "_dependency_loading.html" %}
-    {% endif %}
     <main class="page">
         <section class="shell">
             <header class="topbar">
@@ -146,7 +124,7 @@
                     <div class="brand-mark">▼</div>
                     <div class="brand-copy">
                         <h1 id="menuTitle">DowFlow</h1>
-                        <p>Video and audio downloads</p>
+                        <p>Android video and audio downloads</p>
                     </div>
                 </div>
                 <div class="ffmpeg-status">
@@ -160,131 +138,35 @@
             </header>
 
             <section class="hero">
-                <div class="eyebrow">Choose your download type</div>
+                <div class="eyebrow">Android edition</div>
                 <h2>What would you like to download today?</h2>
                 <p class="lead">
-                    Select a category to open the matching download workspace.
-                    Each workspace has its own options, quality settings and built-in player.
+                    Open the Video workspace to download video or audio from a URL.
+                    Downloads go to the Download folder of your phone and keep running
+                    while the server stays open in Termux.
                 </p>
             </section>
 
             <section class="grid">
-                {% if app_scope in ["all", "video"] %}
                 <a class="card available" href="/video" data-menu-id="video">
                     <div class="card-index">01</div>
                     <h3>Video</h3>
                     <p>Download video or audio from a URL.</p>
                     <span class="badge on">Available</span>
                 </a>
-                {% endif %}
-                {% if app_scope == "all" and not is_android %}
-                <button class="card available" type="button" data-menu-id="music" data-open-music>
-                    <div class="card-index">02</div>
-                    <h3>Music</h3>
-                    <p>Search, download and manage your music library.</p>
-                    <span class="badge on">Available</span>
-                </button>
-                {% endif %}
-                {% if app_scope in ["all", "film"] %}
-                <a class="card available" href="/film" data-menu-id="film">
-                    <div class="card-index">03</div>
-                    <h3>Movies / Series</h3>
-                    <p>Stream movies and series with Comet and the DowFlow player.</p>
-                    <span class="badge on">Available</span>
-                </a>
-                {% endif %}
-                {% if app_scope in ["all", "anime"] %}
                 <a class="card disabled" href="/anime" data-menu-id="anime">
-                    <div class="card-index">04</div>
+                    <div class="card-index">02</div>
                     <h3>Anime / Animation</h3>
                     <p>Anime and animated shows with multiple languages.</p>
                     <span class="badge soon">Coming soon</span>
                 </a>
-                {% endif %}
             </section>
 
-            <p class="music-launch-status" id="musicLaunchStatus" hidden></p>
-
             <footer class="footer">
-                <span>DowFlow — Universal Media Experience</span>
+                <span>DowFlow — Android Edition</span>
                 <span>Powered by yt-dlp</span>
             </footer>
         </section>
     </main>
-
-    <script>
-        // The Music card starts the DowFlow Music (Liner) desktop app. The
-        // desktop shell exposes a pywebview bridge; a browser tab calls the
-        // local server. The menu stays open in both cases.
-        const musicEntry = document.querySelector("[data-open-music]");
-        const musicStatus = document.getElementById("musicLaunchStatus");
-        let musicStatusTimer = 0;
-
-        function setMusicStatus(message, isError) {
-            if (!musicStatus) return;
-            if (musicStatusTimer) {
-                window.clearTimeout(musicStatusTimer);
-                musicStatusTimer = 0;
-            }
-            musicStatus.textContent = message;
-            musicStatus.hidden = !message;
-            musicStatus.classList.toggle("error", Boolean(isError));
-        }
-
-        // The launch call returns while the Music window is still appearing.
-        // Update the page once it succeeds instead of leaving "starting…" on
-        // screen forever, then clear the reminder when the menu is focused
-        // again after Music closes.
-        function announceMusicOpened() {
-            setMusicStatus("DowFlow Music is open.");
-            if (!musicStatus) return;
-            musicStatusTimer = window.setTimeout(() => {
-                musicStatusTimer = 0;
-                if (!musicStatus.classList.contains("error")) setMusicStatus("");
-            }, 5000);
-        }
-
-        async function openMusicApp() {
-            musicEntry?.classList.add("busy");
-            setMusicStatus("DowFlow Music is starting…");
-            try {
-                const bridge = window.pywebview?.api?.open_music;
-                if (typeof bridge === "function") {
-                    const result = await bridge();
-                    if (result && result.success === false) {
-                        throw new Error(result.error || "Unable to start DowFlow Music.");
-                    }
-                    announceMusicOpened();
-                    return;
-                }
-                const response = await fetch("/api/music/open", { method: "POST" });
-                const data = await response.json();
-                if (!response.ok || !data.success) {
-                    throw new Error(data.error || "Unable to start DowFlow Music.");
-                }
-                announceMusicOpened();
-            } catch (error) {
-                setMusicStatus(error.message || "Unable to start DowFlow Music.", true);
-            } finally {
-                musicEntry?.classList.remove("busy");
-            }
-        }
-
-        window.addEventListener("focus", () => {
-            if (!musicStatus || musicStatus.classList.contains("error")) return;
-            if (musicEntry?.classList.contains("busy")) return;
-            setMusicStatus("");
-        });
-
-        musicEntry?.addEventListener("click", (event) => {
-            event.preventDefault();
-            void openMusicApp();
-        });
-    </script>
-    {% if is_frozen %}
-    <script src="{{ url_for('static', filename='dependencies-loading.js') }}"></script>
-    <script src="{{ url_for('static', filename='update.js') }}" defer></script>
-    {% endif %}
-
 </body>
 </html>

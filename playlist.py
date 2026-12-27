@@ -16,7 +16,6 @@ from config import (
     CONNECTIONS_OVERRIDE,
     DOWFLOW_COOKIES_DIR,
     LANGUAGES,
-    LINER_COOKIES_DIR,
     VIDEO_EXTENSIONS,
     VIDEO_OUTPUT_FORMATS,
     VIDEO_QUALITIES,
@@ -161,7 +160,7 @@ def _resolve_cookie_file(url: str | None = None) -> str | None:
         cookie_path = Path(configured_path).expanduser()
         return str(cookie_path) if cookie_path.is_file() else None
 
-    # Exports imported from the Music settings (%APPDATA%\DowFlow\cookies).
+    # Cookie exports imported into DowFlow's cookie folder.
     imported = [DOWFLOW_COOKIES_DIR / name for name in (*site_names, "cookies.txt")]
     for cookie_path in imported:
         if cookie_path.is_file():
@@ -169,12 +168,6 @@ def _resolve_cookie_file(url: str | None = None) -> str | None:
 
     candidates = [YOUTUBE_COOKIES_FILE.with_name(name) for name in site_names]
     for cookie_path in candidates:
-        if cookie_path.is_file():
-            return str(cookie_path)
-
-    # Exports left next to DowFlow Music's own data (same file names).
-    liner_candidates = [LINER_COOKIES_DIR / name for name in (*site_names, "cookies.txt")]
-    for cookie_path in liner_candidates:
         if cookie_path.is_file():
             return str(cookie_path)
 
@@ -894,10 +887,8 @@ def download_media(
     interruptible: bool = False,
 ) -> dict[str, Any]:
     """
-        Single entry point:
-            1. franime.fr sites → dedicated extractor
-            2. yt-dlp sites     → direct yt-dlp download
-            3. Other sites      → generic browser extractor
+        Single entry point: every URL goes through yt-dlp (with aria2c when
+        it helps).  The Android edition has no Playwright browser extractor.
 
         New parameters (backward compatibility is preserved):
             video_format   : key in VIDEO_OUTPUT_FORMATS (best/mp4/mkv/webm/mov/avi)
@@ -911,7 +902,6 @@ def download_media(
         Every file is written directly into ``output_path``: there is no
         per-domain, per-artist or per-album subfolder.
     """
-    import re as _re
 
     download_type = str(download_type).lower().strip()
     quality = str(quality).lower().strip()
@@ -932,149 +922,53 @@ def download_media(
     dl_id = download_start(url, domain=domain_global, download_type=download_type, quality=quality)
     log.info("New download #%d — %s", dl_id, url[:100])
 
-    # ── Check for an existing download ────────────────────────────────────────
-    if _re.match(r"https?://(?:www\.)?franime\.fr/", url, _re.I):
-        parsed = urlparse(url)
-        params = parse_qs(parsed.query)
-        slug = parsed.path.split('/')[-1] or "video"
-        s = params.get('s', ['1'])[0]
-        ep = params.get('ep', ['1'])[0]
-        lang_tag = resolved_lang or params.get('lang', ['vo'])[0]
-        filename_base = f"{slug}-s{s}-ep{ep}-{lang_tag}"
-
-        for ext in VIDEO_EXTENSIONS | {".mp4", ".mkv", ".webm"}:
-            potential_file = os.path.join(target_output_path, f"{filename_base}{ext}")
-            if os.path.isfile(potential_file):
-                log.warning("[skip] Already downloaded: %s", os.path.basename(potential_file))
-                fsize = os.path.getsize(potential_file)
-                download_finish(
-                    dl_id, "skipped",
-                    error_message="already_exists",
-                    file_path=potential_file,
-                    file_size_bytes=fsize,
-                    metadata={"reason": "already_exists"},
-                )
-                return {
-                    "success": True,
-                    "skipped": True,
-                    "reason": "already_exists",
-                    "filename": os.path.basename(potential_file),
-                    "filepath": potential_file,
-                }
-
     extractor_used: str | None = None
     player_used: str | None = None
 
-    # ── 1. Franime ───────────────────────────────────────────────────────────
-    if _re.match(r"https?://(?:www\.)?franime\.fr/", url, _re.I):
-        extractor_used = "franime"
-        try:
-            from franime_extractor import download_franime
-            result = download_franime(
-                url,
-                output_path=target_output_path,
-                download_type=download_type,
-                quality=quality,
-                video_format=video_format,
-                audio_format=audio_format,
-                language=resolved_lang,
-            )
-            player_used = result.get("player_name") or result.get("lecteur") or None
-        except ImportError as e:
-            log.error("franime_extractor.py not found: %s", e)
-            error = RuntimeError("franime_extractor.py not found.")
-            download_finish(dl_id, "failed", extractor_type=extractor_used, error_message=str(error))
-            raise error from e
-        except Exception as e:
+    # ── yt-dlp download ─────────────────────────────────────────────────────
+    # ── 2. yt-dlp standard ───────────────────────────────────────────────────
+    try:
+        extractor_used = "yt-dlp"
+        # A local streaming link (Stremio's /<hash>/<idx>?download=1) has
+        # no file name in its URL; read the attachment name from the
+        # response headers so the film is not saved as "0.mp4".
+        filename_hint = _probe_local_attachment_name(url)
+        result = _ydlp_download(
+            url,
+            output_path=target_output_path,
+            download_type=download_type,
+            quality=quality,
+            video_format=video_format,
+            audio_format=audio_format,
+            language=resolved_lang,
+            write_subtitles=write_subtitles,
+            progress_hook=progress_hook,
+            adaptive_quality=adaptive_quality,
+            download_id=dl_id,
+            ratelimit=ratelimit,
+            interruptible=interruptible,
+            filename_hint=filename_hint,
+        )
+    except Exception as e:
+        if _is_cancelled_error(e):
+            # The user paused or canceled: keep the partial file, and do
+            # not record the interruption as a failed download.
             download_finish(
                 dl_id,
-                "failed",
+                "skipped",
                 extractor_type=extractor_used,
                 player_name=player_used,
-                error_message=str(e) or type(e).__name__,
+                error_message="paused by user",
             )
             raise
-    else:
-        # ── 2. yt-dlp standard ───────────────────────────────────────────────────
-        try:
-            extractor_used = "yt-dlp"
-            # A local streaming link (Stremio's /<hash>/<idx>?download=1) has
-            # no file name in its URL; read the attachment name from the
-            # response headers so the film is not saved as "0.mp4".
-            filename_hint = _probe_local_attachment_name(url)
-            result = _ydlp_download(
-                url,
-                output_path=target_output_path,
-                download_type=download_type,
-                quality=quality,
-                video_format=video_format,
-                audio_format=audio_format,
-                language=resolved_lang,
-                write_subtitles=write_subtitles,
-                progress_hook=progress_hook,
-                adaptive_quality=adaptive_quality,
-                download_id=dl_id,
-                ratelimit=ratelimit,
-                interruptible=interruptible,
-                filename_hint=filename_hint,
-            )
-        except Exception as e:
-            if _is_cancelled_error(e):
-                # The user paused or canceled: keep the partial file, and do
-                # not record the interruption as a failed download.
-                download_finish(
-                    dl_id,
-                    "skipped",
-                    extractor_type=extractor_used,
-                    player_name=player_used,
-                    error_message="paused by user",
-                )
-                raise
-            try:
-                from yt_dlp.utils import ExtractorError, UnsupportedError
-                is_unsupported = isinstance(e, (UnsupportedError, ExtractorError))
-            except ImportError:
-                is_unsupported = False
-
-            if not is_unsupported:
-                msg = str(e).lower()
-                is_unsupported = any(k in msg for k in ("unsupported url", "no video formats", "unable to extract"))
-
-            if is_unsupported:
-                log.warning("[yt-dlp] Unsupported URL; falling back to the generic browser extractor.")
-                try:
-                    from browser_extractor import download_with_browser
-                    extractor_used = "browser"
-                    result = download_with_browser(
-                        url,
-                        output_path=target_output_path,
-                        download_type=download_type,
-                        quality=quality,
-                    )
-                    player_used = result.get("stream_url") and "browser_stream" or None
-                except ImportError as e2:
-                    log.error("browser_extractor.py not found: %s", e2)
-                    error = RuntimeError("browser_extractor.py not found.")
-                    download_finish(dl_id, "failed", extractor_type=extractor_used, error_message=str(error))
-                    raise error from e2
-                except Exception as e2:
-                    download_finish(
-                        dl_id,
-                        "failed",
-                        extractor_type=extractor_used,
-                        player_name=player_used,
-                        error_message=str(e2) or type(e2).__name__,
-                    )
-                    raise
-            else:
-                download_finish(
-                    dl_id,
-                    "failed",
-                    extractor_type=extractor_used,
-                    player_name=player_used,
-                    error_message=str(e) or type(e).__name__,
-                )
-                raise
+        download_finish(
+            dl_id,
+            "failed",
+            extractor_type=extractor_used,
+            player_name=player_used,
+            error_message=str(e) or type(e).__name__,
+        )
+        raise
 
     filepath = result.get("filepath")
     if not filepath and result.get("reason") in {"not_found_or_blocked", "page_blocked"}:

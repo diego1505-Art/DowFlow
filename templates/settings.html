@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#090b0f">
   <title>DowFlow — Settings</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261227">
   <style>
     .settings-panel {
       padding: 20px;
@@ -54,7 +54,6 @@
     .settings-pill { white-space: nowrap; }
     .path-input-group { display: flex; align-items: center; gap: 10px; flex: 1 1 320px; min-width: 0; }
     .path-input-group input { flex: 1 1 auto; min-width: 0; }
-    .settings-row[hidden] { display: none; }
   </style>
 </head>
 <body class="stats-page settings-page">
@@ -63,7 +62,7 @@
       <header class="topbar">
         <a class="brand" href="/">
           <div class="brand-mark">▼</div>
-          <div class="brand-copy"><h1>DowFlow</h1><p>Settings for the whole interface</p></div>
+          <div class="brand-copy"><h1>DowFlow</h1><p>Settings for the Android app</p></div>
         </a>
         <nav class="stats-nav">
           <a class="nav-link" href="/">Home</a>
@@ -76,33 +75,22 @@
           <div>
             <div class="eyebrow">Menu</div>
             <h2>Settings</h2>
-            <p>Useful options shared by Video, Music and the rest of DowFlow.</p>
+            <p>Useful options for Video downloads on this phone.</p>
           </div>
         </div>
 
         <section class="settings-panel" aria-labelledby="downloadSettingsTitle">
           <div class="panel-heading">
             <h3 id="downloadSettingsTitle">Download folder</h3>
-            <span>Used by Video and Music</span>
+            <span>Used by Video and audio downloads</span>
           </div>
           <div class="settings-row">
             <div>
-              <strong>Root folder</strong>
-              <p>
-                DowFlow saves every download in a <code>dowflow-download</code> folder
-                inside this root. Video files stay there; Music puts its tracks in the
-                <code>Musique</code> subfolder.
-              </p>
-            </div>
-            <button class="ghost-button" id="changeDownloadFolder" type="button">Change folder…</button>
-          </div>
-          <div class="settings-row" id="downloadPathEditor" hidden>
-            <div>
               <strong>Folder path</strong>
               <p>
-                This device has no native folder picker. Type the folder path
-                (for example <code>/storage/emulated/0/Download</code>) and save it.
-                DowFlow creates its <code>dowflow-download</code> folder inside it.
+                Type the folder path on your phone (for example
+                <code>/storage/emulated/0/Download</code>) and save it. DowFlow
+                creates its <code>dowflow-download</code> folder inside it.
               </p>
             </div>
             <div class="path-input-group">
@@ -128,8 +116,8 @@
             <div>
               <strong>FFmpeg</strong>
               <p>
-                Merges video and audio and converts music files. DowFlow also uses
-                it for thumbnails and subtitles.
+                Merges video and audio and converts audio files. Install it in
+                Termux with <code>pkg install ffmpeg</code> when it is missing.
               </p>
             </div>
             <span class="status-pill settings-pill" id="settingsFfmpeg">Checking…</span>
@@ -137,18 +125,16 @@
         </section>
       </section>
       <footer class="footer">
-        <span>DowFlow — Universal Media Experience</span>
-        <span>Saved changes apply to Video and Music</span>
+        <span>DowFlow — Android Edition</span>
+        <span>Saved changes apply to the next download</span>
       </footer>
     </section>
   </main>
   <script>
-    const folderButton = document.getElementById("changeDownloadFolder");
     const rootPath = document.getElementById("downloadRootPath");
     const folderPath = document.getElementById("downloadFolderPath");
     const message = document.getElementById("settingsMessage");
     const ffmpegPill = document.getElementById("settingsFfmpeg");
-    const pathEditor = document.getElementById("downloadPathEditor");
     const pathInput = document.getElementById("downloadPathInput");
     const savePathButton = document.getElementById("saveDownloadPath");
 
@@ -160,11 +146,7 @@
     function showFolder(data) {
       rootPath.textContent = data.root || "—";
       folderPath.textContent = data.path || "No folder selected.";
-      // Android/Termux has no native picker: type the path instead.
-      const noPicker = data.picker === false;
-      if (pathEditor) pathEditor.hidden = !noPicker;
-      if (folderButton) folderButton.hidden = noPicker;
-      if (noPicker && pathInput && document.activeElement !== pathInput) {
+      if (pathInput && document.activeElement !== pathInput) {
         pathInput.value = data.root || data.path || "";
       }
     }
@@ -181,8 +163,8 @@
       }
     }
 
-    savePathButton?.addEventListener("click", async () => {
-      const value = (pathInput?.value || "").trim();
+    savePathButton.addEventListener("click", async () => {
+      const value = (pathInput.value || "").trim();
       if (!value) {
         showMessage("Type a folder path first.", "error");
         return;
@@ -198,32 +180,11 @@
         const data = await response.json();
         if (!response.ok || !data.success) throw new Error(data.error || "Unable to save the folder path.");
         await loadFolder();
-        showMessage("Download folder updated for Video and Music.", "success");
+        showMessage("Download folder updated.", "success");
       } catch (error) {
         showMessage(error.message || "Unable to save the folder path.", "error");
       } finally {
         savePathButton.disabled = false;
-      }
-    });
-
-    folderButton.addEventListener("click", async () => {
-      folderButton.disabled = true;
-      showMessage("Opening the folder picker…");
-      try {
-        const response = await fetch("/api/download-folder/select", { method: "POST" });
-        const data = await response.json();
-        if (data.success) {
-          await loadFolder();
-          showMessage("Download folder updated for Video and Music.", "success");
-        } else if (data.error) {
-          showMessage(data.error, "error");
-        } else {
-          showMessage("");
-        }
-      } catch (error) {
-        showMessage(error.message || "Unable to open the folder picker.", "error");
-      } finally {
-        folderButton.disabled = false;
       }
     });
 
@@ -242,8 +203,5 @@
     void loadFolder();
     void loadFfmpeg();
   </script>
-  {% if is_frozen %}
-  <script src="{{ url_for('static', filename='update.js') }}" defer></script>
-  {% endif %}
 </body>
 </html>

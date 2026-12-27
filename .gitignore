@@ -18,84 +18,52 @@ config.json
 .vscode/
 *.code-workspace
 
-# Electron shell dependencies and packaged artifacts
-node_modules/
-desktop/electron/release/
-desktop/electron/release-music/
-desktop/electron/build/
-desktop/liner/release-build/
-desktop/electron/dist/
-
 # OS artifacts
 .DS_Store
 Thumbs.db
 
 # Caches and test artifacts
 .pytest_cache/
+.ruff_cache/
 .mypy_cache/
 pip-wheel-metadata/
-
-# Local chat attachments (reference material, never shipped)
 .cloud-attachments/
 
 # Generated downloads/media
 downloads/*
 !downloads/.gitkeep
 
-# Browser profiles
+# Browser profiles and cookies
 browser_profile/
 youtube_profile/
 *_cookies.txt
 cookies.txt
+cookies/
 bin/
-portable_data/
-!portable_data/
-portable_data/*
-!portable_data/config.json
 
 # Logs
 *.log
 logs/
 
 # SQLite runtime
-dowflow.db
-dowflow-reliability.db
-dowflow-sources.db
-
-# DowFlow Extension runtime (secret and local tokens)
-data/
-film-library.json.dowflow-backup-*
-backups/
-# Shared Movies / Series library and profile (the user's own data)
-film-library.json
-film-ui.json
-*.db-wal
+*.db
 *.db-shm
-# Build output is ignored, except the ready-to-install Android APK in dist/.
-dist/*
-!dist/README.md
-!dist/DowFlow-Android.apk
-build/*
-!build/dowflow.spec
-!build/installer.iss
-!build/fetch_tools.py
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Local runtime data
+data/
+films/
+download-data/
+
+# Build outputs
+build/
 build-output/
 build-work/
-
-# Temporary limited-distribution installers
-/dist-limitee/
-
-# DowFlow runtime update marker
-.dowflow-commit
-
-# Persistent WebView2 profile of the DowFlow window
-webview-data/
-
-# Music download index
-dowflow_music_index.json
-
-# Movies / Series: the cloned Stremio and Comet projects (installed locally)
-films/
-
-# Electron profile of the locally built DowFlow Music app
-music-profile/
+*.idsig
+*.apk
+*.aab
+!dist/
+!dist/README.md
+!dist/DowFlow-Android.apk

@@ -6,10 +6,7 @@
     <meta name="theme-color" content="#090b0f">
     <title>DowFlow - Multi-Site Downloader</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
-    {% if is_frozen %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='dependencies-loading.css') }}">
-    {% endif %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261227">
     <style>
         :root {
             --bg: #f6efe5;
@@ -1717,9 +1714,6 @@
     </style>
 </head>
 <body class="download-page">
-    {% if is_frozen %}
-    {% include "_dependency_loading.html" %}
-    {% endif %}
     <main class="page">
         <section class="shell">
             <header class="topbar">
@@ -1732,9 +1726,7 @@
                 </div>
 
                 <div class="topbar-right">
-                    {% if app_scope == "all" %}
                     <a class="nav-link" href="/">← Menu</a>
-                    {% endif %}
                     <div class="ffmpeg-status">
                         <span class="dot{% if has_ffmpeg %} online{% endif %}" id="ffmpegDot"></span>
                         <span id="ffmpegText">FFmpeg: {% if has_ffmpeg %}OK{% else %}not installed{% endif %}</span>
@@ -2078,7 +2070,7 @@ https://example.com/video..."
                             <input type="checkbox" id="engineStartPaused">
                         </label>
                         <span class="engine-hint">
-                            Shared by Video and Music. This many items download at the same
+                            This many items download at the same
                             time, and the list keeps downloading on the server after you
                             close this window.
                         </span>
@@ -3843,7 +3835,7 @@ https://example.com/video..."
                 return;
             }
             if (job.kind && job.kind !== "video") {
-                updateStatus("This is a music playlist. Add music from the Music page.", "info");
+                updateStatus("This is a music playlist. Music downloads are not available on Android.", "info");
                 return;
             }
             addVideosUrls.value = "";
@@ -4540,9 +4532,6 @@ https://example.com/video..."
         buildSpeedBoard();
         checkFFmpeg();
     </script>
-    {% if is_frozen %}
-    <script src="{{ url_for('static', filename='dependencies-loading.js') }}"></script>
-    {% endif %}
-    <script src="{{ url_for('static', filename='update.js') }}" defer></script>
+
 </body>
 </html>

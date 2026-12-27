@@ -1,5 +1,4 @@
 import hashlib
-import os
 import shutil
 import subprocess
 import threading
@@ -33,11 +32,11 @@ def _resolve_ffmpeg_dir() -> str | None:
         return None
 
     bin_folder = get_ffmpeg_binary_folder()
-    if (bin_folder / "ffmpeg.exe").is_file() and (bin_folder / "ffprobe.exe").is_file():
+    if (bin_folder / "ffmpeg").is_file() and (bin_folder / "ffprobe").is_file():
         return str(bin_folder)
 
     for path in get_ffmpeg_fallback_dirs():
-        if (path / "ffmpeg.exe").exists() and (path / "ffprobe.exe").exists():
+        if (path / "ffmpeg").exists() and (path / "ffprobe").exists():
             return str(path)
 
     return None
@@ -64,10 +63,9 @@ def _ffmpeg_executable() -> str | None:
     folder = _resolve_ffmpeg_dir()
     if not folder:
         return None
-    for name in ("ffmpeg.exe", "ffmpeg"):
-        candidate = Path(folder) / name
-        if candidate.is_file():
-            return str(candidate)
+    candidate = Path(folder) / "ffmpeg"
+    if candidate.is_file():
+        return str(candidate)
     return None
 
 
@@ -121,7 +119,6 @@ def local_thumbnail(source: Path, cache_dir: Path, timeout: float = 20.0) -> Pat
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         temporary.unlink(missing_ok=True)
@@ -151,39 +148,9 @@ def yt_dlp_runtime_options(include_browser_cookies: bool = False) -> dict[str, A
     if include_browser_cookies:
         options["cookiesfrombrowser"] = ("chrome",)
     node_path = shutil.which("node")
-    if not node_path:
-        # configure_runtime_paths() stores the bundled Node path explicitly:
-        # yt-dlp needs it even when the inherited PATH was sanitized by a
-        # launcher or another parent process.
-        configured_node = os.environ.get("PLAYWRIGHT_NODEJS_PATH", "").strip()
-        if configured_node and Path(configured_node).is_file():
-            node_path = configured_node
     if node_path:
         options["js_runtimes"] = {"node": {"path": node_path}}
     return options
-
-def find_chrome_binary() -> Path | None:
-    """Return the Chrome executable path, or None if Chrome is not installed."""
-    candidates: list[Path] = []
-    if os.name == "nt":
-        program_files = [os.environ.get("PROGRAMFILES", r"C:\Program Files"),
-                         os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")]
-        local_appdata = os.environ.get("LOCALAPPDATA", "")
-        for base in program_files:
-            if base:
-                candidates.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
-        if local_appdata:
-            candidates.append(Path(local_appdata) / "Google" / "Chrome" / "Application" / "chrome.exe")
-    else:
-        candidates.append(Path("/usr/bin/google-chrome"))
-        candidates.append(Path("/usr/bin/chromium-browser"))
-        candidates.append(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
-
-    for path in candidates:
-        if path.exists():
-            return path
-    return None
-
 
 # ── Parallel connection tiers ────────────────────────────────────────────────
 # The tier is the total socket budget for the line: it feeds yt-dlp's native
@@ -323,7 +290,6 @@ def pick_proxy() -> str | None:
 
 __all__ = [
     "_resolve_ffmpeg_dir",
-    "find_chrome_binary",
     "get_active_proxies",
     "has_ffmpeg",
     "is_http_url",

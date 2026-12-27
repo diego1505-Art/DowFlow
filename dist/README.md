@@ -1,7 +1,7 @@
 # DowFlow — Android APK
 
 `DowFlow-Android.apk` is the Android app for DowFlow. It is a small WebView
-shell that shows the DowFlow server running on the same phone.
+shell that shows the DowFlow server running on the same phone (Termux).
 
 ## Install the APK
 
@@ -15,11 +15,19 @@ Android 8.0 (API 26) or newer is required.
 
 ## Start the server on the phone (Termux)
 
-The downloads and the queue run in the Python server, like on Windows.
+The downloads and the queue run in the Python server of this `android`
+branch.
 
 1. Install **Termux** from F-Droid or GitHub.
 2. Put the DowFlow project folder on the phone:
-   `git clone <your repository> DowFlow` then check out the Android branch.
+
+   ```sh
+   pkg install git
+   git clone https://github.com/diego1505-Art/DowFlow.git
+   cd DowFlow
+   git checkout android
+   ```
+
 3. In Termux, from the DowFlow folder, run:
 
    ```sh
@@ -42,8 +50,8 @@ Android.
 - Downloads through `yt-dlp` and FFmpeg from Termux.
 - The APK opens external links in the phone browser.
 
-DowFlow Music (the Liner Electron app) and the Movies / Series stack
-(Stremio, Comet) stay desktop features.
+The Windows edition (Electron, Music, Movies / Series, installer) stays on the
+`main` branch.
 
 ## Rebuild the APK
 

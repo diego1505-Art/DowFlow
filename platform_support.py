@@ -1,9 +1,7 @@
-"""Platform details for the Windows desktop and Android (Termux) runs.
+"""Android (Termux) platform helpers for the DowFlow Android edition.
 
-DowFlow keeps one code base for both targets.  Windows runs the full desktop
-application with its native window.  Android runs the same Flask and local
-server in Termux, without the desktop webview, the Tk folder picker or
-Playwright Chromium: the APK in ``dist/`` shows the pages in a WebView.
+This branch is the Android version of DowFlow.  It runs the Flask server in
+Termux and the signed WebView APK in ``dist/`` shows its pages on the phone.
 """
 
 from __future__ import annotations
@@ -11,8 +9,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
-import webbrowser
 from pathlib import Path
 
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -28,16 +24,12 @@ def is_android() -> bool:
     return "com.termux" in prefix and Path(prefix).is_dir()
 
 
-def is_windows() -> bool:
-    return sys.platform == "win32"
-
-
 def android_download_root(home: Path | None = None) -> Path:
     """Media root on Android: shared storage once ``termux-setup-storage`` ran.
 
     Termux exposes the phone storage under ``~/storage``.  The public
     ``Download`` folder keeps the files visible in the gallery and in the
-    Files app, like ``%USERPROFILE%\\Downloads`` on Windows.
+    Files app.
     """
     base = home or Path.home()
     for candidate in (
@@ -56,38 +48,31 @@ def android_download_root(home: Path | None = None) -> Path:
 
 
 def default_download_root() -> Path:
-    """Default download root for the current platform."""
-    if is_android():
-        return android_download_root()
-    return Path.home() / "Downloads"
+    """Default download root of the Android edition."""
+    return android_download_root()
 
 
 def open_in_browser(url: str) -> bool:
-    """Open ``url`` in the device browser, best effort, without blocking."""
+    """Open ``url`` in the phone browser, best effort, without blocking."""
     options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if is_android():
-        commands = [["termux-open-url", url]]
-        if shutil.which("am"):
-            commands.append(
-                [
-                    "am",
-                    "start",
-                    "-a",
-                    "android.intent.action.VIEW",
-                    "-d",
-                    url,
-                ]
-            )
-        for command in commands:
-            if shutil.which(command[0]) is None:
-                continue
-            try:
-                subprocess.Popen(command, **options)
-                return True
-            except OSError:
-                continue
-        return False
-    try:
-        return bool(webbrowser.open(url))
-    except Exception:
-        return False
+    commands = [["termux-open-url", url]]
+    if shutil.which("am"):
+        commands.append(
+            [
+                "am",
+                "start",
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                url,
+            ]
+        )
+    for command in commands:
+        if shutil.which(command[0]) is None:
+            continue
+        try:
+            subprocess.Popen(command, **options)
+            return True
+        except OSError:
+            continue
+    return False

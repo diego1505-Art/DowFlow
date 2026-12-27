@@ -25,15 +25,12 @@ import java.net.URL;
 /**
  * DowFlow on Android: a WebView over the DowFlow server running in Termux.
  *
- * The phone keeps the same Flask pages, download queue and local files as the
- * Windows app.  This shell only shows the pages and reports when the server
- * is not running yet.
+ * The phone keeps the Flask pages, download queue and local files of the
+ * Android server.  This shell only shows the pages and reports when the
+ * server is not running yet.
  */
 public class MainActivity extends Activity {
-    private static final String[] SERVER_URLS = {
-        "http://127.0.0.1:8765/",
-        "http://127.0.0.1:5001/"
-    };
+    private static final String SERVER_URL = "http://127.0.0.1:8765/";
     private static final String OFFLINE_PAGE = "file:///android_asset/offline.html";
 
     private FrameLayout root;
@@ -121,22 +118,15 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Find the running DowFlow server (central port first), then show it. */
+    /** Probe the local Android server, then show its pages. */
     private void loadHome() {
         showingOffline = false;
         webView.setVisibility(View.VISIBLE);
         new Thread(() -> {
-            String reachable = null;
-            for (String candidate : SERVER_URLS) {
-                if (isReachable(candidate)) {
-                    reachable = candidate;
-                    break;
-                }
-            }
-            final String target = reachable;
+            final boolean reachable = isReachable(SERVER_URL);
             runOnUiThread(() -> {
-                if (target != null) {
-                    webView.loadUrl(target);
+                if (reachable) {
+                    webView.loadUrl(SERVER_URL);
                 } else {
                     showOffline();
                 }
@@ -147,7 +137,7 @@ public class MainActivity extends Activity {
     private boolean isReachable(String candidate) {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(candidate + "api/server/health");
+            URL url = new URL(candidate + "api/status");
             connection = (HttpURLConnection) url.openConnection();
             connection.setConnectTimeout(900);
             connection.setReadTimeout(900);

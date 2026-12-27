@@ -1,5 +1,5 @@
-# DowFlow Android edition (Termux).  No desktop webview, no Playwright
-# Chromium: the APK in dist/ is the window and FFmpeg comes from Termux.
+# DowFlow Android edition.  No desktop webview, no Playwright Chromium:
+# the APK in dist/ embeds Python and FFmpeg, and these are its Python packages.
 Flask>=3.0,<4
 yt-dlp>=2025.1.1
 requests>=2.31.0

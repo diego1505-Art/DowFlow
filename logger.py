@@ -28,9 +28,9 @@ import shutil
 import threading
 import time
 
-from config import BASE_DIR
+from config import DATA_DIR
 
-LOG_DIR = BASE_DIR / "logs"
+LOG_DIR = DATA_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 SUCCESS_LEVELNO = 25  # Between INFO (20) and WARNING (30).

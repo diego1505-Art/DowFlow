@@ -67,3 +67,5 @@ build-work/
 !dist/
 !dist/README.md
 !dist/DowFlow-Android.apk
+android/.gradle/
+android/local.properties

@@ -14,9 +14,9 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from config import BASE_DIR
+from config import DATA_DIR
 
-DB_PATH = BASE_DIR / "dowflow.db"
+DB_PATH = DATA_DIR / "dowflow.db"
 
 _LOCK = threading.Lock()
 _SCHEMA_VERSION = 2

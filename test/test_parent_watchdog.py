@@ -1,4 +1,4 @@
-"""The Android server must stop when the Termux session that launched it closes."""
+"""The development server must stop when the console that launched it closes."""
 
 from __future__ import annotations
 

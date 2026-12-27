@@ -17,6 +17,7 @@ import download_core
 import parent_watchdog
 from config import (
     PREVIEWABLE_EXTENSIONS,
+    SOURCE_DIR,
     VIDEO_EXTENSIONS,
     DownloadPathNotConfigured,
     get_data_root,
@@ -36,7 +37,11 @@ from utils import has_ffmpeg, is_http_url, local_thumbnail
 log = get_logger("app")
 _APP_BUILD_ID = get_runtime_build_id()
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    template_folder=str(SOURCE_DIR / "templates"),
+    static_folder=str(SOURCE_DIR / "static"),
+)
 
 
 # ── Response performance ────────────────────────────────────────────────
@@ -134,7 +139,7 @@ def index():
 
 @app.get("/api/status")
 def application_status():
-    """Health check for the Android app and the launcher."""
+    """Health check for the Android app."""
     return jsonify({
         "ready": True,
         "service": "DowFlow",
@@ -785,8 +790,8 @@ def _start_network_detection() -> None:
 
 
 # ── Parent watchdog ────────────────────────────────────────────────────
-# ``launcher.py`` starts this server from Termux.  If that session closes or
-# the launcher crashes, the server must not keep port 8765 forever.
+# During development ``python app.py`` runs this server in a console.  If that
+# console closes or crashes, the server must not keep port 8765 forever.
 _WATCHDOG_POLL_SECONDS = 1.0
 
 
@@ -807,14 +812,27 @@ def _start_parent_watchdog() -> None:
     ).start()
 
 
+def run_embedded() -> None:
+    """Start DowFlow inside the Android app (background thread)."""
+    download_core.start()
+    _start_network_detection()
+
+    host = os.environ.get("DOWFLOW_HOST", "127.0.0.1")
+    port = int(os.environ.get("DOWFLOW_PORT", "8765"))
+    log.success("Server started at http://%s:%d", host, port)
+    from waitress import serve
+
+    serve(app, host=host, port=port, threads=8)
+
+
 def run_server() -> None:
-    """Serve the Android edition on 127.0.0.1:8765 with Waitress."""
+    """Serve DowFlow on 127.0.0.1:8765 with Waitress (development)."""
     download_core.start()
     from logger import banner
 
     banner(log, "DowFlow Android — Media Downloader")
     parent_watchdog.install_console_shutdown(
-        lambda: log.info("Termux session closed; stopping DowFlow.")
+        lambda: log.info("DowFlow console closed; stopping DowFlow.")
     )
     _start_parent_watchdog()
     _start_network_detection()
@@ -829,7 +847,6 @@ def run_server() -> None:
         serve(app, host=host, port=port, threads=8)
     except KeyboardInterrupt:
         log.info("Server stopped by user")
-
 
 if __name__ == "__main__":
     run_server()

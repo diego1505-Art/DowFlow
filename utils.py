@@ -1,4 +1,5 @@
 import hashlib
+import os
 import shutil
 import subprocess
 import threading
@@ -23,9 +24,27 @@ from config import (
 
 # Cache FFmpeg detection: these functions are called for each page render and
 # download (shutil.which scans PATH, so repeating it is expensive).
+def _env_binary(name: str) -> str | None:
+    """Return a bundled executable path from the environment, when present."""
+    value = os.environ.get(name, "").strip()
+    if value and Path(value).is_file():
+        return value
+    return None
+
+
 @lru_cache(maxsize=1)
 def _resolve_ffmpeg_dir() -> str | None:
-    """Return the FFmpeg fallback path, or None if no fallback is available."""
+    """Return the FFmpeg fallback path, or None if no fallback is available.
+
+    In the Android app the bundled FFmpeg and FFprobe come from
+    ``DOWFLOW_FFMPEG`` / ``DOWFLOW_FFPROBE``.  yt-dlp accepts the path to the
+    ffmpeg binary and finds the sibling ``libffprobe.so`` itself.
+    """
+    bundled_ffmpeg = _env_binary("DOWFLOW_FFMPEG")
+    bundled_ffprobe = _env_binary("DOWFLOW_FFPROBE")
+    if bundled_ffmpeg and bundled_ffprobe:
+        return bundled_ffmpeg
+
     system_ffmpeg = shutil.which("ffmpeg")
     system_ffprobe = shutil.which("ffprobe")
     if system_ffmpeg and system_ffprobe:
@@ -43,9 +62,9 @@ def _resolve_ffmpeg_dir() -> str | None:
 @lru_cache(maxsize=1)
 def has_ffmpeg() -> bool:
     """Check whether FFmpeg and FFprobe are available."""
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+    if _resolve_ffmpeg_dir() is not None:
         return True
-    return _resolve_ffmpeg_dir() is not None
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
 def clear_ffmpeg_cache() -> None:
@@ -57,6 +76,9 @@ def clear_ffmpeg_cache() -> None:
 @lru_cache(maxsize=1)
 def _ffmpeg_executable() -> str | None:
     """Return the FFmpeg command, or None when no copy is available."""
+    bundled = _env_binary("DOWFLOW_FFMPEG")
+    if bundled:
+        return bundled
     found = shutil.which("ffmpeg")
     if found:
         return found
@@ -147,9 +169,17 @@ def yt_dlp_runtime_options(include_browser_cookies: bool = False) -> dict[str, A
     options: dict[str, Any] = {"remote_components": ["ejs:github"]}
     if include_browser_cookies:
         options["cookiesfrombrowser"] = ("chrome",)
+    runtimes: dict[str, dict[str, str]] = {}
+    quickjs_path = _env_binary("DOWFLOW_QUICKJS")
+    if quickjs_path:
+        # The Android app bundles QuickJS: yt-dlp needs a JavaScript runtime
+        # for the YouTube player challenges.
+        runtimes["quickjs"] = {"path": quickjs_path}
     node_path = shutil.which("node")
     if node_path:
-        options["js_runtimes"] = {"node": {"path": node_path}}
+        runtimes["node"] = {"path": node_path}
+    if runtimes:
+        options["js_runtimes"] = runtimes
     return options
 
 # ── Parallel connection tiers ────────────────────────────────────────────────

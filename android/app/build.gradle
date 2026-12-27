@@ -1,0 +1,90 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+// The Python server lives at the repository root (the same files as the
+// Windows edition's Python code).  Copy it into the build folder so no file
+// is duplicated in the repository.
+def repoRoot = rootProject.projectDir.parentFile
+def pythonOutDir = layout.buildDirectory.dir('generated/python')
+
+def syncPython = tasks.register('syncPython', Sync) {
+    from(repoRoot) {
+        include 'app.py', 'config.py', 'database.py', 'download_core.py', 'jobs.py',
+                'logger.py', 'parent_watchdog.py', 'platform_support.py', 'playlist.py',
+                'utils.py', 'android_entry.py'
+        include 'downloader/**', 'url_expanders/**', 'templates/**', 'static/**'
+        exclude '**/__pycache__/**', '**/*.pyc'
+    }
+    into pythonOutDir
+}
+
+tasks.configureEach { task ->
+    if (task.name.startsWith('merge') && task.name.endsWith('PythonSources')) {
+        task.dependsOn(syncPython)
+    }
+}
+
+android {
+    namespace 'com.dowflow.android'
+    compileSdk 35
+    buildToolsVersion '34.0.0'
+
+    defaultConfig {
+        applicationId 'com.dowflow.android'
+        minSdk 24
+        targetSdk 34
+        versionCode 17
+        versionName '17.0-android'
+        ndk {
+            // Phones only: one ABI keeps the APK smaller.
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    packaging {
+        jniLibs {
+            // Extract native libraries so FFmpeg, FFprobe and QuickJS can be
+            // executed from nativeLibraryDir.
+            useLegacyPackaging = true
+        }
+    }
+
+    signingConfigs {
+        release {
+            storeFile rootProject.file(System.getenv('DOWFLOW_KEYSTORE') ?: 'dowflow.keystore')
+            storePassword 'dowflow'
+            keyAlias 'dowflow'
+            keyPassword 'dowflow'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+}
+
+chaquopy {
+    sourceSets {
+        getByName('main') {
+            srcDir pythonOutDir.get().asFile
+        }
+    }
+    defaultConfig {
+        version = '3.12'
+        buildPython System.getenv('DOWFLOW_BUILD_PYTHON') ?: 'python3'
+        pip {
+            // Same requirements as the rest of the project.
+            install '-r', '../../requirements.txt'
+        }
+    }
+}

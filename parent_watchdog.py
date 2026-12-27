@@ -1,7 +1,7 @@
-"""Stop the DowFlow server when the Termux session that launched it closes.
+"""Stop the development server when the console that launched it closes.
 
-Android runs on POSIX signals only: closing the Termux session sends SIGHUP
-to the server, and the launcher death is detected by polling the parent ids.
+POSIX signals only: closing the console sends SIGHUP to the server, and the
+parent death is detected by polling the parent ids.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def force_kill_process_tree(pid: int | None = None, timeout: float = 5.0) -> boo
     """Kill the process during a stuck cleanup (POSIX has no Job Object).
 
     Only the process itself is killed: a process-group kill would also stop
-    the Termux shell that started the server.
+    the shell that started the server.
     """
     del timeout
     target = pid or os.getpid()
@@ -95,7 +95,7 @@ def run_cleanup_with_fallback(
 
 
 def install_console_shutdown(callback, timeout: float = 4.0) -> bool:
-    """Run ``callback`` when Termux closes the session (SIGHUP/SIGTERM).
+    """Run ``callback`` when the console closes (SIGHUP/SIGTERM).
 
     Ctrl+C keeps its normal Python handling (KeyboardInterrupt).  The callback
     stops what the server owns, then the process exits; the timeout leaves

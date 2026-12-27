@@ -10,7 +10,15 @@ from typing import Literal, overload
 from platform_support import default_download_root
 
 SOURCE_DIR = Path(__file__).resolve().parent
-BASE_DIR = SOURCE_DIR
+# Writable folder for the database, logs, cookies and settings.  The Android
+# app passes its private files folder with ``DOWFLOW_DATA_DIR``; on a
+# development machine the project folder itself is used.
+DATA_DIR = Path(os.environ.get("DOWFLOW_DATA_DIR", "").strip() or SOURCE_DIR)
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass
+BASE_DIR = DATA_DIR
 _CONFIG_LOCK = threading.RLock()
 
 # The download root is the shared Download folder of the phone (or the
@@ -18,8 +26,8 @@ _CONFIG_LOCK = threading.RLock()
 # into the root: every download goes into one dedicated subfolder inside it.
 DOWNLOAD_FOLDER = default_download_root()
 DOWNLOAD_SUBFOLDER = "dowflow-download"
-CONFIG_FILE = BASE_DIR / "config.json"
-BIN_FOLDER = BASE_DIR / "bin"
+CONFIG_FILE = DATA_DIR / "config.json"
+BIN_FOLDER = DATA_DIR / "bin"
 
 # Files the server reads to build a page: editing one changes what the user
 # sees, even though the Python code itself did not change.
@@ -34,7 +42,6 @@ RUNTIME_SOURCE_FILES = (
     "database.py",
     "download_core.py",
     "jobs.py",
-    "launcher.py",
     "logger.py",
     "parent_watchdog.py",
     "platform_support.py",
@@ -99,7 +106,7 @@ def _file_digest(path: Path) -> str:
 
 
 def get_data_root() -> Path:
-    return BASE_DIR
+    return DATA_DIR
 
 
 def get_runtime_build_id() -> str:
@@ -390,9 +397,9 @@ def detect_language_from_url(url: str) -> str:
 # download root, so they survive a root change.
 DOWFLOW_COOKIES_DIR = Path(
     os.environ.get("DOWFLOW_COOKIES_IMPORT_DIR", "").strip()
-    or (BASE_DIR / "cookies")
+    or (DATA_DIR / "cookies")
 )
-YOUTUBE_COOKIES_FILE = BASE_DIR / "youtube_cookies.txt"
+YOUTUBE_COOKIES_FILE = DATA_DIR / "youtube_cookies.txt"
 
 # ── Performance: number of parallel connections ──────────────────────────────
 # Total socket budget selected at startup from CPU cores and measured network

@@ -1,6 +1,11 @@
-"""Android-only edition: platform helpers, folder path API and APK assets."""
+"""Android-only edition: embedded server entry, paths, tools and APK assets."""
 from __future__ import annotations
 
+import json
+import os
+import socket
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -10,44 +15,32 @@ import platform_support
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_android_detection_uses_env_flags(tmp_path, monkeypatch) -> None:
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_android_detection_uses_env_flag(monkeypatch) -> None:
     monkeypatch.delenv("DOWFLOW_ANDROID", raising=False)
-    monkeypatch.delenv("TERMUX_VERSION", raising=False)
-    monkeypatch.delenv("PREFIX", raising=False)
     assert platform_support.is_android() is False
-
     monkeypatch.setenv("DOWFLOW_ANDROID", "1")
     assert platform_support.is_android() is True
 
-    monkeypatch.delenv("DOWFLOW_ANDROID")
-    monkeypatch.setenv("TERMUX_VERSION", "0.118.1")
-    assert platform_support.is_android() is True
 
-    monkeypatch.delenv("TERMUX_VERSION")
-    prefix = tmp_path / "com.termux" / "files" / "usr"
-    prefix.mkdir(parents=True)
-    monkeypatch.setenv("PREFIX", str(prefix))
-    assert platform_support.is_android() is True
-
-
-def test_android_download_root_prefers_shared_download_folder(tmp_path) -> None:
-    downloads = tmp_path / "storage" / "downloads"
-    downloads.mkdir(parents=True)
-    assert platform_support.android_download_root(tmp_path) == downloads
-
-    shared_download = tmp_path / "storage" / "shared" / "Download"
-    downloads.rmdir()
-    shared_download.mkdir(parents=True)
-    assert platform_support.android_download_root(tmp_path) == shared_download
-
-
-def test_default_download_root_uses_android_storage(tmp_path, monkeypatch) -> None:
+def test_default_download_root_uses_app_value(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("DOWFLOW_DEFAULT_DOWNLOAD_ROOT", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("DOWFLOW_ANDROID", "1")
-    # No termux-setup-storage yet: keep downloads inside Termux's home.
     assert platform_support.default_download_root() == tmp_path / "Download"
-    (tmp_path / "storage" / "downloads").mkdir(parents=True)
-    assert platform_support.default_download_root() == tmp_path / "storage" / "downloads"
+
+    download = tmp_path / "shared" / "Download"
+    download.mkdir(parents=True)
+    monkeypatch.setenv("DOWFLOW_DEFAULT_DOWNLOAD_ROOT", str(download))
+    assert platform_support.default_download_root() == download
+
+    other = tmp_path / "other"
+    platform_support.set_default_download_root(other)
+    assert platform_support.default_download_root() == other
 
 
 def test_requirements_only_hold_android_packages() -> None:
@@ -66,6 +59,107 @@ def test_requirements_only_hold_android_packages() -> None:
         "requirements-performance.txt",
     ):
         assert not (ROOT / removed).exists()
+
+
+def test_data_dir_environment_moves_runtime_files(tmp_path) -> None:
+    env = os.environ.copy()
+    env["DOWFLOW_DATA_DIR"] = str(tmp_path / "data")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import config, database, logger\n"
+            "print(config.DATA_DIR)\n"
+            "print(database.DB_PATH)\n"
+            "print(logger.LOG_DIR)\n",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    lines = result.stdout.strip().splitlines()
+    assert lines[0] == str(tmp_path / "data")
+    assert lines[1] == str(tmp_path / "data" / "dowflow.db")
+    assert lines[2] == str(tmp_path / "data" / "logs")
+    assert (tmp_path / "data" / "dowflow.db").is_file()
+    assert (tmp_path / "data" / "logs").is_dir()
+
+
+def test_embedded_start_serves_status_and_uses_bundled_tools(tmp_path) -> None:
+    port = _free_port()
+    data_dir = tmp_path / "data"
+    download_dir = tmp_path / "Download"
+    download_dir.mkdir()
+    ffmpeg = tmp_path / "libffmpeg.so"
+    ffprobe = tmp_path / "libffprobe.so"
+    quickjs = tmp_path / "libquickjs.so"
+    for tool in (ffmpeg, ffprobe, quickjs):
+        tool.write_bytes(b"")
+    script = (
+        "import json, time, urllib.request\n"
+        "import android_entry\n"
+        f"print(android_entry.start({port}, {str(data_dir)!r}, {str(download_dir)!r}, "
+        f"{str(ffmpeg)!r}, {str(ffprobe)!r}, {str(quickjs)!r}))\n"
+        "status = None\n"
+        "for _ in range(80):\n"
+        "    try:\n"
+        f"        status = json.load(urllib.request.urlopen('http://127.0.0.1:{port}/api/status', timeout=2))\n"
+        "        break\n"
+        "    except Exception:\n"
+        "        time.sleep(0.25)\n"
+        "print(json.dumps(status))\n"
+    )
+    env = os.environ.copy()
+    for key in (
+        "DOWFLOW_DATA_DIR",
+        "DOWFLOW_DEFAULT_DOWNLOAD_ROOT",
+        "DOWFLOW_FFMPEG",
+        "DOWFLOW_FFPROBE",
+        "DOWFLOW_QUICKJS",
+        "DOWFLOW_ANDROID",
+    ):
+        env.pop(key, None)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert "ok" in lines
+    payload = json.loads(lines[-1])
+    assert payload["ready"] is True
+    assert payload["platform"] == "android"
+    assert payload["ffmpeg"] is True
+    assert (data_dir / "dowflow.db").is_file()
+    assert (data_dir / "logs").is_dir()
+
+
+def test_utils_use_bundled_ffmpeg_and_quickjs(tmp_path, monkeypatch) -> None:
+    import utils
+
+    ffmpeg = tmp_path / "libffmpeg.so"
+    ffprobe = tmp_path / "libffprobe.so"
+    quickjs = tmp_path / "libquickjs.so"
+    for tool in (ffmpeg, ffprobe, quickjs):
+        tool.write_bytes(b"")
+    monkeypatch.setenv("DOWFLOW_FFMPEG", str(ffmpeg))
+    monkeypatch.setenv("DOWFLOW_FFPROBE", str(ffprobe))
+    monkeypatch.setenv("DOWFLOW_QUICKJS", str(quickjs))
+    utils.clear_ffmpeg_cache()
+    try:
+        assert utils.has_ffmpeg() is True
+        assert utils._resolve_ffmpeg_dir() == str(ffmpeg)
+        options = utils.yt_dlp_runtime_options()
+        assert options["js_runtimes"]["quickjs"] == {"path": str(quickjs)}
+    finally:
+        utils.clear_ffmpeg_cache()
 
 
 def test_download_folder_status_has_no_picker() -> None:
@@ -119,7 +213,7 @@ def test_status_and_pages_work() -> None:
     assert b'data-menu-id="anime"' in menu.data
     assert b'data-menu-id="music"' not in menu.data
     assert b'data-menu-id="film"' not in menu.data
-    assert b"name=\"theme-color\"" in menu.data
+    assert b'name="theme-color"' in menu.data
 
     assert client.get("/video").status_code == 200
     assert client.get("/stats").status_code == 200
@@ -145,42 +239,7 @@ def test_settings_offer_a_path_field() -> None:
     assert b"downloadPathInput" in settings.data
     assert b"saveDownloadPath" in settings.data
     assert b"pickDownloadFolder" not in settings.data
-
-
-def test_launcher_installs_android_requirements_once(tmp_path, monkeypatch) -> None:
-    import launcher
-
-    (tmp_path / "requirements.txt").write_text("Flask\n", encoding="utf-8")
-    calls: list[list[str]] = []
-    monkeypatch.setattr(launcher.sys, "executable", "/usr/bin/python3")
-
-    def fake_run(command, **kwargs):
-        calls.append(list(command))
-        del kwargs
-
-        class Completed:
-            returncode = 0
-
-        return Completed()
-
-    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
-    flag = tmp_path / ".venv" / "deps_ok.flag"
-    flag.parent.mkdir(parents=True)
-
-    assert launcher._ensure_dependencies(tmp_path) is True
-    assert len(calls) == 1
-    assert calls[0][-2:] == ["-r", "requirements.txt"]
-    assert flag.is_file()
-
-    # Same requirements file: nothing is installed again.
-    assert launcher._ensure_dependencies(tmp_path) is True
-    assert len(calls) == 1
-
-    (tmp_path / "requirements.txt").write_text("Flask\nwaitress\n", encoding="utf-8")
-    assert launcher._ensure_dependencies(tmp_path) is True
-    assert len(calls) == 2
-
-    assert launcher._venv_python(tmp_path) is None
+    assert b"Termux" not in settings.data
 
 
 def test_no_windows_or_desktop_files_remain() -> None:
@@ -197,6 +256,8 @@ def test_no_windows_or_desktop_files_remain() -> None:
         "folder_picker.py",
         "updater.py",
         "bootstrap.py",
+        "launcher.py",
+        "start_android.sh",
         "build.bat",
         "start.bat",
         "build_export.py",
@@ -206,7 +267,7 @@ def test_no_windows_or_desktop_files_remain() -> None:
         assert not (ROOT / name).exists(), f"{name} belongs to the Windows edition"
 
 
-def test_mobile_styles_and_android_assets_exist() -> None:
+def test_mobile_styles_and_android_sources_exist() -> None:
     css = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
     assert "Phone layout" in css
     assert "@media (max-width: 720px)" in css
@@ -214,17 +275,34 @@ def test_mobile_styles_and_android_assets_exist() -> None:
         text = (ROOT / "templates" / template).read_text(encoding="utf-8")
         assert "viewport-fit=cover" in text
 
-    assert (ROOT / "start_android.sh").is_file()
-    assert (ROOT / "android" / "AndroidManifest.xml").is_file()
-    assert (ROOT / "android" / "assets" / "offline.html").is_file()
-
-    activity = (ROOT / "android" / "src" / "com" / "dowflow" / "android" / "MainActivity.java").read_text(
+    android = ROOT / "android"
+    assert (android / "settings.gradle").is_file()
+    assert (android / "build.gradle").is_file()
+    assert (android / "app" / "build.gradle").is_file()
+    manifest = (android / "app" / "src" / "main" / "AndroidManifest.xml").read_text(
         encoding="utf-8"
     )
+    assert "com.chaquo.python.android.PyApplication" in manifest
+    assert "MANAGE_EXTERNAL_STORAGE" in manifest
+    assert "extractNativeLibs=\"true\"" in manifest
+
+    offline_path = android / "app" / "src" / "main" / "assets" / "offline.html"
+    offline = offline_path.read_text(encoding="utf-8")
+    assert "Termux" not in offline
+    assert "setOfflineMessage" in offline
+
+    activity = (
+        android / "app" / "src" / "main" / "java" / "com" / "dowflow" / "android"
+        / "MainActivity.java"
+    ).read_text(encoding="utf-8")
     assert "http://127.0.0.1:8765/" in activity
     assert "api/status" in activity
+    assert "android_entry" in activity
+    assert "libffmpeg.so" in activity
+    assert "libffprobe.so" in activity
+    assert "libquickjs.so" in activity
     assert "5001" not in activity
-    assert "api/server/health" not in activity
+    assert "Termux" not in activity
 
 
 def test_apk_is_ready_in_dist() -> None:
@@ -234,5 +312,9 @@ def test_apk_is_ready_in_dist() -> None:
         names = set(archive.namelist())
     assert "AndroidManifest.xml" in names
     assert "classes.dex" in names
-    assert "assets/offline.html" in names
     assert "resources.arsc" in names
+    assert "assets/offline.html" in names
+    for library in ("libffmpeg.so", "libffprobe.so", "libquickjs.so"):
+        assert f"lib/arm64-v8a/{library}" in names
+    assert any(name.startswith("lib/arm64-v8a/libpython") for name in names)
+    assert any("chaquopy" in name for name in names)

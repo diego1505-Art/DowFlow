@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#090b0f">
+    <meta name="mobile-web-app-capable" content="yes">
     <title>DowFlow - Menu</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
@@ -175,7 +177,7 @@
                     <span class="badge on">Available</span>
                 </a>
                 {% endif %}
-                {% if app_scope == "all" %}
+                {% if app_scope == "all" and not is_android %}
                 <button class="card available" type="button" data-menu-id="music" data-open-music>
                     <div class="card-index">02</div>
                     <h3>Music</h3>

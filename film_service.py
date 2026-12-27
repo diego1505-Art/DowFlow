@@ -2648,6 +2648,12 @@ def ensure_service(name: str) -> str | None:
 
 def ensure_stack() -> list[str]:
     """Start every service of the Movies / Series app that is not up yet."""
+    from platform_support import is_android
+
+    if is_android():
+        # Stremio, Comet and the Streaming Server ship Windows binaries and a
+        # Node/Rust toolchain: keep Android from downloading them on startup.
+        return ["Movies / Series (Stremio, Comet) is available on Windows only."]
     errors: list[str] = []
     # The page and the Stremio mount can both call this at launch: probe and
     # start once, so two Comet processes are never spawned on the same port.

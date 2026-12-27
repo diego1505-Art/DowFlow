@@ -41,10 +41,11 @@ from config import (
     set_download_path,
 )
 from database import download_stats
-from folder_picker import select_cookie_file, select_download_folder
+from folder_picker import picker_available, select_cookie_file, select_download_folder
 from jobs import cancel_job as cancel_download_job
 from jobs import create_job, get_job, list_jobs, start_download_job, update_job
 from logger import get_logger
+from platform_support import is_android
 from playlist import download_media
 from utils import has_ffmpeg, is_http_url, local_thumbnail
 
@@ -297,6 +298,7 @@ def index():
         has_ffmpeg=has_ffmpeg(),
         app_scope=_visible_scope(),
         is_frozen=IS_FROZEN,
+        is_android=is_android(),
     )
 
 
@@ -482,6 +484,13 @@ def coming_soon_page():
 @app.post("/api/music/open")
 def open_music_desktop_app():
     """Open DowFlow Music beside this menu when no Electron bridge exists."""
+    if is_android():
+        return jsonify(
+            {
+                "success": False,
+                "error": "DowFlow Music is a Windows desktop app and is not available on Android.",
+            }
+        ), 409
     from launcher import launch_music, music_start_error
 
     try:
@@ -779,7 +788,31 @@ def download_folder_status():
             "path": str(folder) if folder else None,
             "root": str(folder.parent) if folder else None,
             "required": IS_FROZEN and folder is None,
+            # Android/Termux has no Tk picker: the Settings page then shows a
+            # path field instead of the "Change folder" button.
+            "picker": picker_available(),
         }
+    )
+
+
+@app.post("/api/download-folder")
+def set_download_folder_path():
+    """Save a download root typed by the user (Android/Termux has no Tk picker)."""
+    data = request.get_json(silent=True) or {}
+    selected = str(data.get("path") or "").strip()
+    if not selected:
+        return jsonify({"success": False, "error": "A folder path is required."}), 400
+    candidate = Path(selected).expanduser()
+    if not candidate.is_dir():
+        return jsonify(
+            {"success": False, "error": "The selected download folder does not exist."}
+        ), 400
+    try:
+        folder = set_download_path(candidate)
+    except (OSError, ValueError) as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    return jsonify(
+        {"success": True, "path": str(folder), "root": str(folder.parent)}
     )
 
 

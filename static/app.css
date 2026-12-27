@@ -235,3 +235,48 @@ dialog { background: var(--dw-surface) !important; border-color: var(--dw-border
   color: #ffd9db !important;
 }
 .dowflow-update__actions button:disabled { opacity: .55; cursor: default; }
+
+/* Phone layout: Android app WebView and mobile browsers. */
+@media (max-width: 720px) {
+  html { -webkit-text-size-adjust: 100%; }
+  .page {
+    width: calc(100% - 16px) !important;
+    margin: 8px auto !important;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+  .topbar {
+    flex-wrap: wrap !important;
+    gap: 10px !important;
+    padding: 12px 14px !important;
+    min-height: 0 !important;
+  }
+  .topbar .stats-nav { margin-left: 0 !important; width: 100%; }
+  .nav-link { flex: 1 1 auto; text-align: center; padding: 11px 10px; }
+  .menu-page .hero { padding: 24px 18px 8px !important; }
+  .menu-page .hero h2 { font-size: clamp(1.8rem, 9vw, 2.4rem) !important; }
+  .menu-page .grid {
+    grid-template-columns: 1fr !important;
+    padding: 18px 16px 26px !important;
+    gap: 14px !important;
+  }
+  .card { min-height: 0 !important; padding: 20px 18px !important; }
+  .music-launch-status { margin: 0 16px 18px !important; }
+  .footer { flex-direction: column; align-items: flex-start; padding: 14px 16px !important; }
+  .stats-content { padding: 16px !important; }
+  .settings-panel { padding: 16px !important; }
+  .settings-row { align-items: stretch !important; gap: 12px !important; }
+  .settings-row > button { width: 100%; }
+  .path-input-group {
+    display: flex !important;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+  }
+  .path-input-group input { width: 100%; }
+  .btn, button, .action-button, .ghost-button, .pill-toggle, .nav-link { min-height: 44px !important; }
+  .download-page .hero { padding: 20px 16px !important; }
+  .download-page .hero h2 { font-size: clamp(1.9rem, 9vw, 2.6rem) !important; }
+  .download-page .topbar { position: static !important; }
+  .features { padding: 0 16px 20px !important; }
+}

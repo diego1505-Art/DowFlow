@@ -10,7 +10,8 @@ yt-dlp-ejs>=0.9.0; python_version >= "3.11"
 playwright==1.65.1
 requests>=2.31.0
 waitress>=3.0,<4
-pywebview>=5.0,<7
+# Desktop window only: Android/Termux uses the APK WebView and requirements-android.txt.
+pywebview>=5.0,<7; sys_platform == "win32" or sys_platform == "darwin"
 fastapi>=0.115,<1
 a2wsgi>=1.10,<2
 uvicorn>=0.30,<1

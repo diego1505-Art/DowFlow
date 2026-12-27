@@ -8,6 +8,8 @@ import threading
 from pathlib import Path
 from typing import Literal, overload
 
+from platform_support import default_download_root
+
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 ELECTRON_SHELL = os.environ.get("DOWFLOW_DESKTOP_SHELL", "").strip().casefold() == "electron"
 SOURCE_DIR = Path(__file__).resolve().parent
@@ -81,10 +83,11 @@ def _initial_data_root() -> Path:
 
 
 BASE_DIR = _initial_data_root()
-# The default root folder is the Windows user's Downloads folder.
-# DowFlow never writes media directly into the root: every submenu uses one
-# dedicated folder inside it, so other files in the root stay untouched.
-DOWNLOAD_FOLDER = Path.home() / "Downloads"
+# The default root folder is the user's Downloads folder (shared Download on
+# Android/Termux). DowFlow never writes media directly into the root: every
+# submenu uses one dedicated folder inside it, so other files in the root stay
+# untouched.
+DOWNLOAD_FOLDER = default_download_root()
 DOWNLOAD_SUBFOLDER = "dowflow-download"
 CONFIG_FILE = BASE_DIR / "config.json"
 BIN_FOLDER = BASE_DIR / "bin"
@@ -116,6 +119,7 @@ RUNTIME_SOURCE_FILES = (
     "logger.py",
     "music.py",
     "music_dataset.py",
+    "platform_support.py",
     "playlist.py",
     "utils.py",
 )

@@ -71,7 +71,10 @@ film-library.json
 film-ui.json
 *.db-wal
 *.db-shm
-dist/
+# Build output is ignored, except the ready-to-install Android APK in dist/.
+dist/*
+!dist/README.md
+!dist/DowFlow-Android.apk
 build/*
 !build/dowflow.spec
 !build/installer.iss

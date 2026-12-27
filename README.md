@@ -80,6 +80,17 @@ Everything binds to loopback only. No DowFlow service is exposed on the LAN by d
 
 The Movies / Series stack needs the local `films/stremio-web` checkout. Playing Movies / Series torrents also uses the Stremio Streaming Server, which DowFlow installs automatically when it is missing. `films/` is ignored by Git; set `DOWFLOW_STREMIO_WEB_DIR` to use another checkout. Without the bundle, the Movies window shows an explicit boot error instead of a black page.
 
+## Android (Termux + APK)
+
+DowFlow also runs its server on Android through Termux. The ready-to-install APK lives in [`dist/DowFlow-Android.apk`](dist/DowFlow-Android.apk); see [dist/README.md](dist/README.md) for the phone steps.
+
+1. In Termux, from the project folder, run `bash start_android.sh`. It installs `python`, `ffmpeg` and `git` when missing and starts the same server on `http://127.0.0.1:8765` without a desktop window (`launcher.py --android`).
+2. Open the **DowFlow** app (the APK is a WebView over that server). When the server is not running yet, the app shows the Termux commands and a **Retry** button.
+3. Android uses `requirements-android.txt` (no `pywebview`, no Playwright Chromium). The default download folder is the shared `Download` folder; because Android has no Tk folder picker, **Settings → Download folder** shows a path field instead of the picker button.
+4. The pages use a phone layout under 720 px (single-column menu, touch-sized buttons, safe-area margins). DowFlow Music (Liner) and Movies / Series (Stremio, Comet) stay Windows-only.
+
+The APK is built from `android/` without Gradle: `bash android/build_apk.sh` (JDK 17, Android build-tools 34 and platform 35 required).
+
 ## Requirements
 
 - Windows 10 or later.

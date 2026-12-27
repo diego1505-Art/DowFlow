@@ -36,6 +36,7 @@ from parent_watchdog import (
     install_console_shutdown,
     run_cleanup_with_fallback,
 )
+from platform_support import is_android, open_in_browser
 
 APP_VERSION = "V16"
 GITHUB_REPOSITORY = "https://github.com/diego1505-Art/DowFlow.git"
@@ -548,10 +549,18 @@ def _chromium_is_installed() -> bool:
     return executable.is_file()
 
 
+def _requirements_file(root: Path) -> Path:
+    """Requirements file for this platform (Android has its own set)."""
+    android_file = root / "requirements-android.txt"
+    if is_android() and android_file.is_file():
+        return android_file
+    return root / "requirements.txt"
+
+
 def _requirements_fingerprint(root: Path) -> str:
     """Hash of the pinned requirements; a change means the venv must update."""
     try:
-        return hashlib.sha256((root / "requirements.txt").read_bytes()).hexdigest()
+        return hashlib.sha256(_requirements_file(root).read_bytes()).hexdigest()
     except OSError:
         return ""
 
@@ -605,7 +614,9 @@ def _ensure_dependencies(root: Path) -> None:
         or flag_age is None
         or flag_age >= DEPS_MAX_AGE_SECONDS
     )
-    chromium_installed = _chromium_is_installed()
+    android = is_android()
+    # Android uses the phone browser/APK WebView: no Playwright Chromium.
+    chromium_installed = True if android else _chromium_is_installed()
     if not install_requirements and not update_yt_dlp and chromium_installed:
         return
 
@@ -613,7 +624,7 @@ def _ensure_dependencies(root: Path) -> None:
     failed = False
     if install_requirements:
         installed = _setup_command(
-            _pip_command("-r", "requirements.txt"),
+            _pip_command("-r", _requirements_file(root).name),
             root,
             "Installing Python dependencies",
         )
@@ -625,7 +636,8 @@ def _ensure_dependencies(root: Path) -> None:
         # A fresh venv has no Playwright when the probe above runs, and a new
         # version needs another Chromium build: the answer is only reliable
         # once pip has installed the pinned requirements.
-        chromium_installed = _chromium_is_installed()
+        if not android:
+            chromium_installed = _chromium_is_installed()
     if update_yt_dlp:
         updated = _setup_command(
             _pip_command("-U", "yt-dlp"), root, "Updating yt-dlp"
@@ -635,7 +647,7 @@ def _ensure_dependencies(root: Path) -> None:
             # flag is kept and the next launch does not warn again.
             _log("[WARNING] yt-dlp could not be updated; the installed version is kept.")
 
-    if not chromium_installed:
+    if not android and not chromium_installed:
         _log("[SETUP] Installing Playwright Chromium (once per Playwright version)...")
         playwright_install = _setup_command(
             [sys.executable, "-m", "playwright", "install", "chromium"],
@@ -1243,7 +1255,7 @@ def _server_environment(port: int, local_server: bool) -> dict[str, str]:
     return environment
 
 
-def _run_console_session(root: Path, frozen: bool) -> int:
+def _run_console_session(root: Path, frozen: bool, *, headless: bool = False) -> int:
     # One Windows Job Object for this launch: when the launcher ends in any
     # way, the server and every engine it started end with it.
     contain_process_tree()
@@ -1357,7 +1369,41 @@ def _run_console_session(root: Path, frozen: bool) -> int:
 
     install_console_shutdown(stop_on_console_close)
 
+    if headless:
+        return _run_headless_session(process, url)
     return _run_application_window(root, url, process, existing_server)
+
+
+def _run_headless_session(process: subprocess.Popen | None, url: str) -> int:
+    """Keep the server alive without a desktop window (Android / Termux).
+
+    Android has no pywebview: the APK WebView and the phone browser are the
+    windows.  The server stays attached to this Termux session, so closing the
+    terminal stops it cleanly like closing the Windows launcher console.
+    """
+    _log(f"[ANDROID] Open {url} in the DowFlow app or in the phone browser.")
+    if open_in_browser(url):
+        _log("[ANDROID] Browser opened.")
+    try:
+        if process is None:
+            while True:
+                time.sleep(1.0)
+        while process.poll() is None:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        _log("")
+        _log("[INFO] DowFlow stopped.")
+        if process is not None:
+            _stop_film_services()
+            _stop_server(process)
+        return 0
+    code = process.returncode or 0
+    _log("")
+    if code:
+        _log(f"[ERROR] The DowFlow server stopped unexpectedly (code {code}).")
+    else:
+        _log("[INFO] The DowFlow server stopped.")
+    return code
 
 
 def _webview_storage_path() -> Path | None:
@@ -1986,15 +2032,23 @@ def _open_music_from_menu(root: Path) -> dict:
     return {"success": True}
 
 
+def _headless_requested() -> bool:
+    """True on Android/Termux or with the explicit ``--android`` flag."""
+    return "--android" in sys.argv or is_android()
+
+
 def main() -> int:
     root = project_root()
     frozen = getattr(sys, "frozen", False)
+    headless = _headless_requested()
     console_progress.disable_quick_edit()
     _allow_local_https_in_webview()
 
     _write("")
     _write(f" DOWFLOW {APP_VERSION}")
     _write("=" * 42)
+    if headless:
+        _write(" Mode: Android / Termux (no desktop window)")
 
     if frozen:
         if not _ensure_portable_download_folder():
@@ -2004,20 +2058,24 @@ def main() -> int:
         if environment_code is not None:
             return environment_code
         _ensure_dependencies(root)
-        _ensure_system_dependencies(root)
-        _ensure_film_runtime(root)
+        if not headless:
+            # These install Windows desktop tools (WinGet, Stremio, Electron).
+            _ensure_system_dependencies(root)
+            _ensure_film_runtime(root)
 
     _start_update_log()
     try:
-        if not frozen and _run_project_update(root):
+        if not frozen and not headless and _run_project_update(root):
             _log("[UPDATE] Starting the updated version...")
             _invalidate_dependencies(root)
             _ensure_dependencies(root)
             _ensure_system_dependencies(root)
             _ensure_film_runtime(root)
-        if not frozen:
+        if not frozen and not headless:
             _ensure_music_runtime(root)
         try:
+            if headless:
+                return _run_console_session(root, frozen, headless=True)
             return _run_console_session(root, frozen)
         except KeyboardInterrupt:
             _log("")

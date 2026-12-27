@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#090b0f">
   <title>DowFlow — Settings</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261212">
@@ -51,6 +52,9 @@
     .settings-message.error { color: #ff8b91; }
     .settings-message.success { color: #8be2aa; }
     .settings-pill { white-space: nowrap; }
+    .path-input-group { display: flex; align-items: center; gap: 10px; flex: 1 1 320px; min-width: 0; }
+    .path-input-group input { flex: 1 1 auto; min-width: 0; }
+    .settings-row[hidden] { display: none; }
   </style>
 </head>
 <body class="stats-page settings-page">
@@ -92,6 +96,22 @@
             </div>
             <button class="ghost-button" id="changeDownloadFolder" type="button">Change folder…</button>
           </div>
+          <div class="settings-row" id="downloadPathEditor" hidden>
+            <div>
+              <strong>Folder path</strong>
+              <p>
+                This device has no native folder picker. Type the folder path
+                (for example <code>/storage/emulated/0/Download</code>) and save it.
+                DowFlow creates its <code>dowflow-download</code> folder inside it.
+              </p>
+            </div>
+            <div class="path-input-group">
+              <input type="text" id="downloadPathInput" name="downloadPath"
+                     placeholder="/storage/emulated/0/Download" autocomplete="off"
+                     autocapitalize="off" spellcheck="false" aria-label="Download folder path">
+              <button class="ghost-button" id="saveDownloadPath" type="button">Save path</button>
+            </div>
+          </div>
           <dl class="settings-paths">
             <div><dt>Root folder</dt><dd id="downloadRootPath">Loading…</dd></div>
             <div><dt>Download folder</dt><dd id="downloadFolderPath">Loading…</dd></div>
@@ -128,6 +148,9 @@
     const folderPath = document.getElementById("downloadFolderPath");
     const message = document.getElementById("settingsMessage");
     const ffmpegPill = document.getElementById("settingsFfmpeg");
+    const pathEditor = document.getElementById("downloadPathEditor");
+    const pathInput = document.getElementById("downloadPathInput");
+    const savePathButton = document.getElementById("saveDownloadPath");
 
     function showMessage(text, kind) {
       message.textContent = text || "";
@@ -137,6 +160,13 @@
     function showFolder(data) {
       rootPath.textContent = data.root || "—";
       folderPath.textContent = data.path || "No folder selected.";
+      // Android/Termux has no native picker: type the path instead.
+      const noPicker = data.picker === false;
+      if (pathEditor) pathEditor.hidden = !noPicker;
+      if (folderButton) folderButton.hidden = noPicker;
+      if (noPicker && pathInput && document.activeElement !== pathInput) {
+        pathInput.value = data.root || data.path || "";
+      }
     }
 
     async function loadFolder() {
@@ -150,6 +180,31 @@
         showMessage(error.message || "Unable to read the download folder.", "error");
       }
     }
+
+    savePathButton?.addEventListener("click", async () => {
+      const value = (pathInput?.value || "").trim();
+      if (!value) {
+        showMessage("Type a folder path first.", "error");
+        return;
+      }
+      savePathButton.disabled = true;
+      showMessage("Saving the folder path…");
+      try {
+        const response = await fetch("/api/download-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: value }),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || "Unable to save the folder path.");
+        await loadFolder();
+        showMessage("Download folder updated for Video and Music.", "success");
+      } catch (error) {
+        showMessage(error.message || "Unable to save the folder path.", "error");
+      } finally {
+        savePathButton.disabled = false;
+      }
+    });
 
     folderButton.addEventListener("click", async () => {
       folderButton.disabled = true;

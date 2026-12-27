@@ -1,15 +1,47 @@
-"""Open a native folder picker and print the selected path for the caller."""
+"""Open a native folder picker and print the selected path for the caller.
+
+Windows and desktop Linux use Tk.  Android/Termux has no Tk display server, so
+the Settings page offers a path field instead (see ``picker_available``).
+"""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+from platform_support import is_android
+
+
+def picker_available() -> bool:
+    """True when a native Tk folder picker can open on this device."""
+    if is_android():
+        return False
+    if os.name != "nt" and sys.platform != "darwin" and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        return False
+    try:
+        import tkinter  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _filedialog():
+    try:
+        from tkinter import Tk, filedialog
+    except Exception as error:  # Termux and minimal installs ship no Tk
+        raise RuntimeError(
+            "This device has no native folder picker. Type the folder path instead."
+        ) from error
+    return Tk, filedialog
 
 
 def select_download_folder(
     initial_directory: str | None = None,
     title: str = "Select Media Download Folder",
 ) -> str | None:
-    from tkinter import Tk, filedialog
+    Tk, filedialog = _filedialog()
 
     root = Tk()
     root.withdraw()
@@ -33,7 +65,7 @@ def select_cookie_file(
     title: str = "Select a Netscape cookie export",
 ) -> str | None:
     """Open a native file picker for a cookies.txt export."""
-    from tkinter import Tk, filedialog
+    Tk, filedialog = _filedialog()
 
     root = Tk()
     root.withdraw()

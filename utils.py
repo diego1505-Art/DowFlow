@@ -178,6 +178,11 @@ def yt_dlp_runtime_options(include_browser_cookies: bool = False) -> dict[str, A
     node_path = shutil.which("node")
     if node_path:
         runtimes["node"] = {"path": node_path}
+    if "quickjs" not in runtimes:
+        # Termux installs QuickJS as ``qjs`` (pkg install quickjs).
+        qjs_path = shutil.which("qjs")
+        if qjs_path:
+            runtimes["quickjs"] = {"path": qjs_path}
     if runtimes:
         options["js_runtimes"] = runtimes
     return options

@@ -1,4 +1,4 @@
-"""Android-only edition: embedded server entry, paths, tools and APK assets."""
+"""Android-only edition: APK, Termux run, paths, tools and APK assets."""
 from __future__ import annotations
 
 import json
@@ -23,9 +23,35 @@ def _free_port() -> int:
 
 def test_android_detection_uses_env_flag(monkeypatch) -> None:
     monkeypatch.delenv("DOWFLOW_ANDROID", raising=False)
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.delenv("PREFIX", raising=False)
     assert platform_support.is_android() is False
     monkeypatch.setenv("DOWFLOW_ANDROID", "1")
     assert platform_support.is_android() is True
+
+
+def test_termux_detection_and_shared_download_folder(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("DOWFLOW_ANDROID", raising=False)
+    monkeypatch.delenv("DOWFLOW_DEFAULT_DOWNLOAD_ROOT", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.setenv("PREFIX", str(tmp_path / "usr"))
+    assert platform_support.is_android() is False
+
+    termux_prefix = tmp_path / "com.termux" / "files" / "usr"
+    termux_prefix.mkdir(parents=True)
+    monkeypatch.setenv("PREFIX", str(termux_prefix))
+    assert platform_support.is_android() is True
+
+    monkeypatch.setenv("TERMUX_VERSION", "0.119.0")
+    assert platform_support.is_android() is True
+    # Storage access not granted yet: Termux's own Download folder.
+    assert platform_support.default_download_root() == tmp_path / "Download"
+
+    shared = tmp_path / "storage" / "downloads"
+    shared.mkdir(parents=True)
+    assert platform_support.default_download_root() == shared
 
 
 def test_default_download_root_uses_app_value(tmp_path, monkeypatch) -> None:
@@ -158,6 +184,26 @@ def test_utils_use_bundled_ffmpeg_and_quickjs(tmp_path, monkeypatch) -> None:
         assert utils._resolve_ffmpeg_dir() == str(ffmpeg)
         options = utils.yt_dlp_runtime_options()
         assert options["js_runtimes"]["quickjs"] == {"path": str(quickjs)}
+    finally:
+        utils.clear_ffmpeg_cache()
+
+
+def test_termux_style_tools_are_detected(monkeypatch) -> None:
+    import utils
+
+    tools = {
+        "ffmpeg": "/data/data/com.termux/files/usr/bin/ffmpeg",
+        "ffprobe": "/data/data/com.termux/files/usr/bin/ffprobe",
+        "qjs": "/data/data/com.termux/files/usr/bin/qjs",
+    }
+    for name in ("DOWFLOW_FFMPEG", "DOWFLOW_FFPROBE", "DOWFLOW_QUICKJS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(utils.shutil, "which", lambda name: tools.get(name))
+    utils.clear_ffmpeg_cache()
+    try:
+        assert utils.has_ffmpeg() is True
+        options = utils.yt_dlp_runtime_options()
+        assert options["js_runtimes"] == {"quickjs": {"path": tools["qjs"]}}
     finally:
         utils.clear_ffmpeg_cache()
 
@@ -303,6 +349,19 @@ def test_mobile_styles_and_android_sources_exist() -> None:
     assert "libquickjs.so" in activity
     assert "5001" not in activity
     assert "Termux" not in activity
+
+
+def test_readme_documents_termux_commands() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for command in (
+        "pkg install -y python python-pip ffmpeg nodejs git",
+        "termux-setup-storage",
+        "git clone -b android https://github.com/diego1505-Art/DowFlow.git",
+        "python -m pip install -r requirements.txt",
+        "python app.py",
+        "http://127.0.0.1:8765",
+    ):
+        assert command in readme
 
 
 def test_apk_is_ready_in_dist() -> None:

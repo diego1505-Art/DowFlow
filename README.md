@@ -1,14 +1,20 @@
 # DowFlow — Android Edition
 
 DowFlow is a video and audio downloader. This branch (`android`) contains
-**only** the Android edition: one APK that embeds everything (Python, Flask,
-yt-dlp, FFmpeg, QuickJS). Open the app and it works, like the Windows `.exe`:
-nothing else to install, no Termux.
+**only** the Android edition. You can run it on an Android phone in two ways:
+
+- **APK, ready to install** — one file with everything inside (Python, Flask,
+  yt-dlp, FFmpeg, QuickJS): open the app and it works, like the Windows `.exe`.
+- **Termux, no APK** — install the tools, clone this branch and start
+  `python app.py`. No APK build needed.
+
+Both ways serve the same pages on `http://127.0.0.1:8765`, with the same
+download engine and the same settings.
 
 The Windows edition stays on `main`. This branch has no Electron, no Music
 app, no Stremio/Comet stack, no pywebview window and no Windows installer.
 
-## Install and use
+## Option 1 — Install the APK
 
 1. Install the APK `dist/DowFlow-Android.apk` on the phone (Android 7.0 or
    newer, ARM64 phone). See [dist/README.md](dist/README.md).
@@ -21,15 +27,66 @@ app, no Stremio/Comet stack, no pywebview window and no Windows installer.
 4. If an older DowFlow APK is installed, uninstall it first (the signing key
    changed).
 
+## Option 2 — Run on Termux (no APK)
+
+Install **Termux** from F-Droid (the Play Store build is old and cannot install
+packages). Open Termux and run these commands one after the other:
+
+```sh
+# 1. Update Termux and install the tools
+pkg update && pkg upgrade -y
+pkg install -y python python-pip ffmpeg nodejs git
+
+# 2. Allow Termux to use the phone's shared storage
+#    (accept the Android permission dialog)
+termux-setup-storage
+
+# 3. Get the Android branch
+git clone -b android https://github.com/diego1505-Art/DowFlow.git
+cd DowFlow
+
+# 4. Install the Python packages of DowFlow
+python -m pip install -r requirements.txt
+
+# 5. Start DowFlow
+python app.py
+```
+
+Then open `http://127.0.0.1:8765` in the phone browser (Chrome). In a new
+Termux session (swipe from the left edge, then **New session**) you can also
+open it with:
+
+```sh
+termux-open-url http://127.0.0.1:8765
+```
+
+Keep the Termux session open while DowFlow runs. Press `Ctrl+C` to stop it.
+
+On Termux:
+
+- **FFmpeg and FFprobe** come from `pkg install ffmpeg`.
+- **JavaScript runtime**: yt-dlp uses `node` from `pkg install nodejs`. If you
+  prefer QuickJS, run `pkg install quickjs` instead: DowFlow also finds `qjs`
+  in `PATH`.
+- **Download folder**: once `termux-setup-storage` is done, downloads go to
+  `~/storage/downloads/dowflow-download` (the phone's shared `Download`
+  folder). Without storage access they go to `~/Download/dowflow-download`.
+  Type another folder path in **Settings** to change it.
+- **Data**: database, logs, settings and cookies stay in `~/DowFlow`.
+- **Screen off**: run `termux-wake-lock` before starting DowFlow and
+  `termux-wake-unlock` after. Disable battery optimisation for Termux if
+  Android stops long downloads.
+- **Update**: run `cd ~/DowFlow && git pull`, then `python app.py` again.
+
 ## What it does
 
 - Menu, Video page, persistent download queue, local player, Stats and
   Settings.
-- Downloads through yt-dlp and FFmpeg, with QuickJS for the YouTube player.
-- App data (database, logs, settings, queue) stays in the app's private
-  folder.
-- Downloads go to `Download/dowflow-download` on the phone by default. Type
-  another folder path in Settings to change it.
+- Downloads through yt-dlp and FFmpeg, with QuickJS (APK) or `node` / `qjs`
+  (Termux) for the YouTube player.
+- In the APK, app data (database, logs, settings, queue) stays in the app's
+  private folder and downloads go to `Download/dowflow-download` by default.
+  Type another folder path in Settings to change it.
 
 ## What is inside the APK
 
@@ -46,11 +103,11 @@ app, no Stremio/Comet stack, no pywebview window and no Windows installer.
 
 | Path | Role |
 |---|---|
-| `app.py` | Flask routes and embedded server entry point |
+| `app.py` | Flask routes, entry point for Termux (`python app.py`) |
 | `android_entry.py` | entry point called by the Android app |
 | `download_core.py` | persistent download queue and workers |
 | `playlist.py` | download logic for one URL (yt-dlp, subtitles, audio) |
-| `config.py`, `platform_support.py` | paths and Android helpers |
+| `config.py`, `platform_support.py` | paths, Termux detection and Android helpers |
 | `android/` | Android app sources (Gradle + Chaquopy) |
 | `android/app/src/main/jniLibs/arm64-v8a/` | FFmpeg, FFprobe and QuickJS for Android ARM64 |
 | `dist/DowFlow-Android.apk` | signed APK ready to install |
